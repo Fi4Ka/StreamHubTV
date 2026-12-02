@@ -1,0 +1,25 @@
+{
+  "id": "eb4b62e6-4fc8-44f2-bd87-771cc2e1ebd3",
+  "title": "ЧЕЛЛЕНДЖ В PVE!",
+  "isOnline": true,
+  "previewUrl": "https://images.live.vkvideo.ru/preview.jpg",
+  "startTime": 1796216495,
+  "category": { "title": "Escape from Tarkov" },
+  "count": { "viewers": 72 },
+  "user": {
+    "id": 9083379,
+    "displayName": "rasty_airsoft",
+    "avatarUrl": "https://images.live.vkvideo.ru/user/9083379/avatar"
+  },
+  "data": [
+    {
+      "vid": "20072955579095",
+      "playerUrls": [
+        { "type": "live_dash", "url": "https://vsd166.okcdn.ru/dash/stream.manifest" },
+        { "type": "live_ondemand_hls", "url": "https://vsd166.okcdn.ru/cmaf/stream.m3u8" },
+        { "type": "live_hls", "url": "https://vsd166.okcdn.ru/hls/20072955579095.m3u8" },
+        { "type": "tiny", "url": "" }
+      ]
+    }
+  ]
+}

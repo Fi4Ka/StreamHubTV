@@ -1,0 +1,339 @@
+package tv.streamhub.app.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.tv.material3.Button
+import androidx.tv.material3.Card
+import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.Text
+import coil.compose.AsyncImage
+import tv.streamhub.core.domain.model.Channel
+import tv.streamhub.core.domain.model.FavoriteChannel
+import tv.streamhub.core.domain.model.Platform
+import tv.streamhub.core.domain.model.StreamInfo
+
+@Composable
+internal fun LiveHubScreen(
+    favorites: List<FavoriteChannel>,
+    favoriteLiveStreams: List<StreamInfo>,
+    liveStreams: List<StreamInfo>,
+    isRefreshing: Boolean,
+    errorMessage: String?,
+    onOpenStream: (StreamInfo) -> Unit,
+    onRefresh: () -> Unit,
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(24.dp),
+        contentPadding = PaddingValues(bottom = 24.dp),
+    ) {
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SectionHeader(
+                    title = "Мои каналы в эфире",
+                    subtitle = when {
+                        favoriteLiveStreams.isNotEmpty() -> "Сейчас онлайн: ${favoriteLiveStreams.size}"
+                        favorites.isNotEmpty() -> "Избранных каналов: ${favorites.size} (сейчас офлайн)"
+                        else -> "Добавьте стримеров в «Избранное» через «Поиск» без входа в VK ID"
+                    },
+                )
+                Button(onClick = onRefresh) {
+                    Text(text = if (isRefreshing) "Обновление..." else "Обновить")
+                }
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            FavoritesLiveRow(
+                favorites = favorites,
+                favoriteLiveStreams = favoriteLiveStreams,
+                onOpenStream = onOpenStream,
+                onRefresh = onRefresh,
+            )
+        }
+
+        item {
+            SectionHeader(
+                title = "Популярные трансляции VK Видео Live",
+                subtitle = errorMessage ?: if (liveStreams.isNotEmpty()) {
+                    "Нажмите OK на карточке, чтобы открыть Media3 плеер"
+                } else {
+                    "Загрузка каталога VK Видео Live..."
+                },
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            PopularStreamsRow(
+                liveStreams = liveStreams,
+                isRefreshing = isRefreshing,
+                onOpenStream = onOpenStream,
+                onRefresh = onRefresh,
+            )
+        }
+    }
+}
+
+@Composable
+private fun FavoritesLiveRow(
+    favorites: List<FavoriteChannel>,
+    favoriteLiveStreams: List<StreamInfo>,
+    onOpenStream: (StreamInfo) -> Unit,
+    onRefresh: () -> Unit,
+) {
+    LazyRow(
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        contentPadding = PaddingValues(vertical = 4.dp),
+    ) {
+        if (favoriteLiveStreams.isNotEmpty()) {
+            items(favoriteLiveStreams, key = { "fav_live_${it.channel.compositeKey}" }) { stream ->
+                LiveStreamTvCard(stream = stream, onClick = { onOpenStream(stream) })
+            }
+        } else if (favorites.isNotEmpty()) {
+            items(favorites, key = { "fav_off_${it.compositeKey}" }) { favorite ->
+                EmptyStateTvCard(
+                    title = favorite.displayName,
+                    description = "Офлайн • Нажмите OK, чтобы перепроверить эфир",
+                    badgeText = favorite.platform.shortBadge,
+                    badgeColor = Color(favorite.platform.accentColorHex),
+                    onClick = onRefresh,
+                )
+            }
+        } else {
+            item {
+                EmptyStateTvCard(
+                    title = "Нет избранных каналов",
+                    description = "Найдите стримеров на вкладке «Поиск» и добавьте в избранное.",
+                    badgeText = "БЕЗ ЛОГИНА",
+                    badgeColor = Color(0xFF0077FF),
+                    onClick = onRefresh,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PopularStreamsRow(
+    liveStreams: List<StreamInfo>,
+    isRefreshing: Boolean,
+    onOpenStream: (StreamInfo) -> Unit,
+    onRefresh: () -> Unit,
+) {
+    LazyRow(
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        contentPadding = PaddingValues(vertical = 4.dp),
+    ) {
+        if (liveStreams.isEmpty()) {
+            item {
+                EmptyStateTvCard(
+                    title = if (isRefreshing) "Загрузка эфиров..." else "Эфиры не загружены",
+                    description = "Нажмите OK, чтобы повторить запрос к VK Видео Live API.",
+                    badgeText = Platform.VK_VIDEO.shortBadge,
+                    badgeColor = Color(Platform.VK_VIDEO.accentColorHex),
+                    onClick = onRefresh,
+                )
+            }
+        } else {
+            items(liveStreams, key = { it.channel.compositeKey }) { stream ->
+                LiveStreamTvCard(stream = stream, onClick = { onOpenStream(stream) })
+            }
+        }
+    }
+}
+
+@Composable
+internal fun FavoritesScreen(
+    favorites: List<FavoriteChannel>,
+    liveKeys: Set<String>,
+    onWatchChannel: (Channel) -> Unit,
+    onRemoveFavorite: (Platform, String) -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        SectionHeader(
+            title = "Избранные каналы (локально в Room)",
+            subtitle = "Работает без аккаунта • Выберите канал, чтобы открыть или удалить",
+        )
+        Spacer(modifier = Modifier.height(20.dp))
+
+        if (favorites.isEmpty()) {
+            EmptyStateTvCard(
+                title = "Список избранного пуст",
+                description = "Откройте вкладку «Поиск» или нажмите «В избранное» прямо в плеере.",
+                badgeText = "ROOM DB",
+                badgeColor = Color(0xFF4C9AFF),
+                onClick = {},
+            )
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(3),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                items(favorites, key = { it.compositeKey }) { favorite ->
+                    val isLive = favorite.compositeKey in liveKeys
+                    FavoriteManageCard(
+                        favorite = favorite,
+                        isLive = isLive,
+                        onWatch = { onWatchChannel(favorite.toChannel(isLive = isLive)) },
+                        onRemove = { onRemoveFavorite(favorite.platform, favorite.channelId) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FavoriteManageCard(
+    favorite: FavoriteChannel,
+    isLive: Boolean,
+    onWatch: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            PlatformBadgeChip(
+                text = favorite.platform.shortBadge,
+                accentColor = Color(favorite.platform.accentColorHex),
+            )
+            if (isLive) {
+                PlatformBadgeChip(text = "LIVE", accentColor = Color(0xFFE53935))
+            }
+        }
+        Text(
+            text = favorite.displayName,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = onWatch) {
+                Text(text = if (isLive) "Смотреть" else "Открыть")
+            }
+            Button(onClick = onRemove) {
+                Text(text = "Удалить")
+            }
+        }
+    }
+}
+
+@Composable
+internal fun LiveStreamTvCard(
+    stream: StreamInfo,
+    onClick: () -> Unit,
+) {
+    Card(
+        onClick = onClick,
+        modifier = Modifier
+            .width(320.dp)
+            .height(232.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.surface),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(136.dp)
+                    .background(Color(0xFF1F2733)),
+            ) {
+                if (!stream.thumbnailUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = stream.thumbnailUrl,
+                        contentDescription = stream.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    PlatformBadgeChip(
+                        text = stream.channel.platform.shortBadge,
+                        accentColor = Color(stream.channel.platform.accentColorHex),
+                    )
+                    PlatformBadgeChip(
+                        text = "LIVE • ${stream.viewerCount}",
+                        accentColor = Color(0xFFE53935),
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = stream.title,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = stream.channel.displayName,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (stream.categoryName.isNotBlank()) {
+                    Text(
+                        text = stream.categoryName,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}

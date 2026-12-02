@@ -13,6 +13,7 @@ data class BufferParameters(
     val maxBufferMs: Int,
     val bufferForPlaybackMs: Int,
     val bufferForPlaybackAfterRebufferMs: Int,
+    val backBufferMs: Int = 0,
 )
 
 object PlayerBufferConfig {
@@ -22,6 +23,7 @@ object PlayerBufferConfig {
             maxBufferMs = 15_000,
             bufferForPlaybackMs = 1_500,
             bufferForPlaybackAfterRebufferMs = 3_000,
+            backBufferMs = 5_000,
         )
 
         PlayerBufferProfile.BALANCED -> BufferParameters(
@@ -29,6 +31,7 @@ object PlayerBufferConfig {
             maxBufferMs = 30_000,
             bufferForPlaybackMs = 2_000,
             bufferForPlaybackAfterRebufferMs = 4_000,
+            backBufferMs = 10_000,
         )
 
         PlayerBufferProfile.LOW_LATENCY -> BufferParameters(
@@ -36,6 +39,7 @@ object PlayerBufferConfig {
             maxBufferMs = 10_000,
             bufferForPlaybackMs = 1_000,
             bufferForPlaybackAfterRebufferMs = 2_000,
+            backBufferMs = 2_000,
         )
     }
 
@@ -49,6 +53,8 @@ object PlayerBufferConfig {
                 params.bufferForPlaybackMs,
                 params.bufferForPlaybackAfterRebufferMs,
             )
+            .setBackBuffer(params.backBufferMs, false)
+            .setPrioritizeTimeOverSizeThresholds(true)
             .build()
     }
 }

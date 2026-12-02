@@ -47,9 +47,9 @@
 - [x] Правила `.agent/rules/`, Gradle-проверка `verifyNoGms`, `detekt` и GitHub Actions CI
 
 ### Фаза 1. MVP №1 — VK Видео Live + Базовый плеер
-- [ ] `:provider:vkvideo`: каталог топ-стримов, поиск, статус избранных, извлечение HLS/DASH
-- [ ] `:core:player`: Media3 ExoPlayer с профилем буфера для слабых приставок, выбор качества, Stats for Nerds
-- [ ] `:app-tv`: живые данные VK Видео Live на главном экране и в поиске, воспроизведение в плеере
+- [x] `:provider:vkvideo`: каталог топ-стримов, поиск, статус избранных, извлечение HLS/DASH (`docs/references/vkvideo-live.md`)
+- [x] `:core:player`: Media3 ExoPlayer с профилем буфера для слабых приставок, выбор качества, Stats for Nerds (`docs/references/smarttube-player.md`)
+- [x] `:app-tv`: живые данные VK Видео Live на главном экране и в поиске, воспроизведение в плеере
 
 ### Фаза 2. Живой чат + 7TV / BTTV / FFZ
 - [ ] `:core:emotes`: резолвер 7TV v3 / BTTV / FFZ, кэш и переключатель режима производительности

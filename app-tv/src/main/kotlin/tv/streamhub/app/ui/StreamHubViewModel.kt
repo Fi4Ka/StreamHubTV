@@ -6,12 +6,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import tv.streamhub.core.domain.model.AppSettings
+import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.EmotePerformanceMode
 import tv.streamhub.core.domain.model.FavoriteChannel
 import tv.streamhub.core.domain.model.Platform
+import tv.streamhub.core.domain.model.PlaybackSource
 import tv.streamhub.core.domain.model.PlayerBufferProfile
 import tv.streamhub.core.domain.model.StreamInfo
 import tv.streamhub.core.domain.provider.StreamPlatformProvider
@@ -25,13 +29,50 @@ enum class TvDestination(val title: String) {
     SETTINGS("Настройки"),
 }
 
+data class ActivePlaybackState(
+    val channel: Channel,
+    val title: String,
+    val categoryName: String = "",
+    val isLoading: Boolean = true,
+    val sources: List<PlaybackSource> = emptyList(),
+    val errorMessage: String? = null,
+)
+
+data class PlayerScreenCallbacks(
+    val onToggleFavorite: () -> Unit,
+    val onToggleStatsForNerds: () -> Unit,
+    val onRetry: () -> Unit,
+    val onClose: () -> Unit,
+)
+
+data class SearchUiState(
+    val query: String = "",
+    val selectedPlatform: Platform? = null,
+    val results: List<Channel> = emptyList(),
+    val isSearching: Boolean = false,
+    val errorMessage: String? = null,
+)
+
 data class StreamHubUiState(
     val selectedDestination: TvDestination = TvDestination.LIVE,
-    val selectedSearchPlatform: Platform? = null,
     val liveStreams: List<StreamInfo> = emptyList(),
+    val favoriteLiveStreams: List<StreamInfo> = emptyList(),
     val favorites: List<FavoriteChannel> = emptyList(),
+    val search: SearchUiState = SearchUiState(),
     val settings: AppSettings = AppSettings(),
     val isRefreshing: Boolean = false,
+    val catalogError: String? = null,
+    val activePlayback: ActivePlaybackState? = null,
+) {
+    val favoriteKeys: Set<String>
+        get() = favorites.mapTo(mutableSetOf()) { it.compositeKey }
+}
+
+private data class CatalogState(
+    val liveStreams: List<StreamInfo> = emptyList(),
+    val favoriteLiveStreams: List<StreamInfo> = emptyList(),
+    val isRefreshing: Boolean = false,
+    val errorMessage: String? = null,
 )
 
 class StreamHubViewModel(
@@ -41,24 +82,34 @@ class StreamHubViewModel(
 ) : ViewModel() {
 
     private val selectedDestination = MutableStateFlow(TvDestination.LIVE)
-    private val selectedSearchPlatform = MutableStateFlow<Platform?>(null)
-    private val liveStreams = MutableStateFlow<List<StreamInfo>>(emptyList())
-    private val isRefreshing = MutableStateFlow(false)
+    private val catalogState = MutableStateFlow(CatalogState())
+    private val searchState = MutableStateFlow(SearchUiState())
+    private val activePlayback = MutableStateFlow<ActivePlaybackState?>(null)
+
+    private val navAndCatalog = combine(
+        selectedDestination,
+        catalogState,
+        searchState,
+        activePlayback,
+    ) { destination, catalog, search, playback ->
+        NavAndCatalogState(destination, catalog, search, playback)
+    }
 
     val uiState: StateFlow<StreamHubUiState> = combine(
-        selectedDestination,
-        selectedSearchPlatform,
-        liveStreams,
+        navAndCatalog,
         favoritesRepository.observeFavorites(),
         settingsRepository.observeSettings(),
-    ) { destination, searchPlatform, streams, favorites, settings ->
+    ) { state, favorites, settings ->
         StreamHubUiState(
-            selectedDestination = destination,
-            selectedSearchPlatform = searchPlatform,
-            liveStreams = streams,
+            selectedDestination = state.destination,
+            liveStreams = state.catalog.liveStreams,
+            favoriteLiveStreams = state.catalog.favoriteLiveStreams,
             favorites = favorites,
+            search = state.search,
             settings = settings,
-            isRefreshing = isRefreshing.value,
+            isRefreshing = state.catalog.isRefreshing,
+            catalogError = state.catalog.errorMessage,
+            activePlayback = state.playback,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -75,17 +126,144 @@ class StreamHubViewModel(
     }
 
     fun selectSearchPlatform(platform: Platform?) {
-        selectedSearchPlatform.value = platform
+        searchState.update { it.copy(selectedPlatform = platform) }
+        if (searchState.value.query.isNotBlank()) {
+            performSearch(searchState.value.query)
+        }
+    }
+
+    fun updateSearchQuery(query: String) {
+        searchState.update { it.copy(query = query) }
+    }
+
+    fun performSearch(query: String = searchState.value.query) {
+        val trimmed = query.trim()
+        searchState.update { it.copy(query = query, errorMessage = null) }
+        if (trimmed.isBlank()) {
+            searchState.update { it.copy(results = emptyList(), isSearching = false) }
+            return
+        }
+
+        viewModelScope.launch {
+            searchState.update { it.copy(isSearching = true, errorMessage = null) }
+            val selectedPlatform = searchState.value.selectedPlatform
+            val targetProviders = providers.filter { selectedPlatform == null || it.platform == selectedPlatform }
+            val results = mutableListOf<Channel>()
+            var lastError: String? = null
+
+            for (provider in targetProviders) {
+                provider.searchChannels(trimmed, limit = 20)
+                    .onSuccess { results += it }
+                    .onFailure { lastError = it.localizedMessage }
+            }
+
+            searchState.update {
+                it.copy(
+                    results = results.sortedByDescending { ch -> ch.isLive },
+                    isSearching = false,
+                    errorMessage = if (results.isEmpty()) lastError else null,
+                )
+            }
+        }
     }
 
     fun refreshCatalog() {
         viewModelScope.launch {
-            isRefreshing.value = true
-            val aggregated = providers.flatMap { provider ->
-                provider.getTopStreams().getOrDefault(emptyList())
+            catalogState.update { it.copy(isRefreshing = true, errorMessage = null) }
+            val topStreams = mutableListOf<StreamInfo>()
+            var lastError: String? = null
+
+            for (provider in providers) {
+                provider.getTopStreams(limit = 24)
+                    .onSuccess { topStreams += it }
+                    .onFailure { lastError = it.localizedMessage }
             }
-            liveStreams.value = aggregated
-            isRefreshing.value = false
+
+            val favorites = runCatching { favoritesRepository.observeFavorites().first() }
+                .getOrDefault(emptyList())
+            val liveFavorites = loadLiveFavorites(favorites)
+
+            catalogState.value = CatalogState(
+                liveStreams = topStreams.sortedByDescending { it.viewerCount },
+                favoriteLiveStreams = liveFavorites.sortedByDescending { it.viewerCount },
+                isRefreshing = false,
+                errorMessage = if (topStreams.isEmpty()) lastError else null,
+            )
+        }
+    }
+
+    fun openStream(stream: StreamInfo) {
+        openChannel(
+            channel = stream.channel,
+            title = stream.title,
+            categoryName = stream.categoryName,
+        )
+    }
+
+    fun openChannel(
+        channel: Channel,
+        title: String = channel.displayName,
+        categoryName: String = "",
+    ) {
+        activePlayback.value = ActivePlaybackState(
+            channel = channel,
+            title = title,
+            categoryName = categoryName,
+            isLoading = true,
+        )
+
+        viewModelScope.launch {
+            val provider = providers.firstOrNull { it.platform == channel.platform }
+            if (provider == null) {
+                activePlayback.update {
+                    it?.copy(
+                        isLoading = false,
+                        errorMessage = "Провайдер для ${channel.platform.displayName} не найден",
+                    )
+                }
+                return@launch
+            }
+
+            provider.resolvePlaybackSources(channel)
+                .onSuccess { sources ->
+                    activePlayback.update {
+                        it?.copy(
+                            isLoading = false,
+                            sources = sources,
+                            errorMessage = null,
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    activePlayback.update {
+                        it?.copy(
+                            isLoading = false,
+                            errorMessage = err.localizedMessage ?: "Не удалось получить поток трансляции",
+                        )
+                    }
+                }
+        }
+    }
+
+    fun closePlayer() {
+        activePlayback.value = null
+    }
+
+    fun toggleFavorite(channel: Channel) {
+        viewModelScope.launch {
+            if (favoritesRepository.isFavorite(channel.platform, channel.id)) {
+                favoritesRepository.removeFavorite(channel.platform, channel.id)
+            } else {
+                favoritesRepository.addFavorite(
+                    FavoriteChannel(
+                        platform = channel.platform,
+                        channelId = channel.id,
+                        slug = channel.slug,
+                        displayName = channel.displayName,
+                        avatarUrl = channel.avatarUrl,
+                    ),
+                )
+            }
         }
     }
 
@@ -130,4 +308,23 @@ class StreamHubViewModel(
             settingsRepository.setShowStatsForNerds(enabled)
         }
     }
+
+    private suspend fun loadLiveFavorites(favorites: List<FavoriteChannel>): List<StreamInfo> {
+        if (favorites.isEmpty()) return emptyList()
+        val byPlatform = favorites.groupBy { it.platform }
+        val live = mutableListOf<StreamInfo>()
+        for ((platform, items) in byPlatform) {
+            val provider = providers.firstOrNull { it.platform == platform } ?: continue
+            provider.getLiveStreamsForChannels(items.map { it.slug.ifBlank { it.channelId } })
+                .onSuccess { live += it }
+        }
+        return live
+    }
 }
+
+private data class NavAndCatalogState(
+    val destination: TvDestination,
+    val catalog: CatalogState,
+    val search: SearchUiState,
+    val playback: ActivePlaybackState?,
+)

@@ -1,0 +1,32 @@
+{
+  "data": {
+    "searchBlogs": [
+      {
+        "blog": {
+          "blogUrl": "druzhishedota",
+          "owner": {
+            "id": 37301549,
+            "displayName": "druzhishe52",
+            "avatarUrl": "https://images.live.vkvideo.ru/user/37301549/avatar"
+          }
+        },
+        "stream": {
+          "id": "s-1",
+          "title": "Dota 1 iCCup",
+          "isOnline": true,
+          "count": { "viewers": 24 }
+        }
+      },
+      {
+        "blog": {
+          "blogUrl": "offline_dota_fan",
+          "owner": {
+            "id": 999,
+            "nick": "DotaFan"
+          }
+        },
+        "stream": null
+      }
+    ]
+  }
+}

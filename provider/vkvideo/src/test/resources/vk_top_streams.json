@@ -1,0 +1,43 @@
+{
+  "data": {
+    "streamBlogs": [
+      {
+        "blog": {
+          "blogUrl": "wadim_game",
+          "title": "",
+          "coverUrl": "",
+          "owner": {
+            "id": 19019211,
+            "displayName": "Wadim game",
+            "nick": "Wadim game",
+            "name": "Wadim game",
+            "avatarUrl": "https://images.live.vkvideo.ru/user/19019211/avatar"
+          }
+        },
+        "stream": {
+          "id": "be6e1391-48e2-4035-9970-a138d30afd42",
+          "title": "Открываем новогодние коробочки",
+          "isOnline": true,
+          "previewUrl": "https://images.live.vkvideo.ru/public_video_stream/stream/be6e1391/preview",
+          "startTime": 1796216557,
+          "category": { "title": "МИР ТАНКОВ" },
+          "count": { "viewers": 82 }
+        }
+      },
+      {
+        "blog": {
+          "blogUrl": "offline_channel",
+          "owner": {
+            "id": 123,
+            "displayName": "Offline Guy"
+          }
+        },
+        "stream": {
+          "id": "offline-1",
+          "title": "Old stream",
+          "isOnline": false
+        }
+      }
+    ]
+  }
+}
