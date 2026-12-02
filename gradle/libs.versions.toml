@@ -19,6 +19,7 @@ room = "2.6.1"
 datastore = "1.1.2"
 coil = "2.7.0"
 ktor = "3.0.3"
+zxing = "3.5.3"
 
 junit = "4.13.2"
 
@@ -62,6 +63,8 @@ coil-gif = { module = "io.coil-kt:coil-gif", version.ref = "coil" }
 ktor-server-core = { module = "io.ktor:ktor-server-core", version.ref = "ktor" }
 ktor-server-cio = { module = "io.ktor:ktor-server-cio", version.ref = "ktor" }
 ktor-server-websockets = { module = "io.ktor:ktor-server-websockets", version.ref = "ktor" }
+ktor-server-test-host = { module = "io.ktor:ktor-server-test-host", version.ref = "ktor" }
+zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
 
 junit = { module = "junit:junit", version.ref = "junit" }
 

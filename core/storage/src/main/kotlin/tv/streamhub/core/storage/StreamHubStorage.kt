@@ -1,6 +1,7 @@
 package tv.streamhub.core.storage
 
 import android.content.Context
+import tv.streamhub.core.domain.repository.AuthTokenRepository
 import tv.streamhub.core.domain.repository.FavoritesRepository
 import tv.streamhub.core.domain.repository.SettingsRepository
 import tv.streamhub.core.storage.db.StreamHubDatabase
@@ -13,4 +14,7 @@ class StreamHubStorage(context: Context) {
 
     val settingsRepository: SettingsRepository =
         DataStoreSettingsRepository(context)
+
+    val authTokenRepository: AuthTokenRepository =
+        DataStoreAuthTokenRepository(context)
 }

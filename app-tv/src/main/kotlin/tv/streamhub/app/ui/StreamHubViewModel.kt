@@ -27,6 +27,9 @@ import tv.streamhub.core.domain.repository.FavoritesRepository
 import tv.streamhub.core.domain.repository.SettingsRepository
 import tv.streamhub.core.emotes.EmoteRegistry
 import tv.streamhub.core.emotes.InMemoryEmoteRegistry
+import tv.streamhub.feature.companion.CompanionRemoteCommand
+import tv.streamhub.feature.companion.CompanionServerController
+import tv.streamhub.feature.companion.CompanionServerState
 
 enum class TvDestination(val title: String) {
     LIVE("В эфире"),
@@ -77,6 +80,7 @@ data class StreamHubUiState(
     val isRefreshing: Boolean = false,
     val catalogError: String? = null,
     val activePlayback: ActivePlaybackState? = null,
+    val companion: CompanionServerState = CompanionServerState(),
 ) {
     val favoriteKeys: Set<String>
         get() = favorites.mapTo(mutableSetOf()) { it.compositeKey }
@@ -94,6 +98,7 @@ class StreamHubViewModel(
     private val settingsRepository: SettingsRepository,
     private val providers: List<StreamPlatformProvider>,
     internal val emoteRegistry: EmoteRegistry = InMemoryEmoteRegistry(),
+    private val companionController: CompanionServerController? = null,
 ) : ViewModel() {
 
     private var chatJob: Job? = null
@@ -112,11 +117,15 @@ class StreamHubViewModel(
         NavAndCatalogState(destination, catalog, search, playback)
     }
 
+    private val companionState: StateFlow<CompanionServerState> =
+        companionController?.state ?: MutableStateFlow(CompanionServerState())
+
     val uiState: StateFlow<StreamHubUiState> = combine(
         navAndCatalog,
         favoritesRepository.observeFavorites(),
         settingsRepository.observeSettings(),
-    ) { state, favorites, settings ->
+        companionState,
+    ) { state, favorites, settings, companion ->
         StreamHubUiState(
             selectedDestination = state.destination,
             liveStreams = state.catalog.liveStreams,
@@ -127,6 +136,7 @@ class StreamHubViewModel(
             isRefreshing = state.catalog.isRefreshing,
             catalogError = state.catalog.errorMessage,
             activePlayback = state.playback,
+            companion = companion,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -139,6 +149,44 @@ class StreamHubViewModel(
         viewModelScope.launch {
             runCatching { emoteRegistry.loadGlobalEmotes() }
         }
+        companionController?.let { controller ->
+            viewModelScope.launch {
+                controller.commands.collect { command ->
+                    when (command) {
+                        is CompanionRemoteCommand.RunSearch -> {
+                            selectedDestination.value = TvDestination.SEARCH
+                            performSearch(command.query)
+                        }
+
+                        is CompanionRemoteCommand.OpenChannel -> {
+                            openChannel(
+                                Channel(
+                                    id = command.slug,
+                                    platform = command.platform,
+                                    slug = command.slug,
+                                    displayName = command.displayName,
+                                    isLive = true,
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun toggleCompanionServer() {
+        val controller = companionController ?: return
+        if (controller.state.value.isRunning) {
+            controller.stop()
+        } else {
+            controller.start()
+        }
+    }
+
+    override fun onCleared() {
+        companionController?.stop()
+        super.onCleared()
     }
 
     fun selectDestination(destination: TvDestination) {
@@ -212,14 +260,6 @@ class StreamHubViewModel(
         }
     }
 
-    fun openStream(stream: StreamInfo) {
-        openChannel(
-            channel = stream.channel,
-            title = stream.title,
-            categoryName = stream.categoryName,
-        )
-    }
-
     fun openChannel(
         channel: Channel,
         title: String = channel.displayName,
@@ -265,30 +305,13 @@ class StreamHubViewModel(
                 }
         }
 
-        startChatCollection(provider = provider, channel = channel)
-    }
-
-    private fun startChatCollection(
-        provider: StreamPlatformProvider,
-        channel: Channel,
-    ) {
-        chatJob = viewModelScope.launch {
-            launch {
-                runCatching { emoteRegistry.loadChannelEmotes(channel.platform, channel.id) }
-            }
-            provider.observeChat(channel)
-                .catch { /* Ignore transient chat stream errors so playback continues */ }
-                .collect { message ->
-                    activePlayback.update { current ->
-                        if (current == null || current.channel.compositeKey != channel.compositeKey) {
-                            current
-                        } else {
-                            val updated = (current.chatMessages + message).takeLast(MAX_CHAT_MESSAGES)
-                            current.copy(chatMessages = updated)
-                        }
-                    }
-                }
-        }
+        chatJob = startChatCollection(
+            scope = viewModelScope,
+            provider = provider,
+            channel = channel,
+            emoteRegistry = emoteRegistry,
+            activePlayback = activePlayback,
+        )
     }
 
     fun closePlayer() {
@@ -395,6 +418,39 @@ class StreamHubViewModel(
     companion object {
         internal const val MAX_CHAT_MESSAGES = 150
     }
+}
+
+fun StreamHubViewModel.openStream(stream: StreamInfo) {
+    openChannel(
+        channel = stream.channel,
+        title = stream.title,
+        categoryName = stream.categoryName,
+    )
+}
+
+private fun startChatCollection(
+    scope: kotlinx.coroutines.CoroutineScope,
+    provider: StreamPlatformProvider,
+    channel: Channel,
+    emoteRegistry: EmoteRegistry,
+    activePlayback: MutableStateFlow<ActivePlaybackState?>,
+): Job = scope.launch {
+    launch {
+        runCatching { emoteRegistry.loadChannelEmotes(channel.platform, channel.id) }
+    }
+    provider.observeChat(channel)
+        .catch { /* Ignore transient chat stream errors so playback continues */ }
+        .collect { message ->
+            activePlayback.update { current ->
+                if (current == null || current.channel.compositeKey != channel.compositeKey) {
+                    current
+                } else {
+                    val updated = (current.chatMessages + message)
+                        .takeLast(StreamHubViewModel.MAX_CHAT_MESSAGES)
+                    current.copy(chatMessages = updated)
+                }
+            }
+        }
 }
 
 private suspend fun loadLiveFavorites(

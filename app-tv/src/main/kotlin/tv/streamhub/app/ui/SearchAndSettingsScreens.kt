@@ -40,6 +40,7 @@ import tv.streamhub.core.domain.model.ChatDisplayMode
 import tv.streamhub.core.domain.model.EmotePerformanceMode
 import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.PlayerBufferProfile
+import tv.streamhub.feature.companion.CompanionServerState
 
 private val QuickSearchPresets = listOf("Dota", "CS2", "Tarkov", "Танки", "GTA")
 
@@ -243,15 +244,21 @@ private fun SearchResultCard(
     }
 }
 
+internal data class SettingsCallbacks(
+    val onCycleEmoteMode: () -> Unit,
+    val onCycleBufferProfile: () -> Unit,
+    val onCycleChatDisplayMode: () -> Unit,
+    val onCycleChatOpacity: () -> Unit,
+    val onCycleChatFontScale: () -> Unit,
+    val onToggleStatsForNerds: () -> Unit,
+    val onToggleCompanionServer: () -> Unit,
+)
+
 @Composable
 internal fun SettingsScreen(
     settings: AppSettings,
-    onCycleEmoteMode: () -> Unit,
-    onCycleBufferProfile: () -> Unit,
-    onCycleChatDisplayMode: () -> Unit,
-    onCycleChatOpacity: () -> Unit,
-    onCycleChatFontScale: () -> Unit,
-    onToggleStatsForNerds: () -> Unit,
+    companion: CompanionServerState,
+    callbacks: SettingsCallbacks,
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -265,6 +272,12 @@ internal fun SettingsScreen(
             Spacer(modifier = Modifier.height(8.dp))
         }
         item {
+            QrCompanionCard(
+                companion = companion,
+                onToggle = callbacks.onToggleCompanionServer,
+            )
+        }
+        item {
             SettingActionCard(
                 title = "Режим смайлов 7TV / BTTV / FFZ",
                 value = when (settings.emotePerformanceMode) {
@@ -272,7 +285,7 @@ internal fun SettingsScreen(
                     EmotePerformanceMode.STATIC -> "Статичные (экономия ОЗУ/CPU)"
                     EmotePerformanceMode.DISABLED -> "Отключены"
                 },
-                onClick = onCycleEmoteMode,
+                onClick = callbacks.onCycleEmoteMode,
             )
         }
         item {
@@ -283,7 +296,7 @@ internal fun SettingsScreen(
                     PlayerBufferProfile.BALANCED -> "Сбалансированный"
                     PlayerBufferProfile.LOW_LATENCY -> "Минимальная задержка"
                 },
-                onClick = onCycleBufferProfile,
+                onClick = callbacks.onCycleBufferProfile,
             )
         }
         item {
@@ -294,29 +307,123 @@ internal fun SettingsScreen(
                     ChatDisplayMode.SIDEBAR -> "Боковая панель"
                     ChatDisplayMode.HIDDEN -> "Скрыт"
                 },
-                onClick = onCycleChatDisplayMode,
+                onClick = callbacks.onCycleChatDisplayMode,
             )
         }
         item {
             SettingActionCard(
                 title = "Прозрачность чата",
                 value = "${(settings.chatOverlayOpacity * 100).toInt()}%",
-                onClick = onCycleChatOpacity,
+                onClick = callbacks.onCycleChatOpacity,
             )
         }
         item {
             SettingActionCard(
                 title = "Размер шрифта чата",
                 value = "${(settings.chatFontScale * 100).toInt()}%",
-                onClick = onCycleChatFontScale,
+                onClick = callbacks.onCycleChatFontScale,
             )
         }
         item {
             SettingActionCard(
                 title = "Статистика кадров (Stats for Nerds)",
                 value = if (settings.showStatsForNerds) "Включена" else "Выключена",
-                onClick = onToggleStatsForNerds,
+                onClick = callbacks.onToggleStatsForNerds,
             )
+        }
+    }
+}
+
+@Composable
+private fun QrCompanionCard(
+    companion: CompanionServerState,
+    onToggle: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp))
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "QR-Компаньон (управление со смартфона)",
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "Добавляйте каналы, ищите на ТВ и управляйте токенами по локальному Wi-Fi",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 13.sp,
+                )
+            }
+            Button(onClick = onToggle) {
+                Text(text = if (companion.isRunning) "Остановить сервер" else "Запустить QR-компаньон")
+            }
+        }
+
+        companion.errorMessage?.let { error ->
+            Text(
+                text = "Ошибка: $error",
+                color = Color(0xFFFF6B6B),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+
+        if (companion.isRunning) {
+            QrCompanionRunningContent(companion = companion)
+        }
+    }
+}
+
+@Composable
+private fun QrCompanionRunningContent(companion: CompanionServerState) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        companion.qrMatrix?.let { matrix ->
+            QrCodeView(matrix = matrix)
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = companion.localUrl ?: "http://0.0.0.0:${companion.port}",
+                color = MaterialTheme.colorScheme.primary,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                text = "PIN: ${companion.sessionPin}",
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = 26.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                text = "Подключено телефонов: ${companion.connectedClients}",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 14.sp,
+            )
+            companion.lastEventMessage?.let { eventMsg ->
+                Text(
+                    text = "Последнее действие: $eventMsg",
+                    color = Color(0xFF7EE787),
+                    fontSize = 13.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }

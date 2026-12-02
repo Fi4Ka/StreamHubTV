@@ -36,6 +36,7 @@ import tv.streamhub.core.domain.model.StreamProtocol
 import tv.streamhub.core.domain.provider.StreamPlatformProvider
 import tv.streamhub.core.domain.repository.FavoritesRepository
 import tv.streamhub.core.domain.repository.SettingsRepository
+import tv.streamhub.feature.companion.CompanionServerState
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class StreamHubViewModelTest {
@@ -188,6 +189,26 @@ class StreamHubViewModelTest {
         advanceUntilIdle()
         assertNull(viewModel.uiState.value.activePlayback)
         assertEquals(0, chatFlow.subscriptionCount.value)
+
+        collectorJob.cancel()
+    }
+
+    @Test
+    fun `companion default state is stopped and toggle is safe without controller`() = runTest {
+        val viewModel = StreamHubViewModel(
+            favoritesRepository = FakeFavoritesRepository(),
+            settingsRepository = FakeSettingsRepository(),
+            providers = emptyList(),
+        )
+        val collectorJob = backgroundScope.launch { viewModel.uiState.collect() }
+        advanceUntilIdle()
+
+        assertEquals(CompanionServerState(), viewModel.uiState.value.companion)
+        assertFalse(viewModel.uiState.value.companion.isRunning)
+
+        viewModel.toggleCompanionServer()
+        advanceUntilIdle()
+        assertFalse(viewModel.uiState.value.companion.isRunning)
 
         collectorJob.cancel()
     }

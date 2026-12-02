@@ -6,6 +6,7 @@ import tv.streamhub.core.domain.model.ChatDisplayMode
 import tv.streamhub.core.domain.model.EmotePerformanceMode
 import tv.streamhub.core.domain.model.FavoriteChannel
 import tv.streamhub.core.domain.model.Platform
+import tv.streamhub.core.domain.model.PlatformAuthToken
 import tv.streamhub.core.domain.model.PlayerBufferProfile
 
 interface FavoritesRepository {
@@ -34,4 +35,12 @@ interface SettingsRepository {
     suspend fun setChatFontScale(scale: Float)
 
     suspend fun setShowStatsForNerds(enabled: Boolean)
+}
+
+interface AuthTokenRepository {
+    fun observeTokens(): Flow<Map<Platform, PlatformAuthToken>>
+
+    suspend fun saveToken(token: PlatformAuthToken)
+
+    suspend fun clearToken(platform: Platform)
 }

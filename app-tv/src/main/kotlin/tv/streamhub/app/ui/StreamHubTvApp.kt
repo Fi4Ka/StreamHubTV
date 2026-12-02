@@ -104,7 +104,7 @@ private fun StreamHubDestinationContent(
             liveStreams = state.liveStreams,
             isRefreshing = state.isRefreshing,
             errorMessage = state.catalogError,
-            onOpenStream = viewModel::openStream,
+            onOpenStream = { viewModel.openStream(it) },
             onRefresh = viewModel::refreshCatalog,
         )
 
@@ -127,12 +127,16 @@ private fun StreamHubDestinationContent(
 
         TvDestination.SETTINGS -> SettingsScreen(
             settings = state.settings,
-            onCycleEmoteMode = viewModel::cycleEmotePerformanceMode,
-            onCycleBufferProfile = viewModel::cycleBufferProfile,
-            onCycleChatDisplayMode = viewModel::cycleChatDisplayMode,
-            onCycleChatOpacity = viewModel::cycleChatOpacity,
-            onCycleChatFontScale = viewModel::cycleChatFontScale,
-            onToggleStatsForNerds = viewModel::toggleStatsForNerds,
+            companion = state.companion,
+            callbacks = SettingsCallbacks(
+                onCycleEmoteMode = viewModel::cycleEmotePerformanceMode,
+                onCycleBufferProfile = viewModel::cycleBufferProfile,
+                onCycleChatDisplayMode = viewModel::cycleChatDisplayMode,
+                onCycleChatOpacity = viewModel::cycleChatOpacity,
+                onCycleChatFontScale = viewModel::cycleChatFontScale,
+                onToggleStatsForNerds = viewModel::toggleStatsForNerds,
+                onToggleCompanionServer = viewModel::toggleCompanionServer,
+            ),
         )
     }
 }

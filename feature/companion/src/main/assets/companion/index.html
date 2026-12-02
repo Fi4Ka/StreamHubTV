@@ -1,0 +1,857 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>StreamHub TV — Компаньон</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --surface: #161b22;
+      --surface-2: #1f2630;
+      --border: #30363d;
+      --text: #f0f6fc;
+      --muted: #8b949e;
+      --primary: #2f81f7;
+      --primary-hover: #388bfd;
+      --success: #2ea043;
+      --danger: #da3633;
+      --warning: #d29922;
+      --radius: 12px;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      padding: 16px 14px 72px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 15px;
+      line-height: 1.45;
+    }
+
+    .container {
+      max-width: 640px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 4px 2px;
+    }
+
+    .brand {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 700;
+    }
+
+    .brand span {
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .ws-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      font-size: 12px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .ws-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--muted);
+    }
+
+    .ws-pill.connected .ws-dot {
+      background: var(--success);
+    }
+
+    .ws-pill.error .ws-dot {
+      background: var(--danger);
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .card.pin-alert {
+      border-color: var(--warning);
+    }
+
+    .card h2 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 650;
+    }
+
+    .hint {
+      margin: 0;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .col {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    input[type="text"],
+    input[type="password"],
+    select,
+    textarea {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 15px;
+      font-family: inherit;
+      outline: none;
+    }
+
+    input:focus,
+    select:focus,
+    textarea:focus {
+      border-color: var(--primary);
+    }
+
+    textarea {
+      min-height: 92px;
+      resize: vertical;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+    }
+
+    button,
+    .file-label {
+      appearance: none;
+      border: none;
+      border-radius: 9px;
+      padding: 10px 14px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      color: #fff;
+      background: var(--primary);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      text-align: center;
+      white-space: nowrap;
+    }
+
+    button:active {
+      transform: scale(0.98);
+    }
+
+    button:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    button.secondary,
+    .file-label {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+
+    button.success {
+      background: var(--success);
+    }
+
+    button.danger {
+      background: var(--danger);
+    }
+
+    button.small {
+      padding: 7px 10px;
+      font-size: 13px;
+    }
+
+    .fav-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .fav-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px;
+      border-radius: 10px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+    }
+
+    .fav-meta {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .fav-title {
+      font-weight: 600;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .fav-sub {
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 2px 6px;
+      border-radius: 5px;
+      font-size: 11px;
+      font-weight: 700;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+    }
+
+    .badge.ok {
+      border-color: var(--success);
+      color: #7ee787;
+    }
+
+    .badge.off {
+      color: var(--muted);
+    }
+
+    .fav-actions {
+      display: flex;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .token-card {
+      padding: 11px;
+      border-radius: 10px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .token-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .token-title {
+      font-weight: 650;
+    }
+
+    .file-input-hidden {
+      display: none;
+    }
+
+    #toast {
+      position: fixed;
+      left: 50%;
+      bottom: 16px;
+      transform: translateX(-50%) translateY(20px);
+      max-width: calc(100vw - 28px);
+      background: #1f2630;
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 10px 16px;
+      border-radius: 10px;
+      font-size: 14px;
+      font-weight: 500;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s ease, transform 0.2s ease;
+      z-index: 999;
+    }
+
+    #toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+
+    #toast.ok {
+      border-color: var(--success);
+    }
+
+    #toast.err {
+      border-color: var(--danger);
+    }
+
+    @media (max-width: 440px) {
+      .fav-item {
+        flex-direction: column;
+        align-items: stretch;
+      }
+      .fav-actions {
+        justify-content: flex-end;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="brand">
+        <h1>StreamHub TV</h1>
+        <span>Управление по локальному Wi-Fi</span>
+      </div>
+      <div id="wsPill" class="ws-pill">
+        <span class="ws-dot"></span>
+        <span id="wsText">Подключение…</span>
+      </div>
+    </header>
+
+    <section id="pinCard" class="card">
+      <h2>PIN-код доступа</h2>
+      <p class="hint">4-значный PIN с экрана ТВ. Подставляется автоматически из QR-кода.</p>
+      <div class="row">
+        <input id="pinInput" type="text" inputmode="numeric" maxlength="8" placeholder="Введите PIN с экрана ТВ">
+        <button id="savePinBtn" type="button">Применить</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Поиск на ТВ с телефона</h2>
+      <p class="hint">Открывает экран поиска на ТВ и сразу запускает запрос.</p>
+      <form id="searchForm" class="row">
+        <input id="searchInput" type="text" placeholder="Ник стримера или игра (например, Tarkov)">
+        <button type="submit">Найти на ТВ</button>
+      </form>
+    </section>
+
+    <section class="card">
+      <h2>Быстрое добавление канала</h2>
+      <p class="hint">Вставьте ссылку (live.vkvideo.ru, twitch.tv, kick.com) или введите ник.</p>
+      <form id="addFavForm" class="col">
+        <input id="channelInput" type="text" placeholder="https://live.vkvideo.ru/... или ник">
+        <div class="row">
+          <select id="platformSelect" aria-label="Платформа">
+            <option value="VK_VIDEO">VK Видео Live</option>
+            <option value="TWITCH">Twitch</option>
+            <option value="KICK">Kick</option>
+          </select>
+          <button type="submit" class="success">Добавить в избранное</button>
+        </div>
+      </form>
+      <div id="favoritesList" class="fav-list">
+        <p class="hint">Загрузка избранного…</p>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Бэкап настроек и подписок (JSON)</h2>
+      <p class="hint">Экспортирует избранное и настройки ТВ (токены авторизации в бэкап не попадают).</p>
+      <div class="row">
+        <button id="downloadBackupBtn" type="button" class="secondary">Скачать бэкап JSON</button>
+        <label class="file-label" for="backupFileInput">Выбрать файл</label>
+        <input id="backupFileInput" class="file-input-hidden" type="file" accept=".json,application/json">
+      </div>
+      <textarea id="backupTextarea" placeholder='Вставьте JSON бэкапа или выберите файл выше...'></textarea>
+      <button id="importBackupBtn" type="button">Импортировать JSON</button>
+    </section>
+
+    <section class="card">
+      <h2>Токены авторизации (для чата)</h2>
+      <p class="hint">Хранятся локально на ТВ. Значения токенов никогда не отображаются повторно.</p>
+      <div id="tokensContainer" class="col"></div>
+    </section>
+  </div>
+
+  <div id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    (function () {
+      const PLATFORMS = [
+        { id: "VK_VIDEO", label: "VK Видео Live" },
+        { id: "TWITCH", label: "Twitch" },
+        { id: "KICK", label: "Kick" }
+      ];
+
+      const pinInput = document.getElementById("pinInput");
+      const pinCard = document.getElementById("pinCard");
+      const savePinBtn = document.getElementById("savePinBtn");
+      const wsPill = document.getElementById("wsPill");
+      const wsText = document.getElementById("wsText");
+      const searchForm = document.getElementById("searchForm");
+      const searchInput = document.getElementById("searchInput");
+      const addFavForm = document.getElementById("addFavForm");
+      const channelInput = document.getElementById("channelInput");
+      const platformSelect = document.getElementById("platformSelect");
+      const favoritesList = document.getElementById("favoritesList");
+      const downloadBackupBtn = document.getElementById("downloadBackupBtn");
+      const backupFileInput = document.getElementById("backupFileInput");
+      const backupTextarea = document.getElementById("backupTextarea");
+      const importBackupBtn = document.getElementById("importBackupBtn");
+      const tokensContainer = document.getElementById("tokensContainer");
+      const toastEl = document.getElementById("toast");
+
+      let currentPin = (new URLSearchParams(location.search).get("pin") || "").trim();
+      let ws = null;
+      let wsReconnectTimer = null;
+      let toastTimer = null;
+
+      pinInput.value = currentPin;
+      updatePinCardVisibility();
+
+      function updatePinCardVisibility() {
+        if (!currentPin) {
+          pinCard.classList.add("pin-alert");
+        } else {
+          pinCard.classList.remove("pin-alert");
+        }
+      }
+
+      function showToast(message, isError) {
+        toastEl.textContent = message;
+        toastEl.className = "show " + (isError ? "err" : "ok");
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(function () {
+          toastEl.className = "";
+        }, 3200);
+      }
+
+      function escapeHtml(value) {
+        return String(value == null ? "" : value)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      function platformLabel(platformId) {
+        const found = PLATFORMS.find(function (p) { return p.id === platformId; });
+        return found ? found.label : platformId;
+      }
+
+      async function apiFetch(path, options) {
+        const opts = Object.assign({}, options || {});
+        const headers = Object.assign({}, opts.headers || {});
+        headers["X-Companion-Pin"] = currentPin;
+        opts.headers = headers;
+
+        const response = await fetch(path, opts);
+        if (response.status === 401) {
+          pinCard.classList.add("pin-alert");
+          pinInput.focus();
+          throw new Error("Неверный PIN-код (401). Проверьте PIN на экране ТВ.");
+        }
+        return response;
+      }
+
+      async function loadState() {
+        if (!currentPin) {
+          favoritesList.innerHTML = '<p class="hint">Введите PIN-код с экрана ТВ для загрузки.</p>';
+          renderTokens({});
+          return;
+        }
+        try {
+          const res = await apiFetch("/api/state");
+          if (!res.ok) {
+            throw new Error("Ошибка загрузки состояния (" + res.status + ")");
+          }
+          const data = await res.json();
+          renderFavorites(data.favorites || []);
+          renderTokens(data.tokens || {});
+        } catch (err) {
+          showToast(err.message || "Не удалось загрузить состояние ТВ", true);
+        }
+      }
+
+      function renderFavorites(favorites) {
+        if (!favorites.length) {
+          favoritesList.innerHTML = '<p class="hint">Список избранного пуст.</p>';
+          return;
+        }
+        favoritesList.innerHTML = favorites.map(function (fav) {
+          const name = escapeHtml(fav.displayName || fav.slug || fav.channelId);
+          const slug = escapeHtml(fav.slug || fav.channelId);
+          const platform = escapeHtml(fav.platform);
+          const channelId = escapeHtml(fav.channelId);
+          return (
+            '<div class="fav-item">' +
+              '<div class="fav-meta">' +
+                '<div class="fav-title">' + name + '</div>' +
+                '<div class="fav-sub">' +
+                  '<span class="badge">' + escapeHtml(platformLabel(fav.platform)) + '</span>' +
+                  '<span>@' + slug + '</span>' +
+                '</div>' +
+              '</div>' +
+              '<div class="fav-actions">' +
+                '<button type="button" class="small" data-action="open" ' +
+                  'data-platform="' + platform + '" data-slug="' + slug + '" data-name="' + name + '">' +
+                  'Открыть на ТВ' +
+                '</button>' +
+                '<button type="button" class="small danger" data-action="delete" ' +
+                  'data-platform="' + platform + '" data-id="' + channelId + '">' +
+                  'Удалить' +
+                '</button>' +
+              '</div>' +
+            '</div>'
+          );
+        }).join("");
+      }
+
+      function renderTokens(tokensMap) {
+        tokensContainer.innerHTML = PLATFORMS.map(function (p) {
+          const info = tokensMap[p.id] || {};
+          const configured = Boolean(info.configured);
+          const username = info.username ? escapeHtml(info.username) : "";
+          const badgeClass = configured ? "badge ok" : "badge off";
+          const statusText = configured
+            ? ("Сохранён" + (username ? " (" + username + ")" : ""))
+            : "Не задан";
+
+          return (
+            '<div class="token-card" data-platform="' + p.id + '">' +
+              '<div class="token-head">' +
+                '<span class="token-title">' + escapeHtml(p.label) + '</span>' +
+                '<span class="' + badgeClass + '">' + statusText + '</span>' +
+              '</div>' +
+              '<input type="password" class="token-value" placeholder="Токен авторизации">' +
+              '<input type="text" class="token-user" value="' + username + '" placeholder="Никнейм (необязательно)">' +
+              '<div class="row">' +
+                '<button type="button" class="small success" data-token-action="save" data-platform="' + p.id + '">Сохранить</button>' +
+                '<button type="button" class="small secondary" data-token-action="clear" data-platform="' + p.id + '">Очистить</button>' +
+              '</div>' +
+            '</div>'
+          );
+        }).join("");
+      }
+
+      function connectWebSocket() {
+        clearTimeout(wsReconnectTimer);
+        if (ws) {
+          try { ws.close(); } catch (_) {}
+          ws = null;
+        }
+        if (!currentPin) {
+          wsPill.className = "ws-pill error";
+          wsText.textContent = "Нужен PIN";
+          return;
+        }
+
+        const proto = location.protocol === "https:" ? "wss://" : "ws://";
+        const url = proto + location.host + "/ws?pin=" + encodeURIComponent(currentPin);
+        wsPill.className = "ws-pill";
+        wsText.textContent = "Подключение…";
+
+        try {
+          ws = new WebSocket(url);
+        } catch (_) {
+          scheduleWsReconnect();
+          return;
+        }
+
+        ws.onopen = function () {
+          wsPill.className = "ws-pill connected";
+          wsText.textContent = "Подключено к ТВ";
+        };
+
+        ws.onmessage = function () {
+          loadState();
+        };
+
+        ws.onclose = function () {
+          wsPill.className = "ws-pill error";
+          wsText.textContent = "Переподключение…";
+          scheduleWsReconnect();
+        };
+
+        ws.onerror = function () {
+          wsPill.className = "ws-pill error";
+          wsText.textContent = "Нет связи";
+        };
+      }
+
+      function scheduleWsReconnect() {
+        clearTimeout(wsReconnectTimer);
+        wsReconnectTimer = setTimeout(connectWebSocket, 3000);
+      }
+
+      savePinBtn.addEventListener("click", function () {
+        currentPin = pinInput.value.trim();
+        updatePinCardVisibility();
+        loadState();
+        connectWebSocket();
+        showToast(currentPin ? "PIN обновлён" : "Введите PIN-код", !currentPin);
+      });
+
+      searchForm.addEventListener("submit", async function (e) {
+        e.preventDefault();
+        const query = searchInput.value.trim();
+        if (!query) {
+          showToast("Введите поисковый запрос", true);
+          return;
+        }
+        try {
+          const res = await apiFetch("/api/remote/search", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ query: query })
+          });
+          if (!res.ok) {
+            throw new Error("Не удалось запустить поиск (" + res.status + ")");
+          }
+          showToast("Поиск «" + query + "» отправлен на ТВ", false);
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+
+      addFavForm.addEventListener("submit", async function (e) {
+        e.preventDefault();
+        const input = channelInput.value.trim();
+        if (!input) {
+          showToast("Введите ссылку на канал или ник", true);
+          return;
+        }
+        try {
+          const res = await apiFetch("/api/favorites", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              input: input,
+              platform: platformSelect.value
+            })
+          });
+          if (!res.ok) {
+            const rawErr = await res.text();
+            let errMsg = rawErr;
+            try {
+              const parsed = JSON.parse(rawErr);
+              if (parsed && parsed.error) errMsg = parsed.error;
+            } catch (_) {}
+            throw new Error(errMsg || "Некорректная ссылка или ник (" + res.status + ")");
+          }
+          channelInput.value = "";
+          showToast("Канал добавлен в избранное", false);
+          loadState();
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+
+      favoritesList.addEventListener("click", async function (e) {
+        const btn = e.target.closest("button[data-action]");
+        if (!btn) return;
+        const action = btn.getAttribute("data-action");
+        const platform = btn.getAttribute("data-platform");
+
+        if (action === "open") {
+          const slug = btn.getAttribute("data-slug");
+          const displayName = btn.getAttribute("data-name");
+          try {
+            const res = await apiFetch("/api/remote/open", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                platform: platform,
+                slug: slug,
+                displayName: displayName
+              })
+            });
+            if (!res.ok) {
+              throw new Error("Не удалось открыть канал на ТВ (" + res.status + ")");
+            }
+            showToast("Открываем «" + displayName + "» на ТВ", false);
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        } else if (action === "delete") {
+          const channelId = btn.getAttribute("data-id");
+          try {
+            const res = await apiFetch(
+              "/api/favorites/" + encodeURIComponent(platform) + "/" + encodeURIComponent(channelId),
+              { method: "DELETE" }
+            );
+            if (!res.ok) {
+              throw new Error("Ошибка удаления (" + res.status + ")");
+            }
+            showToast("Канал удалён из избранного", false);
+            loadState();
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        }
+      });
+
+      downloadBackupBtn.addEventListener("click", async function () {
+        if (!currentPin) {
+          showToast("Сначала введите PIN-код", true);
+          return;
+        }
+        try {
+          const res = await apiFetch("/api/backup?pin=" + encodeURIComponent(currentPin));
+          if (!res.ok) {
+            throw new Error("Не удалось скачать бэкап (" + res.status + ")");
+          }
+          const text = await res.text();
+          const blob = new Blob([text], { type: "application/json;charset=utf-8" });
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement("a");
+          link.href = url;
+          link.download = "streamhub-backup.json";
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+          URL.revokeObjectURL(url);
+          showToast("Бэкап JSON скачан", false);
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+
+      backupFileInput.addEventListener("change", function () {
+        const file = backupFileInput.files && backupFileInput.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = function () {
+          backupTextarea.value = String(reader.result || "");
+          showToast("Файл загружен, нажмите «Импортировать JSON»", false);
+        };
+        reader.onerror = function () {
+          showToast("Не удалось прочитать файл", true);
+        };
+        reader.readAsText(file);
+      });
+
+      importBackupBtn.addEventListener("click", async function () {
+        const raw = backupTextarea.value.trim();
+        if (!raw) {
+          showToast("Вставьте JSON бэкапа или выберите файл", true);
+          return;
+        }
+        try {
+          JSON.parse(raw);
+        } catch (_) {
+          showToast("Некорректный формат JSON", true);
+          return;
+        }
+        try {
+          const res = await apiFetch("/api/backup", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: raw
+          });
+          if (!res.ok) {
+            throw new Error("Ошибка импорта бэкапа (" + res.status + ")");
+          }
+          const result = await res.json();
+          const count = result.importedFavorites != null ? result.importedFavorites : 0;
+          showToast("Импортировано каналов: " + count, false);
+          loadState();
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+
+      tokensContainer.addEventListener("click", async function (e) {
+        const btn = e.target.closest("button[data-token-action]");
+        if (!btn) return;
+        const action = btn.getAttribute("data-token-action");
+        const platform = btn.getAttribute("data-platform");
+        const card = btn.closest(".token-card");
+
+        if (action === "save") {
+          const token = card.querySelector(".token-value").value.trim();
+          const username = card.querySelector(".token-user").value.trim();
+          if (!token) {
+            showToast("Введите токен перед сохранением", true);
+            return;
+          }
+          try {
+            const res = await apiFetch("/api/tokens", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                platform: platform,
+                token: token,
+                username: username || ""
+              })
+            });
+            if (!res.ok) {
+              throw new Error("Ошибка сохранения токена (" + res.status + ")");
+            }
+            card.querySelector(".token-value").value = "";
+            showToast("Токен для " + platformLabel(platform) + " сохранён", false);
+            loadState();
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        } else if (action === "clear") {
+          try {
+            const res = await apiFetch("/api/tokens/" + encodeURIComponent(platform), {
+              method: "DELETE"
+            });
+            if (!res.ok) {
+              throw new Error("Ошибка очистки токена (" + res.status + ")");
+            }
+            showToast("Токен для " + platformLabel(platform) + " удалён", false);
+            loadState();
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        }
+      });
+
+      loadState();
+      connectWebSocket();
+    })();
+  </script>
+</body>
+</html>
