@@ -3,9 +3,11 @@ package tv.streamhub.app.ui
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -22,6 +24,7 @@ import org.junit.Before
 import org.junit.Test
 import tv.streamhub.core.domain.model.AppSettings
 import tv.streamhub.core.domain.model.Channel
+import tv.streamhub.core.domain.model.ChatDisplayMode
 import tv.streamhub.core.domain.model.ChatMessage
 import tv.streamhub.core.domain.model.EmotePerformanceMode
 import tv.streamhub.core.domain.model.FavoriteChannel
@@ -119,7 +122,79 @@ class StreamHubViewModelTest {
         collectorJob.cancel()
     }
 
-    private class FakeVkProvider : StreamPlatformProvider {
+    @Test
+    fun `cycleChatDisplayMode cycles OVERLAY to SIDEBAR to HIDDEN and back`() = runTest {
+        val viewModel = StreamHubViewModel(
+            favoritesRepository = FakeFavoritesRepository(),
+            settingsRepository = FakeSettingsRepository(),
+            providers = emptyList(),
+        )
+        val collectorJob = backgroundScope.launch { viewModel.uiState.collect() }
+        advanceUntilIdle()
+
+        assertEquals(ChatDisplayMode.OVERLAY, viewModel.uiState.value.settings.chatDisplayMode)
+
+        viewModel.cycleChatDisplayMode()
+        advanceUntilIdle()
+        assertEquals(ChatDisplayMode.SIDEBAR, viewModel.uiState.value.settings.chatDisplayMode)
+
+        viewModel.cycleChatDisplayMode()
+        advanceUntilIdle()
+        assertEquals(ChatDisplayMode.HIDDEN, viewModel.uiState.value.settings.chatDisplayMode)
+
+        viewModel.cycleChatDisplayMode()
+        advanceUntilIdle()
+        assertEquals(ChatDisplayMode.OVERLAY, viewModel.uiState.value.settings.chatDisplayMode)
+
+        collectorJob.cancel()
+    }
+
+    @Test
+    fun `live chat collects messages up to 150 cap and cancels on closePlayer`() = runTest {
+        val chatFlow = MutableSharedFlow<ChatMessage>()
+        val fakeProvider = FakeVkProvider(chatFlowOverride = chatFlow)
+        val viewModel = StreamHubViewModel(
+            favoritesRepository = FakeFavoritesRepository(),
+            settingsRepository = FakeSettingsRepository(),
+            providers = listOf(fakeProvider),
+        )
+        val collectorJob = backgroundScope.launch { viewModel.uiState.collect() }
+        advanceUntilIdle()
+
+        viewModel.openStream(viewModel.uiState.value.liveStreams.first())
+        advanceUntilIdle()
+        assertEquals(1, chatFlow.subscriptionCount.value)
+
+        repeat(160) { index ->
+            chatFlow.emit(
+                ChatMessage(
+                    id = "msg-$index",
+                    platform = Platform.VK_VIDEO,
+                    channelId = "rasty_airsoft",
+                    authorName = "user$index",
+                    text = "hello $index",
+                    timestampEpochMs = index.toLong(),
+                ),
+            )
+        }
+        advanceUntilIdle()
+
+        val messages = viewModel.uiState.value.activePlayback?.chatMessages.orEmpty()
+        assertEquals(StreamHubViewModel.MAX_CHAT_MESSAGES, messages.size)
+        assertEquals("msg-10", messages.first().id)
+        assertEquals("msg-159", messages.last().id)
+
+        viewModel.closePlayer()
+        advanceUntilIdle()
+        assertNull(viewModel.uiState.value.activePlayback)
+        assertEquals(0, chatFlow.subscriptionCount.value)
+
+        collectorJob.cancel()
+    }
+
+    private class FakeVkProvider(
+        private val chatFlowOverride: Flow<ChatMessage>? = null,
+    ) : StreamPlatformProvider {
         override val platform: Platform = Platform.VK_VIDEO
 
         private val sampleChannel = Channel(
@@ -157,7 +232,7 @@ class StreamHubViewModelTest {
                 ),
             )
 
-        override fun observeChat(channel: Channel): Flow<ChatMessage> = emptyFlow()
+        override fun observeChat(channel: Channel): Flow<ChatMessage> = chatFlowOverride ?: emptyFlow()
     }
 
     private class FakeFavoritesRepository : FavoritesRepository {
@@ -195,6 +270,18 @@ class StreamHubViewModelTest {
 
         override suspend fun setChatOverlayEnabled(enabled: Boolean) {
             state.value = state.value.copy(chatOverlayEnabled = enabled)
+        }
+
+        override suspend fun setChatDisplayMode(mode: ChatDisplayMode) {
+            state.value = state.value.copy(chatDisplayMode = mode)
+        }
+
+        override suspend fun setChatOverlayOpacity(opacity: Float) {
+            state.value = state.value.copy(chatOverlayOpacity = opacity)
+        }
+
+        override suspend fun setChatFontScale(scale: Float) {
+            state.value = state.value.copy(chatFontScale = scale)
         }
 
         override suspend fun setShowStatsForNerds(enabled: Boolean) {

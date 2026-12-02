@@ -6,10 +6,10 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.WebSocket
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.ChatMessage
 import tv.streamhub.core.domain.model.Platform
@@ -25,7 +25,15 @@ class VkVideoLiveProvider(
     private val httpClient: OkHttpClient = NetworkClientFactory.createOkHttpClient(),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val baseUrl: String = DEFAULT_BASE_URL,
+    webSocketFactory: WebSocket.Factory = httpClient,
 ) : StreamPlatformProvider {
+
+    private val chatClient = VkVideoChatClient(
+        httpClient = httpClient,
+        webSocketFactory = webSocketFactory,
+        ioDispatcher = ioDispatcher,
+        baseUrl = baseUrl,
+    )
 
     override val platform: Platform = Platform.VK_VIDEO
 
@@ -76,7 +84,8 @@ class VkVideoLiveProvider(
         sources
     }
 
-    override fun observeChat(channel: Channel): Flow<ChatMessage> = emptyFlow()
+    override fun observeChat(channel: Channel): Flow<ChatMessage> =
+        chatClient.observeChat(channel)
 
     private suspend fun executeGet(url: String): String = withContext(ioDispatcher) {
         val request = Request.Builder()

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -49,6 +50,8 @@ import androidx.tv.material3.Button
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import kotlinx.coroutines.delay
+import tv.streamhub.core.chatui.ChatOverlayPanel
+import tv.streamhub.core.domain.model.ChatDisplayMode
 import tv.streamhub.core.domain.model.PlayerBufferProfile
 import tv.streamhub.core.player.PlayerStatsSnapshot
 import tv.streamhub.core.player.PlayerUiState
@@ -59,6 +62,7 @@ private data class PlayerControlsModel(
     val playerState: PlayerUiState,
     val isFavorite: Boolean,
     val showStatsForNerds: Boolean,
+    val chatDisplayMode: ChatDisplayMode,
 )
 
 private val RevealControlsKeys = setOf(
@@ -72,14 +76,16 @@ private val RevealControlsKeys = setOf(
 @Composable
 fun PlayerScreen(
     playback: ActivePlaybackState,
-    bufferProfile: PlayerBufferProfile,
+    chat: PlayerChatModel,
     isFavorite: Boolean,
-    showStatsForNerds: Boolean,
     callbacks: PlayerScreenCallbacks,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val controller = remember(bufferProfile) { StreamPlayerController(context, bufferProfile) }
+    val settings = chat.settings
+    val controller = remember(settings.bufferProfile) {
+        StreamPlayerController(context, settings.bufferProfile)
+    }
     val playerState by controller.uiState.collectAsStateWithLifecycle()
 
     var controlsVisible by remember { mutableStateOf(true) }
@@ -100,28 +106,149 @@ fun PlayerScreen(
         }
     }
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(Color.Black)
-            .focusable()
-            .onPreviewKeyEvent { keyEvent ->
-                val shouldReveal = !controlsVisible &&
-                    keyEvent.type == KeyEventType.KeyDown &&
-                    keyEvent.key in RevealControlsKeys
-                if (shouldReveal) {
-                    controlsVisible = true
-                }
-                shouldReveal
-            },
-    ) {
+    val rootModifier = modifier
+        .fillMaxSize()
+        .background(Color.Black)
+        .focusable()
+        .onPreviewKeyEvent { keyEvent ->
+            handleHiddenHudKey(
+                controlsVisible = controlsVisible,
+                keyEvent = keyEvent,
+                onRevealControls = { controlsVisible = true },
+                onCycleChatDisplayMode = callbacks.onCycleChatDisplayMode,
+            )
+        }
+
+    val controlsModel = PlayerControlsModel(
+        playback = playback,
+        playerState = playerState,
+        isFavorite = isFavorite,
+        showStatsForNerds = settings.showStatsForNerds,
+        chatDisplayMode = settings.chatDisplayMode,
+    )
+
+    PlayerScreenLayout(
+        controller = controller,
+        chat = chat,
+        controlsModel = controlsModel,
+        controlsVisible = controlsVisible,
+        primaryControlFocus = primaryControlFocus,
+        callbacks = callbacks,
+        onHideControls = { controlsVisible = false },
+        modifier = rootModifier,
+    )
+}
+
+@Composable
+private fun PlayerScreenLayout(
+    controller: StreamPlayerController,
+    chat: PlayerChatModel,
+    controlsModel: PlayerControlsModel,
+    controlsVisible: Boolean,
+    primaryControlFocus: FocusRequester,
+    callbacks: PlayerScreenCallbacks,
+    onHideControls: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val settings = chat.settings
+    if (settings.chatDisplayMode == ChatDisplayMode.SIDEBAR) {
+        Row(modifier = modifier) {
+            PlayerVideoContainer(
+                controller = controller,
+                controlsModel = controlsModel,
+                bufferProfile = settings.bufferProfile,
+                controlsVisible = controlsVisible,
+                primaryControlFocus = primaryControlFocus,
+                callbacks = callbacks,
+                onHideControls = onHideControls,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+            )
+            ChatOverlayPanel(
+                messages = chat.messages,
+                emoteRegistry = chat.emoteRegistry,
+                emoteMode = settings.emotePerformanceMode,
+                displayMode = ChatDisplayMode.SIDEBAR,
+                opacity = settings.chatOverlayOpacity,
+                fontScale = settings.chatFontScale,
+                modifier = Modifier
+                    .width(380.dp)
+                    .fillMaxHeight(),
+            )
+        }
+    } else {
+        Box(modifier = modifier) {
+            PlayerVideoContainer(
+                controller = controller,
+                controlsModel = controlsModel,
+                bufferProfile = settings.bufferProfile,
+                controlsVisible = controlsVisible,
+                primaryControlFocus = primaryControlFocus,
+                callbacks = callbacks,
+                onHideControls = onHideControls,
+                modifier = Modifier.fillMaxSize(),
+            )
+            if (settings.chatDisplayMode == ChatDisplayMode.OVERLAY) {
+                ChatOverlayPanel(
+                    messages = chat.messages,
+                    emoteRegistry = chat.emoteRegistry,
+                    emoteMode = settings.emotePerformanceMode,
+                    displayMode = ChatDisplayMode.OVERLAY,
+                    opacity = settings.chatOverlayOpacity,
+                    fontScale = settings.chatFontScale,
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 24.dp)
+                        .width(380.dp)
+                        .fillMaxHeight(0.75f),
+                )
+            }
+        }
+    }
+}
+
+private fun handleHiddenHudKey(
+    controlsVisible: Boolean,
+    keyEvent: androidx.compose.ui.input.key.KeyEvent,
+    onRevealControls: () -> Unit,
+    onCycleChatDisplayMode: () -> Unit,
+): Boolean {
+    if (controlsVisible || keyEvent.type != KeyEventType.KeyDown) return false
+    return when {
+        keyEvent.key in RevealControlsKeys -> {
+            onRevealControls()
+            true
+        }
+
+        keyEvent.key == Key.DirectionRight -> {
+            onCycleChatDisplayMode()
+            true
+        }
+
+        else -> false
+    }
+}
+
+@Composable
+private fun PlayerVideoContainer(
+    controller: StreamPlayerController,
+    controlsModel: PlayerControlsModel,
+    bufferProfile: PlayerBufferProfile,
+    controlsVisible: Boolean,
+    primaryControlFocus: FocusRequester,
+    callbacks: PlayerScreenCallbacks,
+    onHideControls: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(modifier = modifier) {
         PlayerVideoSurface(controller = controller)
 
-        if (showStatsForNerds) {
+        if (controlsModel.showStatsForNerds) {
             StatsForNerdsOverlay(
-                stats = playerState.stats,
+                stats = controlsModel.playerState.stats,
                 bufferProfile = bufferProfile,
-                sourceLabel = playerState.activeSourceLabel,
+                sourceLabel = controlsModel.playerState.activeSourceLabel,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(24.dp),
@@ -129,24 +256,19 @@ fun PlayerScreen(
         }
 
         PlayerCenterStatusOverlay(
-            playback = playback,
-            playerState = playerState,
+            playback = controlsModel.playback,
+            playerState = controlsModel.playerState,
             callbacks = callbacks,
             modifier = Modifier.align(Alignment.Center),
         )
 
         if (controlsVisible) {
             PlayerControlsOverlay(
-                model = PlayerControlsModel(
-                    playback = playback,
-                    playerState = playerState,
-                    isFavorite = isFavorite,
-                    showStatsForNerds = showStatsForNerds,
-                ),
+                model = controlsModel,
                 primaryControlFocus = primaryControlFocus,
                 controller = controller,
                 callbacks = callbacks,
-                onHideControls = { controlsVisible = false },
+                onHideControls = onHideControls,
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
@@ -289,6 +411,14 @@ private fun PlayerControlsOverlay(
             }
             Button(onClick = callbacks.onToggleFavorite) {
                 Text(text = if (isFavorite) "★ В избранном" else "☆ В избранное")
+            }
+            Button(onClick = callbacks.onCycleChatDisplayMode) {
+                val chatModeLabel = when (model.chatDisplayMode) {
+                    ChatDisplayMode.OVERLAY -> "Оверлей"
+                    ChatDisplayMode.SIDEBAR -> "Сбоку"
+                    ChatDisplayMode.HIDDEN -> "Скрыт"
+                }
+                Text(text = "Чат: $chatModeLabel")
             }
             Button(onClick = callbacks.onToggleStatsForNerds) {
                 Text(text = if (showStatsForNerds) "Stats: ВКЛ" else "Stats: ВЫКЛ")

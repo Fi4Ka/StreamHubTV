@@ -29,6 +29,7 @@ class MainActivity : ComponentActivity() {
                                     favoritesRepository = container.favoritesRepository,
                                     settingsRepository = container.settingsRepository,
                                     providers = container.providers,
+                                    emoteRegistry = container.emoteRegistry,
                                 ) as T
                             }
                         },

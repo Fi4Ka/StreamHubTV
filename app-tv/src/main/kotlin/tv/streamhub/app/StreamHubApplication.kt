@@ -4,6 +4,8 @@ import android.app.Application
 import tv.streamhub.core.domain.provider.StreamPlatformProvider
 import tv.streamhub.core.domain.repository.FavoritesRepository
 import tv.streamhub.core.domain.repository.SettingsRepository
+import tv.streamhub.core.emotes.DefaultEmoteRegistry
+import tv.streamhub.core.emotes.EmoteRegistry
 import tv.streamhub.core.storage.StreamHubStorage
 import tv.streamhub.provider.kick.KickProvider
 import tv.streamhub.provider.twitch.TwitchProvider
@@ -15,6 +17,8 @@ class AppContainer(application: Application) {
     val favoritesRepository: FavoritesRepository = storage.favoritesRepository
 
     val settingsRepository: SettingsRepository = storage.settingsRepository
+
+    val emoteRegistry: EmoteRegistry = DefaultEmoteRegistry(cacheDir = application.cacheDir)
 
     val providers: List<StreamPlatformProvider> = listOf(
         VkVideoLiveProvider(),

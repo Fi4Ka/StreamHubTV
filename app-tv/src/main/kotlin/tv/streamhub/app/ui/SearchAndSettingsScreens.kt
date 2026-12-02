@@ -36,6 +36,7 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import tv.streamhub.core.domain.model.AppSettings
 import tv.streamhub.core.domain.model.Channel
+import tv.streamhub.core.domain.model.ChatDisplayMode
 import tv.streamhub.core.domain.model.EmotePerformanceMode
 import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.PlayerBufferProfile
@@ -247,7 +248,9 @@ internal fun SettingsScreen(
     settings: AppSettings,
     onCycleEmoteMode: () -> Unit,
     onCycleBufferProfile: () -> Unit,
-    onToggleChatOverlay: () -> Unit,
+    onCycleChatDisplayMode: () -> Unit,
+    onCycleChatOpacity: () -> Unit,
+    onCycleChatFontScale: () -> Unit,
     onToggleStatsForNerds: () -> Unit,
 ) {
     LazyColumn(
@@ -285,9 +288,27 @@ internal fun SettingsScreen(
         }
         item {
             SettingActionCard(
-                title = "Оверлей чата поверх видео",
-                value = if (settings.chatOverlayEnabled) "Включен" else "Скрыт",
-                onClick = onToggleChatOverlay,
+                title = "Режим отображения чата",
+                value = when (settings.chatDisplayMode) {
+                    ChatDisplayMode.OVERLAY -> "Оверлей"
+                    ChatDisplayMode.SIDEBAR -> "Боковая панель"
+                    ChatDisplayMode.HIDDEN -> "Скрыт"
+                },
+                onClick = onCycleChatDisplayMode,
+            )
+        }
+        item {
+            SettingActionCard(
+                title = "Прозрачность чата",
+                value = "${(settings.chatOverlayOpacity * 100).toInt()}%",
+                onClick = onCycleChatOpacity,
+            )
+        }
+        item {
+            SettingActionCard(
+                title = "Размер шрифта чата",
+                value = "${(settings.chatFontScale * 100).toInt()}%",
+                onClick = onCycleChatFontScale,
             )
         }
         item {

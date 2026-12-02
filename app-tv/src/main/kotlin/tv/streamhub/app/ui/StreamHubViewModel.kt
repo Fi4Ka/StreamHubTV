@@ -2,9 +2,11 @@ package tv.streamhub.app.ui
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
@@ -12,6 +14,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import tv.streamhub.core.domain.model.AppSettings
 import tv.streamhub.core.domain.model.Channel
+import tv.streamhub.core.domain.model.ChatDisplayMode
+import tv.streamhub.core.domain.model.ChatMessage
 import tv.streamhub.core.domain.model.EmotePerformanceMode
 import tv.streamhub.core.domain.model.FavoriteChannel
 import tv.streamhub.core.domain.model.Platform
@@ -21,6 +25,8 @@ import tv.streamhub.core.domain.model.StreamInfo
 import tv.streamhub.core.domain.provider.StreamPlatformProvider
 import tv.streamhub.core.domain.repository.FavoritesRepository
 import tv.streamhub.core.domain.repository.SettingsRepository
+import tv.streamhub.core.emotes.EmoteRegistry
+import tv.streamhub.core.emotes.InMemoryEmoteRegistry
 
 enum class TvDestination(val title: String) {
     LIVE("В эфире"),
@@ -35,12 +41,20 @@ data class ActivePlaybackState(
     val categoryName: String = "",
     val isLoading: Boolean = true,
     val sources: List<PlaybackSource> = emptyList(),
+    val chatMessages: List<ChatMessage> = emptyList(),
     val errorMessage: String? = null,
+)
+
+data class PlayerChatModel(
+    val messages: List<ChatMessage>,
+    val emoteRegistry: EmoteRegistry,
+    val settings: AppSettings,
 )
 
 data class PlayerScreenCallbacks(
     val onToggleFavorite: () -> Unit,
     val onToggleStatsForNerds: () -> Unit,
+    val onCycleChatDisplayMode: () -> Unit = {},
     val onRetry: () -> Unit,
     val onClose: () -> Unit,
 )
@@ -79,7 +93,10 @@ class StreamHubViewModel(
     private val favoritesRepository: FavoritesRepository,
     private val settingsRepository: SettingsRepository,
     private val providers: List<StreamPlatformProvider>,
+    internal val emoteRegistry: EmoteRegistry = InMemoryEmoteRegistry(),
 ) : ViewModel() {
+
+    private var chatJob: Job? = null
 
     private val selectedDestination = MutableStateFlow(TvDestination.LIVE)
     private val catalogState = MutableStateFlow(CatalogState())
@@ -119,6 +136,9 @@ class StreamHubViewModel(
 
     init {
         refreshCatalog()
+        viewModelScope.launch {
+            runCatching { emoteRegistry.loadGlobalEmotes() }
+        }
     }
 
     fun selectDestination(destination: TvDestination) {
@@ -181,7 +201,7 @@ class StreamHubViewModel(
 
             val favorites = runCatching { favoritesRepository.observeFavorites().first() }
                 .getOrDefault(emptyList())
-            val liveFavorites = loadLiveFavorites(favorites)
+            val liveFavorites = loadLiveFavorites(providers, favorites)
 
             catalogState.value = CatalogState(
                 liveStreams = topStreams.sortedByDescending { it.viewerCount },
@@ -205,6 +225,7 @@ class StreamHubViewModel(
         title: String = channel.displayName,
         categoryName: String = "",
     ) {
+        chatJob?.cancel()
         activePlayback.value = ActivePlaybackState(
             channel = channel,
             title = title,
@@ -212,18 +233,18 @@ class StreamHubViewModel(
             isLoading = true,
         )
 
-        viewModelScope.launch {
-            val provider = providers.firstOrNull { it.platform == channel.platform }
-            if (provider == null) {
-                activePlayback.update {
-                    it?.copy(
-                        isLoading = false,
-                        errorMessage = "Провайдер для ${channel.platform.displayName} не найден",
-                    )
-                }
-                return@launch
+        val provider = providers.firstOrNull { it.platform == channel.platform }
+        if (provider == null) {
+            activePlayback.update {
+                it?.copy(
+                    isLoading = false,
+                    errorMessage = "Провайдер для ${channel.platform.displayName} не найден",
+                )
             }
+            return
+        }
 
+        viewModelScope.launch {
             provider.resolvePlaybackSources(channel)
                 .onSuccess { sources ->
                     activePlayback.update {
@@ -243,9 +264,36 @@ class StreamHubViewModel(
                     }
                 }
         }
+
+        startChatCollection(provider = provider, channel = channel)
+    }
+
+    private fun startChatCollection(
+        provider: StreamPlatformProvider,
+        channel: Channel,
+    ) {
+        chatJob = viewModelScope.launch {
+            launch {
+                runCatching { emoteRegistry.loadChannelEmotes(channel.platform, channel.id) }
+            }
+            provider.observeChat(channel)
+                .catch { /* Ignore transient chat stream errors so playback continues */ }
+                .collect { message ->
+                    activePlayback.update { current ->
+                        if (current == null || current.channel.compositeKey != channel.compositeKey) {
+                            current
+                        } else {
+                            val updated = (current.chatMessages + message).takeLast(MAX_CHAT_MESSAGES)
+                            current.copy(chatMessages = updated)
+                        }
+                    }
+                }
+        }
     }
 
     fun closePlayer() {
+        chatJob?.cancel()
+        chatJob = null
         activePlayback.value = null
     }
 
@@ -302,6 +350,41 @@ class StreamHubViewModel(
         }
     }
 
+    fun cycleChatDisplayMode() {
+        val next = when (uiState.value.settings.chatDisplayMode) {
+            ChatDisplayMode.OVERLAY -> ChatDisplayMode.SIDEBAR
+            ChatDisplayMode.SIDEBAR -> ChatDisplayMode.HIDDEN
+            ChatDisplayMode.HIDDEN -> ChatDisplayMode.OVERLAY
+        }
+        viewModelScope.launch {
+            settingsRepository.setChatDisplayMode(next)
+        }
+    }
+
+    fun cycleChatOpacity() {
+        val current = uiState.value.settings.chatOverlayOpacity
+        val next = when {
+            current < 0.60f -> 0.72f
+            current < 0.85f -> 0.90f
+            else -> 0.45f
+        }
+        viewModelScope.launch {
+            settingsRepository.setChatOverlayOpacity(next)
+        }
+    }
+
+    fun cycleChatFontScale() {
+        val current = uiState.value.settings.chatFontScale
+        val next = when {
+            current < 0.95f -> 1.0f
+            current < 1.10f -> 1.2f
+            else -> 0.9f
+        }
+        viewModelScope.launch {
+            settingsRepository.setChatFontScale(next)
+        }
+    }
+
     fun toggleStatsForNerds() {
         val enabled = !uiState.value.settings.showStatsForNerds
         viewModelScope.launch {
@@ -309,17 +392,24 @@ class StreamHubViewModel(
         }
     }
 
-    private suspend fun loadLiveFavorites(favorites: List<FavoriteChannel>): List<StreamInfo> {
-        if (favorites.isEmpty()) return emptyList()
-        val byPlatform = favorites.groupBy { it.platform }
-        val live = mutableListOf<StreamInfo>()
-        for ((platform, items) in byPlatform) {
-            val provider = providers.firstOrNull { it.platform == platform } ?: continue
-            provider.getLiveStreamsForChannels(items.map { it.slug.ifBlank { it.channelId } })
-                .onSuccess { live += it }
-        }
-        return live
+    companion object {
+        internal const val MAX_CHAT_MESSAGES = 150
     }
+}
+
+private suspend fun loadLiveFavorites(
+    providers: List<StreamPlatformProvider>,
+    favorites: List<FavoriteChannel>,
+): List<StreamInfo> {
+    if (favorites.isEmpty()) return emptyList()
+    val byPlatform = favorites.groupBy { it.platform }
+    val live = mutableListOf<StreamInfo>()
+    for ((platform, items) in byPlatform) {
+        val provider = providers.firstOrNull { it.platform == platform } ?: continue
+        provider.getLiveStreamsForChannels(items.map { it.slug.ifBlank { it.channelId } })
+            .onSuccess { live += it }
+    }
+    return live
 }
 
 private data class NavAndCatalogState(

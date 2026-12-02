@@ -42,12 +42,16 @@ fun StreamHubTvApp(
     if (activePlayback != null) {
         PlayerScreen(
             playback = activePlayback,
-            bufferProfile = state.settings.bufferProfile,
+            chat = PlayerChatModel(
+                messages = activePlayback.chatMessages,
+                emoteRegistry = viewModel.emoteRegistry,
+                settings = state.settings,
+            ),
             isFavorite = activePlayback.channel.compositeKey in state.favoriteKeys,
-            showStatsForNerds = state.settings.showStatsForNerds,
             callbacks = PlayerScreenCallbacks(
                 onToggleFavorite = { viewModel.toggleFavorite(activePlayback.channel) },
                 onToggleStatsForNerds = viewModel::toggleStatsForNerds,
+                onCycleChatDisplayMode = viewModel::cycleChatDisplayMode,
                 onRetry = {
                     viewModel.openChannel(
                         channel = activePlayback.channel,
@@ -81,42 +85,55 @@ fun StreamHubTvApp(
 
         Spacer(modifier = Modifier.height(24.dp))
 
-        when (state.selectedDestination) {
-            TvDestination.LIVE -> LiveHubScreen(
-                favorites = state.favorites,
-                favoriteLiveStreams = state.favoriteLiveStreams,
-                liveStreams = state.liveStreams,
-                isRefreshing = state.isRefreshing,
-                errorMessage = state.catalogError,
-                onOpenStream = viewModel::openStream,
-                onRefresh = viewModel::refreshCatalog,
-            )
+        StreamHubDestinationContent(
+            state = state,
+            viewModel = viewModel,
+        )
+    }
+}
 
-            TvDestination.FAVORITES -> FavoritesScreen(
-                favorites = state.favorites,
-                liveKeys = state.favoriteLiveStreams.mapTo(mutableSetOf()) { it.channel.compositeKey },
-                onWatchChannel = { viewModel.openChannel(it) },
-                onRemoveFavorite = viewModel::removeFavorite,
-            )
+@Composable
+private fun StreamHubDestinationContent(
+    state: StreamHubUiState,
+    viewModel: StreamHubViewModel,
+) {
+    when (state.selectedDestination) {
+        TvDestination.LIVE -> LiveHubScreen(
+            favorites = state.favorites,
+            favoriteLiveStreams = state.favoriteLiveStreams,
+            liveStreams = state.liveStreams,
+            isRefreshing = state.isRefreshing,
+            errorMessage = state.catalogError,
+            onOpenStream = viewModel::openStream,
+            onRefresh = viewModel::refreshCatalog,
+        )
 
-            TvDestination.SEARCH -> SearchScreen(
-                search = state.search,
-                favoriteKeys = state.favoriteKeys,
-                onQueryChange = viewModel::updateSearchQuery,
-                onSubmitSearch = viewModel::performSearch,
-                onSelectPlatform = viewModel::selectSearchPlatform,
-                onOpenChannel = { viewModel.openChannel(it) },
-                onToggleFavorite = viewModel::toggleFavorite,
-            )
+        TvDestination.FAVORITES -> FavoritesScreen(
+            favorites = state.favorites,
+            liveKeys = state.favoriteLiveStreams.mapTo(mutableSetOf()) { it.channel.compositeKey },
+            onWatchChannel = { viewModel.openChannel(it) },
+            onRemoveFavorite = viewModel::removeFavorite,
+        )
 
-            TvDestination.SETTINGS -> SettingsScreen(
-                settings = state.settings,
-                onCycleEmoteMode = viewModel::cycleEmotePerformanceMode,
-                onCycleBufferProfile = viewModel::cycleBufferProfile,
-                onToggleChatOverlay = viewModel::toggleChatOverlay,
-                onToggleStatsForNerds = viewModel::toggleStatsForNerds,
-            )
-        }
+        TvDestination.SEARCH -> SearchScreen(
+            search = state.search,
+            favoriteKeys = state.favoriteKeys,
+            onQueryChange = viewModel::updateSearchQuery,
+            onSubmitSearch = viewModel::performSearch,
+            onSelectPlatform = viewModel::selectSearchPlatform,
+            onOpenChannel = { viewModel.openChannel(it) },
+            onToggleFavorite = viewModel::toggleFavorite,
+        )
+
+        TvDestination.SETTINGS -> SettingsScreen(
+            settings = state.settings,
+            onCycleEmoteMode = viewModel::cycleEmotePerformanceMode,
+            onCycleBufferProfile = viewModel::cycleBufferProfile,
+            onCycleChatDisplayMode = viewModel::cycleChatDisplayMode,
+            onCycleChatOpacity = viewModel::cycleChatOpacity,
+            onCycleChatFontScale = viewModel::cycleChatFontScale,
+            onToggleStatsForNerds = viewModel::toggleStatsForNerds,
+        )
     }
 }
 

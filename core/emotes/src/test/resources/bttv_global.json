@@ -1,0 +1,30 @@
+[
+  {
+    "id": "55028cd2135896936880fdd7",
+    "code": ":tf:",
+    "imageType": "png",
+    "animated": false,
+    "modifier": false
+  },
+  {
+    "id": "5f1b0186cf6d2144653d2970",
+    "code": "catJAM",
+    "imageType": "gif",
+    "animated": true,
+    "modifier": false
+  },
+  {
+    "id": "bttv_shared_code",
+    "code": "SharedPog",
+    "imageType": "webp",
+    "animated": false,
+    "modifier": false
+  },
+  {
+    "id": "bttv_vs_ffz",
+    "code": "OMEGALUL",
+    "imageType": "png",
+    "animated": false,
+    "modifier": false
+  }
+]

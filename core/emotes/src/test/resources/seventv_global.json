@@ -1,0 +1,76 @@
+{
+  "id": "global",
+  "emotes": [
+    {
+      "id": "01FCY771D800007PQ2DF3GDTN6",
+      "name": "RainTime",
+      "flags": 1,
+      "data": {
+        "id": "01FCY771D800007PQ2DF3GDTN6",
+        "name": "RainTime",
+        "flags": 256,
+        "animated": true,
+        "host": {
+          "url": "//cdn.7tv.app/emote/01FCY771D800007PQ2DF3GDTN6",
+          "files": [
+            { "name": "1x.webp", "format": "WEBP" },
+            { "name": "2x.webp", "format": "WEBP" },
+            { "name": "2x_static.webp", "format": "WEBP" }
+          ]
+        }
+      }
+    },
+    {
+      "id": "01F6ME9NHG0005TFYTWP2H9R4G",
+      "name": "GIGACHAD",
+      "flags": 0,
+      "data": {
+        "id": "01F6ME9NHG0005TFYTWP2H9R4G",
+        "name": "GIGACHAD",
+        "flags": 0,
+        "animated": true,
+        "host": {
+          "url": "//cdn.7tv.app/emote/01F6ME9NHG0005TFYTWP2H9R4G",
+          "files": [
+            { "name": "1x.webp", "format": "WEBP" },
+            { "name": "2x.webp", "format": "WEBP" }
+          ]
+        }
+      }
+    },
+    {
+      "id": "01EZPG1FN80001SNAW00ADK2DY",
+      "name": "SnowTime",
+      "flags": 0,
+      "data": {
+        "id": "01EZPG1FN80001SNAW00ADK2DY",
+        "name": "SnowTime",
+        "flags": 256,
+        "animated": true,
+        "host": {
+          "url": "//cdn.7tv.app/emote/01EZPG1FN80001SNAW00ADK2DY",
+          "files": [
+            { "name": "2x.webp", "format": "WEBP" }
+          ]
+        }
+      }
+    },
+    {
+      "id": "7tv_shared_code",
+      "name": "SharedPog",
+      "flags": 0,
+      "data": {
+        "id": "7tv_shared_code",
+        "name": "SharedPog",
+        "flags": 0,
+        "animated": false,
+        "host": {
+          "url": "//cdn.7tv.app/emote/7tv_shared_code",
+          "files": [
+            { "name": "2x.webp", "format": "WEBP" }
+          ]
+        }
+      }
+    }
+  ]
+}

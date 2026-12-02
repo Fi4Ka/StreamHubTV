@@ -17,11 +17,19 @@ enum class PlayerBufferProfile {
 }
 
 @Serializable
+enum class ChatDisplayMode {
+    SIDEBAR,
+    OVERLAY,
+    HIDDEN,
+}
+
+@Serializable
 data class AppSettings(
     val emotePerformanceMode: EmotePerformanceMode = EmotePerformanceMode.ANIMATED,
     val maxEmoteFps: Int = 24,
     val bufferProfile: PlayerBufferProfile = PlayerBufferProfile.BALANCED,
     val chatOverlayEnabled: Boolean = true,
+    val chatDisplayMode: ChatDisplayMode = ChatDisplayMode.OVERLAY,
     val chatOverlayOpacity: Float = 0.72f,
     val chatFontScale: Float = 1.0f,
     val showStatsForNerds: Boolean = false,

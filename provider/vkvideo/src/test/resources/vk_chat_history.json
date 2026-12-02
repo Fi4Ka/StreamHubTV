@@ -1,0 +1,88 @@
+{
+  "extra": {
+    "offset": 0
+  },
+  "data": [
+    {
+      "id": 734260382,
+      "createdAt": 1796220420,
+      "isDeleted": false,
+      "author": {
+        "id": 100200,
+        "displayName": "TarkovLegend",
+        "nickColor": 3,
+        "roles": [
+          {
+            "id": "moderator",
+            "name": "Модератор",
+            "smallUrl": "https://images.live.vkvideo.ru/badges/mod_small.png"
+          }
+        ],
+        "badges": [
+          {
+            "id": "sub_6m",
+            "name": "Подписчик 6 мес.",
+            "mediumUrl": "https://images.live.vkvideo.ru/badges/sub6_med.png"
+          }
+        ]
+      },
+      "data": [
+        {
+          "type": "text",
+          "content": "[\"Всем привет в чате!\",\"unstyled\",[]]"
+        },
+        {
+          "type": "smile",
+          "id": "smile_vk_fire",
+          "name": "vkFire",
+          "mediumUrl": "https://images.live.vkvideo.ru/smiles/fire_2x.webp",
+          "isAnimated": true
+        },
+        {
+          "type": "text",
+          "content": "",
+          "modificator": "BLOCK_END"
+        }
+      ]
+    },
+    {
+      "id": 734260380,
+      "createdAt": 1796220410,
+      "isDeleted": false,
+      "author": {
+        "id": 100199,
+        "displayName": "FirstViewer",
+        "nickColor": 0
+      },
+      "data": [
+        {
+          "type": "mention",
+          "displayName": "rasty_airsoft"
+        },
+        {
+          "type": "text",
+          "content": "[\" удачного рейда! \",\"unstyled\",[]]"
+        },
+        {
+          "type": "link",
+          "url": "https://live.vkvideo.ru/rasty_airsoft"
+        }
+      ]
+    },
+    {
+      "id": 734260381,
+      "createdAt": 1796220415,
+      "isDeleted": true,
+      "author": {
+        "id": 999,
+        "displayName": "SpamBot"
+      },
+      "data": [
+        {
+          "type": "text",
+          "content": "[\"deleted spam\",\"unstyled\",[]]"
+        }
+      ]
+    }
+  ]
+}

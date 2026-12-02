@@ -2,6 +2,7 @@ package tv.streamhub.core.domain.repository
 
 import kotlinx.coroutines.flow.Flow
 import tv.streamhub.core.domain.model.AppSettings
+import tv.streamhub.core.domain.model.ChatDisplayMode
 import tv.streamhub.core.domain.model.EmotePerformanceMode
 import tv.streamhub.core.domain.model.FavoriteChannel
 import tv.streamhub.core.domain.model.Platform
@@ -25,6 +26,12 @@ interface SettingsRepository {
     suspend fun setBufferProfile(profile: PlayerBufferProfile)
 
     suspend fun setChatOverlayEnabled(enabled: Boolean)
+
+    suspend fun setChatDisplayMode(mode: ChatDisplayMode)
+
+    suspend fun setChatOverlayOpacity(opacity: Float)
+
+    suspend fun setChatFontScale(scale: Float)
 
     suspend fun setShowStatsForNerds(enabled: Boolean)
 }

@@ -1,17 +1,44 @@
 package tv.streamhub.core.emotes
 
 import tv.streamhub.core.domain.model.Emote
+import tv.streamhub.core.domain.model.EmotePerformanceMode
 import tv.streamhub.core.domain.model.Platform
 import java.util.concurrent.ConcurrentHashMap
 
+sealed interface ChatToken {
+    data class Text(val text: String) : ChatToken
+    data class EmoteToken(
+        val emote: Emote,
+        val overlays: List<Emote> = emptyList(),
+    ) : ChatToken
+}
+
 /**
- * Contract for resolving global & channel emote sets (7TV v3, BTTV, FFZ).
- * Full network resolvers and memory-bounded disk caching are implemented in Phase 2.
+ * Contract for resolving global & channel emote sets (7TV v3, BTTV, FFZ)
+ * and tokenizing chat messages (including zero-width emote overlays).
  */
 interface EmoteRegistry {
     suspend fun loadGlobalEmotes()
     suspend fun loadChannelEmotes(platform: Platform, channelId: String)
     fun resolveByCode(code: String): Emote?
+    fun tokenize(text: String, nativeEmotes: List<Emote> = emptyList()): List<ChatToken>
+}
+
+fun Emote.imageUrlForMode(mode: EmotePerformanceMode): String? = when (mode) {
+    EmotePerformanceMode.DISABLED -> null
+    EmotePerformanceMode.ANIMATED -> imageUrl
+    EmotePerformanceMode.STATIC -> when {
+        imageUrl.contains("cdn.7tv.app") && imageUrl.endsWith("/2x.webp") ->
+            imageUrl.replace("/2x.webp", "/2x_static.webp")
+
+        imageUrl.contains("cdn.betterttv.net/emote/") && !imageUrl.contains("/static/") ->
+            imageUrl.replace("/2x.", "/static/2x.")
+
+        imageUrl.contains("cdn.frankerfacez.com/emote/") && imageUrl.contains("/animated/") ->
+            imageUrl.replace("/animated/", "/")
+
+        else -> imageUrl
+    }
 }
 
 class InMemoryEmoteRegistry : EmoteRegistry {
@@ -26,4 +53,48 @@ class InMemoryEmoteRegistry : EmoteRegistry {
     }
 
     override fun resolveByCode(code: String): Emote? = emotesByCode[code]
+
+    override fun tokenize(text: String, nativeEmotes: List<Emote>): List<ChatToken> =
+        tokenizeChatMessage(text = text, nativeEmotes = nativeEmotes, resolver = ::resolveByCode)
+}
+
+internal fun tokenizeChatMessage(
+    text: String,
+    nativeEmotes: List<Emote>,
+    resolver: (String) -> Emote?,
+): List<ChatToken> {
+    if (text.isBlank()) return emptyList()
+    val nativeByCode = nativeEmotes.associateBy { it.code }
+    val result = mutableListOf<ChatToken>()
+    val textBuffer = StringBuilder()
+
+    fun flushText() {
+        if (textBuffer.isNotEmpty()) {
+            result += ChatToken.Text(textBuffer.toString())
+            textBuffer.clear()
+        }
+    }
+
+    val words = text.split(' ')
+    words.forEachIndexed { index, word ->
+        val emote = nativeByCode[word] ?: resolver(word)
+        if (emote != null) {
+            val prev = result.lastOrNull()
+            if (emote.isZeroWidth && textBuffer.isBlank() && prev is ChatToken.EmoteToken) {
+                textBuffer.clear()
+                result[result.lastIndex] = prev.copy(overlays = prev.overlays + emote)
+                if (index < words.lastIndex) textBuffer.append(' ')
+            } else {
+                flushText()
+                result += ChatToken.EmoteToken(emote = emote)
+                if (index < words.lastIndex) textBuffer.append(' ')
+            }
+        } else {
+            if (textBuffer.isNotEmpty() && !textBuffer.endsWith(' ')) textBuffer.append(' ')
+            textBuffer.append(word)
+            if (index < words.lastIndex) textBuffer.append(' ')
+        }
+    }
+    flushText()
+    return result
 }

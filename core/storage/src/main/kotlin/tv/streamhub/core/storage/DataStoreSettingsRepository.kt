@@ -12,6 +12,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import tv.streamhub.core.domain.model.AppSettings
+import tv.streamhub.core.domain.model.ChatDisplayMode
 import tv.streamhub.core.domain.model.EmotePerformanceMode
 import tv.streamhub.core.domain.model.PlayerBufferProfile
 import tv.streamhub.core.domain.repository.SettingsRepository
@@ -36,6 +37,9 @@ class DataStoreSettingsRepository(
                     ?.let { runCatching { PlayerBufferProfile.valueOf(it) }.getOrNull() }
                     ?: defaults.bufferProfile,
                 chatOverlayEnabled = prefs[KEY_CHAT_OVERLAY] ?: defaults.chatOverlayEnabled,
+                chatDisplayMode = prefs[KEY_CHAT_DISPLAY_MODE]
+                    ?.let { runCatching { ChatDisplayMode.valueOf(it) }.getOrNull() }
+                    ?: defaults.chatDisplayMode,
                 chatOverlayOpacity = prefs[KEY_CHAT_OPACITY] ?: defaults.chatOverlayOpacity,
                 chatFontScale = prefs[KEY_CHAT_FONT_SCALE] ?: defaults.chatFontScale,
                 showStatsForNerds = prefs[KEY_STATS_FOR_NERDS] ?: defaults.showStatsForNerds,
@@ -54,6 +58,21 @@ class DataStoreSettingsRepository(
         context.streamHubSettingsDataStore.edit { it[KEY_CHAT_OVERLAY] = enabled }
     }
 
+    override suspend fun setChatDisplayMode(mode: ChatDisplayMode) {
+        context.streamHubSettingsDataStore.edit {
+            it[KEY_CHAT_DISPLAY_MODE] = mode.name
+            it[KEY_CHAT_OVERLAY] = mode != ChatDisplayMode.HIDDEN
+        }
+    }
+
+    override suspend fun setChatOverlayOpacity(opacity: Float) {
+        context.streamHubSettingsDataStore.edit { it[KEY_CHAT_OPACITY] = opacity.coerceIn(0.2f, 0.95f) }
+    }
+
+    override suspend fun setChatFontScale(scale: Float) {
+        context.streamHubSettingsDataStore.edit { it[KEY_CHAT_FONT_SCALE] = scale.coerceIn(0.8f, 1.5f) }
+    }
+
     override suspend fun setShowStatsForNerds(enabled: Boolean) {
         context.streamHubSettingsDataStore.edit { it[KEY_STATS_FOR_NERDS] = enabled }
     }
@@ -63,6 +82,7 @@ class DataStoreSettingsRepository(
         val KEY_MAX_EMOTE_FPS = intPreferencesKey("max_emote_fps")
         val KEY_BUFFER_PROFILE = stringPreferencesKey("buffer_profile")
         val KEY_CHAT_OVERLAY = booleanPreferencesKey("chat_overlay")
+        val KEY_CHAT_DISPLAY_MODE = stringPreferencesKey("chat_display_mode")
         val KEY_CHAT_OPACITY = floatPreferencesKey("chat_opacity")
         val KEY_CHAT_FONT_SCALE = floatPreferencesKey("chat_font_scale")
         val KEY_STATS_FOR_NERDS = booleanPreferencesKey("stats_for_nerds")

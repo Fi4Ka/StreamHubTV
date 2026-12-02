@@ -52,9 +52,9 @@
 - [x] `:app-tv`: живые данные VK Видео Live на главном экране и в поиске, воспроизведение в плеере
 
 ### Фаза 2. Живой чат + 7TV / BTTV / FFZ
-- [ ] `:core:emotes`: резолвер 7TV v3 / BTTV / FFZ, кэш и переключатель режима производительности
-- [ ] `:provider:vkvideo`: WebSocket/Centrifugo чат в единую модель `:core:domain`
-- [ ] `:core:chat-ui`: боковой и полупрозрачный оверлей чата с переключением с пульта
+- [x] `:core:emotes`: резолвер 7TV v3 / BTTV / FFZ, дисковый/memory-кэш и переключатель режима производительности (`docs/references/dankchat-emotes.md`)
+- [x] `:provider:vkvideo`: Centrifugo WebSocket чат + история и маппинг нативных смайлов в единую модель `:core:domain` (`docs/references/vkvideo-chat.md`)
+- [x] `:core:chat-ui` + `:app-tv`: боковой и полупрозрачный оверлей чата с рендерингом смайлов/бейджей и быстрым переключением с пульта
 
 ### Фаза 3. QR-Компаньон для смартфона
 - [ ] `:feature:companion`: Ktor CIO сервер в локальной Wi-Fi сети, QR-код в настройках ТВ

@@ -28,12 +28,14 @@ android {
 
 dependencies {
     api(project(":core:domain"))
-    implementation(project(":core:emotes"))
+    api(project(":core:emotes"))
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.foundation)
     implementation(libs.androidx.tv.material)
+    implementation(libs.coil.compose)
+    implementation(libs.coil.gif)
 
     testImplementation(libs.junit)
 }

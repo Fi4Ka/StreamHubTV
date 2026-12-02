@@ -1,0 +1,37 @@
+{
+  "default_sets": [3],
+  "sets": {
+    "3": {
+      "emoticons": [
+        {
+          "id": 210748,
+          "name": "KEKW",
+          "modifier": false,
+          "urls": {
+            "1": "//cdn.frankerfacez.com/emote/210748/1",
+            "2": "//cdn.frankerfacez.com/emote/210748/2"
+          }
+        },
+        {
+          "id": 128054,
+          "name": "OMEGALUL",
+          "modifier": false,
+          "urls": {
+            "2": "//cdn.frankerfacez.com/emote/128054/2"
+          }
+        },
+        {
+          "id": 999999,
+          "name": "SharedPog",
+          "modifier": false,
+          "urls": {
+            "2": "//cdn.frankerfacez.com/emote/999999/2"
+          },
+          "animated": {
+            "2": "//cdn.frankerfacez.com/emote/999999/animated/2"
+          }
+        }
+      ]
+    }
+  }
+}

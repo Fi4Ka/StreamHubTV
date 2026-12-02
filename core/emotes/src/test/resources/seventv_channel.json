@@ -1,0 +1,24 @@
+{
+  "emote_set": {
+    "id": "chan_set_1",
+    "emotes": [
+      {
+        "id": "chan_7tv_override",
+        "name": "SharedPog",
+        "flags": 0,
+        "data": {
+          "id": "chan_7tv_override",
+          "name": "SharedPog",
+          "flags": 0,
+          "animated": true,
+          "host": {
+            "url": "//cdn.7tv.app/emote/chan_7tv_override",
+            "files": [
+              { "name": "2x.webp", "format": "WEBP" }
+            ]
+          }
+        }
+      }
+    ]
+  }
+}
