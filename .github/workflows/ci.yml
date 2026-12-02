@@ -5,6 +5,11 @@ on:
     branches: [ main ]
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-and-verify:
@@ -23,20 +28,32 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Ensure Gradle wrapper is executable
+        run: chmod +x gradlew
+
       - name: Verify GMS-free dependencies
-        run: ./gradlew verifyNoGms
+        run: ./gradlew verifyNoGms --no-daemon
 
       - name: Run static analysis (Detekt)
-        run: ./gradlew detekt
+        run: ./gradlew detekt --no-daemon
 
       - name: Run unit tests
-        run: ./gradlew :core:domain:test testDebugUnitTest
+        run: ./gradlew :core:domain:test testDebugUnitTest --no-daemon
 
       - name: Assemble debug TV APK
-        run: ./gradlew :app-tv:assembleDebug
+        run: ./gradlew :app-tv:assembleDebug --no-daemon
 
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: streamhub-tv-debug-apk
           path: app-tv/build/outputs/apk/debug/app-tv-debug.apk
+          retention-days: 14
+
+      - name: Upload Detekt report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: detekt-report
+          path: build/reports/detekt/detekt.html
+          if-no-files-found: ignore
