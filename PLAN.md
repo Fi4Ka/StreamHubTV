@@ -1,0 +1,66 @@
+# StreamHub TV — План разработки мультиплатформенного ТВ-хаба (Android TV / AOSP)
+
+Целевые площадки: **VK Видео Live**, **Twitch**, **Kick** + живой чат с эмоутами **7TV / BTTV / FFZ**.  
+Целевые устройства: Android TV, Google TV, YaOS (Яндекс), Салют ТВ (Сбер), слабые ТВ-приставки (1.5–2 ГБ ОЗУ, без Google Play Services).
+
+## 1. Архитектура Gradle-модулей
+
+| Модуль | Ответственность |
+|---|---|
+| `:core:domain` | Единые доменные модели (`Platform`, `Channel`, `StreamInfo`, `PlaybackSource`, `ChatMessage`, `Emote`, `FavoriteChannel`), контракты `StreamPlatformProvider` и `FavoritesRepository` (чистый Kotlin JVM модуль). |
+| `:core:storage` | Локальное хранилище (Room + DataStore Preferences) для избранных каналов, истории и настроек без обязательного логина. |
+| `:core:network` | Настроенный `OkHttpClient`, управление cookies, базовый WebSocket-клиент, JSON-сериализация. |
+| `:core:player` | Обертка над `androidx.media3` (ExoPlayer): HLS/DASH, выбор качества потока, настройки буфера под слабые приставки, статистика кадров (Stats for Nerds). |
+| `:core:emotes` | Загрузка, дисковый/memory-кэш и рендеринг 7TV v3 / BTTV / FFZ с режимами производительности (`ANIMATED`, `STATIC`, `DISABLED`) и ограничением FPS. |
+| `:core:chat-ui` | Compose-оверлей чата (боковой и полупрозрачный поверх видео, размер шрифта, быстрое скрытие с пульта). |
+| `:provider:vkvideo` | Реализация `StreamPlatformProvider` для VK Видео Live (MVP #1). |
+| `:provider:twitch` | Реализация `StreamPlatformProvider` для Twitch (MVP #2). |
+| `:provider:kick` | Реализация `StreamPlatformProvider` для Kick (MVP #3, через публичные/официальные API). |
+| `:feature:companion` | Встроенный локальный HTTP/WebSocket-сервер (Ktor CIO) + одностраничная веб-панель управления со смартфона по QR-коду. |
+| `:app-tv` | ТВ-приложение на Jetpack Compose for TV (`androidx.tv.material3`): «Сейчас в эфире», «Избранное», поиск, экран плеера, настройки, D-Pad навигация. |
+
+## 2. Open-Source референсы (доноры идей и протоколов)
+
+1. `android/tv-samples` (JetStream) — каркас Compose for TV, D-Pad фокус, навигация.
+2. `yuliskov/SmartTube` — буферизация ExoPlayer для 1.5–2 ГБ ОЗУ, AFR, GMS-free практики.
+3. `flex3r/DankChat` — 7TV v3 / BTTV / FFZ, бейджи, WebSocket/IRC, кэширование WebP/GIF.
+4. `tommyxchow/frosty` — UX мульти-эмоут чата, zero-width emotes, фильтрация спама.
+5. `fgl27/SmartTwitchTV` — Twitch GQL/Usher HLS, оверлей чата поверх видео.
+6. `streamlink/streamlink` — актуальные протоколы извлечения HLS-манифестов.
+7. `TeamNewPipe/NewPipe` (NewPipeExtractor) — изоляция провайдеров площадок.
+
+## 3. Роли и правила разработки
+
+Правила зафиксированы в `.agent/rules/`:
+- `strict-scope.md` — изоляция изменений по модулям, согласование правок `:core:domain`.
+- `no-gms.md` — строгий запрет `com.google.android.gms.*` и `com.google.firebase.*` (проверяется Gradle-задачей `verifyNoGms`).
+- `verification-gate.md` — закрытие задач только после успешных `assembleDebug`, `testDebugUnitTest`, `detekt` и `verifyNoGms`.
+- `reference-driven-coding.md` — опора на локальные выжимки из доноров перед реализацией парсеров и резолверов.
+- `roles.md` — границы 5 ролей (`Architect & Repo Lead`, `TV UI & Player Engineer`, `Platform Extractor Engineer`, `Emotes & Companion Engineer`, `QA & Build Guard`).
+
+## 4. Фазы разработки
+
+### Фаза 0. Инициализация и каркас
+- [x] Инициализация многомодульной структуры Gradle (`:core:*`, `:provider:*`, `:feature:companion`, `:app-tv`)
+- [x] Контракты `:core:domain` и локальное хранилище Room + DataStore (`:core:storage`)
+- [x] Базовый ТВ-каркас `:app-tv` на Jetpack Compose for TV (сетки «В эфире» и «Избранное», поиск, настройки, D-Pad навигация)
+- [x] Правила `.agent/rules/`, Gradle-проверка `verifyNoGms`, `detekt` и GitHub Actions CI
+
+### Фаза 1. MVP №1 — VK Видео Live + Базовый плеер
+- [ ] `:provider:vkvideo`: каталог топ-стримов, поиск, статус избранных, извлечение HLS/DASH
+- [ ] `:core:player`: Media3 ExoPlayer с профилем буфера для слабых приставок, выбор качества, Stats for Nerds
+- [ ] `:app-tv`: живые данные VK Видео Live на главном экране и в поиске, воспроизведение в плеере
+
+### Фаза 2. Живой чат + 7TV / BTTV / FFZ
+- [ ] `:core:emotes`: резолвер 7TV v3 / BTTV / FFZ, кэш и переключатель режима производительности
+- [ ] `:provider:vkvideo`: WebSocket/Centrifugo чат в единую модель `:core:domain`
+- [ ] `:core:chat-ui`: боковой и полупрозрачный оверлей чата с переключением с пульта
+
+### Фаза 3. QR-Компаньон для смартфона
+- [ ] `:feature:companion`: Ktor CIO сервер в локальной Wi-Fi сети, QR-код в настройках ТВ
+- [ ] Веб-панель (HTML/JS в `assets`): добавление каналов, экспорт/импорт JSON, токены чата
+
+### Фаза 4. Мультиплатформенность — Twitch и Kick
+- [ ] `:provider:twitch`: HLS (GQL/Usher), поиск, анонимный IRC WebSocket чат
+- [ ] `:provider:kick`: каталог, воспроизведение и Pusher WebSocket чат через публичные/официальные API
+- [ ] `:app-tv`: объединенная лента «Сейчас в эфире» с бейджами площадок и сквозной поиск

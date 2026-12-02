@@ -1,0 +1,28 @@
+package tv.streamhub.core.domain.model
+
+import kotlinx.serialization.Serializable
+
+@Serializable
+enum class EmotePerformanceMode {
+    ANIMATED,
+    STATIC,
+    DISABLED,
+}
+
+@Serializable
+enum class PlayerBufferProfile {
+    LOW_RAM_1_5GB,
+    BALANCED,
+    LOW_LATENCY,
+}
+
+@Serializable
+data class AppSettings(
+    val emotePerformanceMode: EmotePerformanceMode = EmotePerformanceMode.ANIMATED,
+    val maxEmoteFps: Int = 24,
+    val bufferProfile: PlayerBufferProfile = PlayerBufferProfile.BALANCED,
+    val chatOverlayEnabled: Boolean = true,
+    val chatOverlayOpacity: Float = 0.72f,
+    val chatFontScale: Float = 1.0f,
+    val showStatsForNerds: Boolean = false,
+)

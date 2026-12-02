@@ -1,0 +1,41 @@
+package tv.streamhub.app
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.tv.material3.Surface
+import tv.streamhub.app.ui.StreamHubTvApp
+import tv.streamhub.app.ui.StreamHubViewModel
+import tv.streamhub.app.ui.theme.StreamHubTvTheme
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val container = (application as StreamHubApplication).container
+
+        setContent {
+            StreamHubTvTheme {
+                Surface(modifier = Modifier.fillMaxSize()) {
+                    val vm: StreamHubViewModel = viewModel(
+                        factory = object : ViewModelProvider.Factory {
+                            @Suppress("UNCHECKED_CAST")
+                            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                                return StreamHubViewModel(
+                                    favoritesRepository = container.favoritesRepository,
+                                    settingsRepository = container.settingsRepository,
+                                    providers = container.providers,
+                                ) as T
+                            }
+                        },
+                    )
+                    StreamHubTvApp(viewModel = vm)
+                }
+            }
+        }
+    }
+}

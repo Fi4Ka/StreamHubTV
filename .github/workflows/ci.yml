@@ -1,0 +1,42 @@
+name: Android TV CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Verify GMS-free dependencies
+        run: ./gradlew verifyNoGms
+
+      - name: Run static analysis (Detekt)
+        run: ./gradlew detekt
+
+      - name: Run unit tests
+        run: ./gradlew :core:domain:test testDebugUnitTest
+
+      - name: Assemble debug TV APK
+        run: ./gradlew :app-tv:assembleDebug
+
+      - name: Upload debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: streamhub-tv-debug-apk
+          path: app-tv/build/outputs/apk/debug/app-tv-debug.apk

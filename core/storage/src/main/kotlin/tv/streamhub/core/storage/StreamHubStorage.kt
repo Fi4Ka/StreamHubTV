@@ -1,0 +1,16 @@
+package tv.streamhub.core.storage
+
+import android.content.Context
+import tv.streamhub.core.domain.repository.FavoritesRepository
+import tv.streamhub.core.domain.repository.SettingsRepository
+import tv.streamhub.core.storage.db.StreamHubDatabase
+
+class StreamHubStorage(context: Context) {
+    private val database: StreamHubDatabase = StreamHubDatabase.create(context)
+
+    val favoritesRepository: FavoritesRepository =
+        RoomFavoritesRepository(database.favoriteChannelDao())
+
+    val settingsRepository: SettingsRepository =
+        DataStoreSettingsRepository(context)
+}
