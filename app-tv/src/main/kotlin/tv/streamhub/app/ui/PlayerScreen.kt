@@ -250,7 +250,7 @@ private fun PlayerVideoContainer(
                 bufferProfile = bufferProfile,
                 sourceLabel = controlsModel.playerState.activeSourceLabel,
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
+                    .align(Alignment.TopStart)
                     .padding(24.dp),
             )
         }
