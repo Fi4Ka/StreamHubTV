@@ -1,28 +1,48 @@
 package tv.streamhub.app
 
 import android.app.Application
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
+import okhttp3.OkHttpClient
+import tv.streamhub.core.chatui.ChatEmoteImageLoaders
 import tv.streamhub.core.domain.provider.StreamPlatformProvider
 import tv.streamhub.core.domain.repository.FavoritesRepository
 import tv.streamhub.core.domain.repository.SettingsRepository
 import tv.streamhub.core.emotes.DefaultEmoteRegistry
 import tv.streamhub.core.emotes.EmoteRegistry
+import tv.streamhub.core.network.NetworkClientFactory
 import tv.streamhub.core.storage.StreamHubStorage
 import tv.streamhub.feature.companion.CompanionServerController
 import tv.streamhub.provider.kick.KickProvider
 import tv.streamhub.provider.twitch.TwitchProvider
 import tv.streamhub.provider.vkvideo.VkVideoLiveProvider
 
+private const val COIL_MEMORY_CACHE_PERCENT = 0.10
+private const val COIL_DISK_CACHE_BYTES = 32L * 1024L * 1024L
+
 class AppContainer(application: Application) {
     private val storage: StreamHubStorage = StreamHubStorage(application)
+
+    val sharedHttpClient: OkHttpClient = NetworkClientFactory.createOkHttpClient()
 
     val favoritesRepository: FavoritesRepository = storage.favoritesRepository
 
     val settingsRepository: SettingsRepository = storage.settingsRepository
 
-    val emoteRegistry: EmoteRegistry = DefaultEmoteRegistry(cacheDir = application.cacheDir)
+    val emoteRegistry: EmoteRegistry = DefaultEmoteRegistry(
+        httpClient = sharedHttpClient,
+        cacheDir = application.cacheDir,
+    )
+
+    val chatEmoteImageLoaders: ChatEmoteImageLoaders = ChatEmoteImageLoaders(
+        context = application,
+        okHttpClient = sharedHttpClient,
+    )
 
     val providers: List<StreamPlatformProvider> = listOf(
-        VkVideoLiveProvider(),
+        VkVideoLiveProvider(httpClient = sharedHttpClient),
         TwitchProvider(),
         KickProvider(),
     )
@@ -37,7 +57,7 @@ class AppContainer(application: Application) {
     )
 }
 
-class StreamHubApplication : Application() {
+class StreamHubApplication : Application(), ImageLoaderFactory {
     lateinit var container: AppContainer
         private set
 
@@ -45,4 +65,21 @@ class StreamHubApplication : Application() {
         super.onCreate()
         container = AppContainer(this)
     }
+
+    override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
+        .okHttpClient(container.sharedHttpClient)
+        .allowRgb565(true)
+        .crossfade(false)
+        .memoryCache {
+            MemoryCache.Builder(this)
+                .maxSizePercent(COIL_MEMORY_CACHE_PERCENT)
+                .build()
+        }
+        .diskCache {
+            DiskCache.Builder()
+                .directory(cacheDir.resolve("coil_images"))
+                .maxSizeBytes(COIL_DISK_CACHE_BYTES)
+                .build()
+        }
+        .build()
 }

@@ -126,6 +126,9 @@ class VkVideoChatTest {
                 socket.sentFrames[1],
             )
 
+            // Server sends subscribe ack (id == 2 without error)
+            socket.deliverText("""{"id":2,"subscribe":{"recoverable":true}}""")
+
             // Server sends ping `{}` -> client immediately replies `{}`
             socket.deliverText("{}")
             assertEquals("{}", socket.sentFrames[2])
@@ -218,6 +221,164 @@ class VkVideoChatTest {
         )
     }
 
+    @Test
+    fun `observeChat treats Centrifugo subscribe error as unhealthy and backs off into HTTP polling`() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        var pollRound = 0
+        val httpClient = OkHttpClient.Builder()
+            .addInterceptor(
+                Interceptor { chain ->
+                    val url = chain.request().url.toString()
+                    val (code, body) = when {
+                        url.endsWith("/public_video_stream") ->
+                            200 to """{"isOnline":true,"wsChatChannel":"channel-chat:restricted"}"""
+                        url.endsWith("/ws/connect") ->
+                            200 to """{"token":"jwt_quote_\"escaped\""}"""
+                        url.contains("/chat?limit=25") ->
+                            200 to loadFixture("vk_chat_history.json")
+                        url.contains("/chat?limit=15") -> {
+                            pollRound++
+                            val polledId = 900_000L + pollRound
+                            200 to """{"data":[{"id":$polledId,"createdAt":1796220600,"isDeleted":false,""" +
+                                """"author":{"displayName":"FallbackChatter"},"data":[{"type":"text",""" +
+                                """"content":"[\"Fallback #$pollRound\",\"unstyled\",[]]"}]}]}"""
+                        }
+                        else -> 404 to "{}"
+                    }
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(code)
+                        .message("OK")
+                        .body(body.toResponseBody("application/json".toMediaType()))
+                        .build()
+                },
+            )
+            .build()
+
+        val subscribeErrorWsFactory = FakeWebSocketFactory { ws, listener, request ->
+            val openResponse = Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(101)
+                .message("Switching Protocols")
+                .build()
+            listener.onOpen(ws, openResponse)
+            // Connect succeeds (id:1), then subscribe fails with permission denied (id:2 error)
+            ws.deliverText("""{"id":1,"connect":{"client":"uuid-err"}}""")
+            ws.deliverText("""{"id":2,"error":{"code":103,"message":"permission denied"}}""")
+        }
+
+        val client = VkVideoChatClient(
+            httpClient = httpClient,
+            webSocketFactory = subscribeErrorWsFactory,
+            ioDispatcher = dispatcher,
+            reconnectDelaysMs = listOf(2_000L, 5_000L, 10_000L),
+            pollIntervalMs = 4_000L,
+            minHealthySessionMs = 100L,
+        )
+        val channel = Channel(
+            id = "rasty_airsoft",
+            platform = Platform.VK_VIDEO,
+            slug = "rasty_airsoft",
+            displayName = "rasty_airsoft",
+            isLive = true,
+        )
+
+        val collected = mutableListOf<ChatMessage>()
+        val job = launch(dispatcher) {
+            client.observeChat(channel).take(3).toList(collected)
+        }
+
+        // Advance through 2s + 5s + 10s WS backoff + first HTTP poll
+        advanceTimeBy(18_000L)
+        runCurrent()
+        job.join()
+
+        // Verify DTO JSON escaping for quotes in token & full 4-attempt backoff before polling
+        assertEquals(4, subscribeErrorWsFactory.createdSockets.size)
+        assertEquals(
+            """{"connect":{"token":"jwt_quote_\"escaped\"","name":"js"},"id":1}""",
+            subscribeErrorWsFactory.createdSockets.first().sentFrames[0],
+        )
+        assertTrue(subscribeErrorWsFactory.createdSockets.all { it.closed })
+        assertEquals(
+            listOf("734260380", "734260382", "900001"),
+            collected.map { it.id },
+        )
+    }
+
+    @Test
+    fun `observeChat resets backoff only when subscribed session stays alive for minHealthySessionMs`() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val httpClient = buildChatHttpClient(wsChannel = "channel-chat:123", wsToken = "jwt_ok")
+        val wsFactory = FakeWebSocketFactory { ws, listener, request ->
+            val openResponse = Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(101)
+                .message("Switching Protocols")
+                .build()
+            listener.onOpen(ws, openResponse)
+            ws.deliverText("""{"id":1,"connect":{"client":"c1"}}""")
+            ws.deliverText("""{"id":2,"subscribe":{}}""")
+        }
+
+        val client = VkVideoChatClient(
+            httpClient = httpClient,
+            webSocketFactory = wsFactory,
+            ioDispatcher = dispatcher,
+            reconnectDelaysMs = listOf(2_000L, 5_000L, 10_000L),
+            pollIntervalMs = 4_000L,
+            minHealthySessionMs = 5_000L,
+        )
+        val channel = Channel(
+            id = "rasty_airsoft",
+            platform = Platform.VK_VIDEO,
+            slug = "rasty_airsoft",
+            displayName = "rasty_airsoft",
+            isLive = true,
+        )
+
+        val job = launch(dispatcher) {
+            client.observeChat(channel).collect {}
+        }
+        runCurrent()
+        assertEquals(1, wsFactory.createdSockets.size)
+
+        // Session #1 stays alive 6_000ms (>= 5_000ms minHealthySessionMs) -> healthy! Reconnects after 2_000ms.
+        advanceTimeBy(6_000L)
+        runCurrent()
+        wsFactory.createdSockets[0].simulateServerDisconnect()
+        runCurrent()
+
+        advanceTimeBy(2_000L)
+        runCurrent()
+        assertEquals(2, wsFactory.createdSockets.size)
+
+        // Session #2 drops after 1_000ms (< 5_000ms) -> unhealthy! Uses 2_000ms (attempt 0), next will be 5_000ms.
+        advanceTimeBy(1_000L)
+        wsFactory.createdSockets[1].simulateServerDisconnect()
+        runCurrent()
+
+        advanceTimeBy(2_000L)
+        runCurrent()
+        assertEquals(3, wsFactory.createdSockets.size)
+
+        // Session #3 drops immediately (< 5_000ms) -> unhealthy! Must wait 5_000ms (not 2_000ms!).
+        wsFactory.createdSockets[2].simulateServerDisconnect()
+        runCurrent()
+        advanceTimeBy(2_500L)
+        runCurrent()
+        assertEquals(3, wsFactory.createdSockets.size)
+
+        advanceTimeBy(2_500L)
+        runCurrent()
+        assertEquals(4, wsFactory.createdSockets.size)
+
+        job.cancel()
+    }
+
     private fun buildChatHttpClient(wsChannel: String, wsToken: String): OkHttpClient =
         OkHttpClient.Builder()
             .addInterceptor(
@@ -273,6 +434,13 @@ class VkVideoChatTest {
         fun deliverText(text: String) {
             if (!closed) {
                 listener.onMessage(this, text)
+            }
+        }
+
+        fun simulateServerDisconnect() {
+            if (!closed) {
+                closed = true
+                listener.onClosed(this, 1001, "Server restart")
             }
         }
 

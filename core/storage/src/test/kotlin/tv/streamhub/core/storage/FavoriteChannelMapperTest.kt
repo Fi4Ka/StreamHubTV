@@ -10,18 +10,22 @@ import tv.streamhub.core.storage.db.toEntity
 class FavoriteChannelMapperTest {
 
     @Test
-    fun `round-trip mapping preserves all favorite channel fields`() {
+    fun `round-trip mapping preserves canonical id and externalUserId`() {
         val original = FavoriteChannel(
-            platform = Platform.KICK,
-            channelId = "98765",
+            platform = Platform.TWITCH,
+            channelId = "demo_streamer",
             slug = "demo_streamer",
             displayName = "Demo Streamer",
             avatarUrl = "https://example.com/avatar.png",
             addedAtEpochMs = 1_750_000_000_000L,
+            externalUserId = "71092938",
         )
 
-        val restored = original.toEntity().toDomain()
+        val entity = original.toEntity()
+        val restored = entity.toDomain()
 
+        assertEquals("TWITCH:demo_streamer", entity.compositeKey)
         assertEquals(original, restored)
+        assertEquals("71092938", restored.externalUserId)
     }
 }

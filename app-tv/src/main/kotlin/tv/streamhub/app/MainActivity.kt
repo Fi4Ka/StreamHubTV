@@ -35,7 +35,10 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                     )
-                    StreamHubTvApp(viewModel = vm)
+                    StreamHubTvApp(
+                        viewModel = vm,
+                        chatImageLoaders = container.chatEmoteImageLoaders,
+                    )
                 }
             }
         }

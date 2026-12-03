@@ -14,6 +14,7 @@ data class FavoriteChannelEntity(
     val displayName: String,
     val avatarUrl: String?,
     val addedAtEpochMs: Long,
+    val externalUserId: String? = null,
 )
 
 fun FavoriteChannelEntity.toDomain(): FavoriteChannel = FavoriteChannel(
@@ -23,14 +24,16 @@ fun FavoriteChannelEntity.toDomain(): FavoriteChannel = FavoriteChannel(
     displayName = displayName,
     avatarUrl = avatarUrl,
     addedAtEpochMs = addedAtEpochMs,
+    externalUserId = externalUserId,
 )
 
 fun FavoriteChannel.toEntity(): FavoriteChannelEntity = FavoriteChannelEntity(
     compositeKey = compositeKey,
     platform = platform.name,
-    channelId = channelId,
-    slug = slug,
+    channelId = canonicalId,
+    slug = slug.ifBlank { channelId }.trim(),
     displayName = displayName,
     avatarUrl = avatarUrl,
     addedAtEpochMs = addedAtEpochMs,
+    externalUserId = externalUserId,
 )

@@ -36,6 +36,7 @@ dependencies {
     implementation(libs.androidx.tv.material)
     implementation(libs.coil.compose)
     implementation(libs.coil.gif)
+    implementation(libs.okhttp)
 
     testImplementation(libs.junit)
 }

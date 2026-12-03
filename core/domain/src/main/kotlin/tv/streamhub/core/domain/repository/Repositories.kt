@@ -14,6 +14,10 @@ interface FavoritesRepository {
 
     suspend fun addFavorite(channel: FavoriteChannel)
 
+    suspend fun addFavorites(channels: List<FavoriteChannel>) {
+        channels.forEach { addFavorite(it) }
+    }
+
     suspend fun removeFavorite(platform: Platform, channelId: String)
 
     suspend fun isFavorite(platform: Platform, channelId: String): Boolean
@@ -35,6 +39,15 @@ interface SettingsRepository {
     suspend fun setChatFontScale(scale: Float)
 
     suspend fun setShowStatsForNerds(enabled: Boolean)
+
+    suspend fun updateSettings(settings: AppSettings) {
+        setEmotePerformanceMode(settings.emotePerformanceMode)
+        setBufferProfile(settings.bufferProfile)
+        setChatDisplayMode(settings.chatDisplayMode)
+        setChatOverlayOpacity(settings.chatOverlayOpacity)
+        setChatFontScale(settings.chatFontScale)
+        setShowStatsForNerds(settings.showStatsForNerds)
+    }
 }
 
 interface AuthTokenRepository {

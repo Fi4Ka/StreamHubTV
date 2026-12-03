@@ -17,6 +17,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.Emote
 import tv.streamhub.core.domain.model.EmotePerformanceMode
 import tv.streamhub.core.domain.model.EmoteProvider
@@ -205,6 +206,101 @@ class EmoteRegistryAndParsersTest {
         assertEquals(4, networkHits.get())
         assertNotNull(secondRegistry.resolveByCode("catJAM"))
         assertNotNull(secondRegistry.resolveByCode("KEKW"))
+    }
+
+    @Test
+    fun `DefaultEmoteRegistry increments revision and supports Kick 7TV and Twitch FFZ slug fallback`() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val ffzRoomBySlugJson = """
+            {
+              "room": { "set": 77 },
+              "sets": {
+                "77": {
+                  "emoticons": [
+                    {
+                      "id": 555001,
+                      "name": "SlugOnlyPog",
+                      "modifier": false,
+                      "urls": { "2": "//cdn.frankerfacez.com/emote/555001/2" }
+                    }
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+        val kickChannel7TvJson = """
+            {
+              "emote_set": {
+                "id": "kick_set_1",
+                "emotes": [
+                  {
+                    "id": "kick_7tv_1",
+                    "name": "KickHype",
+                    "flags": 0,
+                    "data": {
+                      "id": "kick_7tv_1",
+                      "name": "KickHype",
+                      "flags": 0,
+                      "animated": true,
+                      "host": {
+                        "url": "//cdn.7tv.app/emote/kick_7tv_1",
+                        "files": [{ "name": "2x.webp", "format": "WEBP" }]
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val client = buildMockClient(
+            mapOf(
+                "https://7tv.io/v3/emote-sets/global" to (200 to loadFixture("seventv_global.json")),
+                "https://api.betterttv.net/3/cached/emotes/global" to (200 to loadFixture("bttv_global.json")),
+                "https://api.frankerfacez.com/v1/set/global" to (200 to loadFixture("ffz_global.json")),
+                "https://api.frankerfacez.com/v1/room/shroud" to (200 to ffzRoomBySlugJson),
+                "https://7tv.io/v3/users/kick/987654" to (200 to kickChannel7TvJson),
+            ),
+        )
+
+        val registry = DefaultEmoteRegistry(
+            httpClient = client,
+            cacheDir = tempFolder.newFolder("rev_cache"),
+            ioDispatcher = dispatcher,
+        )
+        assertEquals(0, registry.revision.value)
+
+        registry.loadGlobalEmotes()
+        assertEquals(1, registry.revision.value)
+
+        // Twitch channel without numeric externalUserId falls back to FFZ /v1/room/{slug}
+        val twitchChannel = Channel(
+            id = "shroud",
+            platform = Platform.TWITCH,
+            slug = "Shroud",
+            displayName = "shroud",
+            externalUserId = null,
+        )
+        registry.loadChannelEmotes(twitchChannel)
+        assertEquals(2, registry.revision.value)
+        val ffzSlugEmote = registry.resolveByCode("SlugOnlyPog")
+        assertNotNull(ffzSlugEmote)
+        assertEquals(EmoteProvider.FFZ, ffzSlugEmote?.provider)
+
+        // Kick channel with numeric externalUserId loads 7TV /v3/users/kick/{id} and clears previous channel emotes
+        val kickChannel = Channel(
+            id = "xqc",
+            platform = Platform.KICK,
+            slug = "xqc",
+            displayName = "xQc",
+            externalUserId = "987654",
+        )
+        registry.loadChannelEmotes(kickChannel)
+        assertEquals(3, registry.revision.value)
+        assertNull(registry.resolveByCode("SlugOnlyPog"))
+        val kickEmote = registry.resolveByCode("KickHype")
+        assertNotNull(kickEmote)
+        assertEquals(EmoteProvider.SEVENTV, kickEmote?.provider)
     }
 
     private fun buildMockClient(routes: Map<String, Pair<Int, String>>): OkHttpClient =

@@ -5,6 +5,8 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
@@ -26,6 +28,7 @@ import tv.streamhub.core.domain.model.AppSettings
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.ChatDisplayMode
 import tv.streamhub.core.domain.model.ChatMessage
+import tv.streamhub.core.domain.model.Emote
 import tv.streamhub.core.domain.model.EmotePerformanceMode
 import tv.streamhub.core.domain.model.FavoriteChannel
 import tv.streamhub.core.domain.model.Platform
@@ -36,6 +39,8 @@ import tv.streamhub.core.domain.model.StreamProtocol
 import tv.streamhub.core.domain.provider.StreamPlatformProvider
 import tv.streamhub.core.domain.repository.FavoritesRepository
 import tv.streamhub.core.domain.repository.SettingsRepository
+import tv.streamhub.core.emotes.ChatToken
+import tv.streamhub.core.emotes.EmoteRegistry
 import tv.streamhub.feature.companion.CompanionServerState
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -211,6 +216,49 @@ class StreamHubViewModelTest {
         assertFalse(viewModel.uiState.value.companion.isRunning)
 
         collectorJob.cancel()
+    }
+
+    @Test
+    fun `openChannel passes full Channel with externalUserId to emoteRegistry`() = runTest {
+        val fakeRegistry = RecordingEmoteRegistry()
+        val fakeProvider = FakeVkProvider()
+        val viewModel = StreamHubViewModel(
+            favoritesRepository = FakeFavoritesRepository(),
+            settingsRepository = FakeSettingsRepository(),
+            providers = listOf(fakeProvider),
+            emoteRegistry = fakeRegistry,
+        )
+        val collectorJob = backgroundScope.launch { viewModel.uiState.collect() }
+        advanceUntilIdle()
+
+        val channel = Channel(
+            id = "rasty_airsoft",
+            platform = Platform.VK_VIDEO,
+            slug = "rasty_airsoft",
+            displayName = "rasty_airsoft",
+            isLive = true,
+            externalUserId = "987654",
+        )
+        viewModel.openChannel(channel)
+        advanceUntilIdle()
+
+        assertEquals(listOf(channel), fakeRegistry.loadedChannels)
+        collectorJob.cancel()
+    }
+
+    private class RecordingEmoteRegistry : EmoteRegistry {
+        private val mutableRevision = MutableStateFlow(0)
+        override val revision: StateFlow<Int> = mutableRevision.asStateFlow()
+        val loadedChannels = mutableListOf<Channel>()
+
+        override suspend fun loadGlobalEmotes() = Unit
+        override suspend fun loadChannelEmotes(platform: Platform, channelId: String) = Unit
+        override suspend fun loadChannelEmotes(channel: Channel) {
+            loadedChannels += channel
+            mutableRevision.value += 1
+        }
+        override fun resolveByCode(code: String): Emote? = null
+        override fun tokenize(text: String, nativeEmotes: List<Emote>): List<ChatToken> = emptyList()
     }
 
     private class FakeVkProvider(

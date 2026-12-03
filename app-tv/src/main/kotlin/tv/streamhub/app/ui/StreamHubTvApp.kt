@@ -30,11 +30,13 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Tab
 import androidx.tv.material3.TabRow
 import androidx.tv.material3.Text
+import tv.streamhub.core.chatui.ChatEmoteImageLoaders
 
 @Composable
 fun StreamHubTvApp(
     viewModel: StreamHubViewModel,
     modifier: Modifier = Modifier,
+    chatImageLoaders: ChatEmoteImageLoaders? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val activePlayback = state.activePlayback
@@ -46,6 +48,7 @@ fun StreamHubTvApp(
                 messages = activePlayback.chatMessages,
                 emoteRegistry = viewModel.emoteRegistry,
                 settings = state.settings,
+                imageLoader = chatImageLoaders?.forMode(state.settings.emotePerformanceMode),
             ),
             isFavorite = activePlayback.channel.compositeKey in state.favoriteKeys,
             callbacks = PlayerScreenCallbacks(

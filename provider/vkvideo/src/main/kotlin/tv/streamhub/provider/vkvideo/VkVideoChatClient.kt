@@ -5,11 +5,13 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel as CoroutineChannel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -30,6 +32,7 @@ internal class VkVideoChatClient(
     private val wsUrl: String = DEFAULT_WS_URL,
     private val reconnectDelaysMs: List<Long> = DEFAULT_RECONNECT_DELAYS_MS,
     private val pollIntervalMs: Long = DEFAULT_POLL_INTERVAL_MS,
+    private val minHealthySessionMs: Long = DEFAULT_MIN_HEALTHY_SESSION_MS,
 ) {
 
     fun observeChat(channel: Channel): Flow<ChatMessage> = channelFlow {
@@ -115,9 +118,11 @@ internal class VkVideoChatClient(
         channelId: String,
         seenIds: BoundedIdSet,
         onChatMessage: suspend (ChatMessage) -> Unit,
-    ): Boolean {
+    ): Boolean = coroutineScope {
         val incomingFrames = CoroutineChannel<String>(capacity = WS_BUFFER_CAPACITY)
-        val subscribedFlag = AtomicBoolean(false)
+        val connectConfirmed = AtomicBoolean(false)
+        val subscribeConfirmed = AtomicBoolean(false)
+        val livedLongEnough = AtomicBoolean(minHealthySessionMs <= 0L)
         val closedSignal = CompletableDeferred<Unit>()
 
         val request = Request.Builder()
@@ -129,20 +134,30 @@ internal class VkVideoChatClient(
         val listener = createCentrifugoListener(
             wsToken = wsToken,
             wsChannel = wsChannel,
-            subscribedFlag = subscribedFlag,
+            connectConfirmed = connectConfirmed,
+            subscribeConfirmed = subscribeConfirmed,
             incomingFrames = incomingFrames,
             closedSignal = closedSignal,
         )
 
         val webSocket = webSocketFactory.newWebSocket(request, listener)
+        val healthTimerJob = launch {
+            if (minHealthySessionMs > 0L) {
+                delay(minHealthySessionMs)
+            }
+            if (!closedSignal.isCompleted) {
+                livedLongEnough.set(true)
+            }
+        }
         try {
             drainIncomingFrames(incomingFrames, channelId, seenIds, onChatMessage)
             closedSignal.await()
         } finally {
+            healthTimerJob.cancel()
             incomingFrames.close()
             runCatching { webSocket.close(NORMAL_CLOSURE_CODE, "Chat observer closed") }
         }
-        return subscribedFlag.get()
+        connectConfirmed.get() && subscribeConfirmed.get() && livedLongEnough.get()
     }
 
     private suspend fun drainIncomingFrames(
@@ -160,13 +175,13 @@ internal class VkVideoChatClient(
     private fun createCentrifugoListener(
         wsToken: String,
         wsChannel: String,
-        subscribedFlag: AtomicBoolean,
+        connectConfirmed: AtomicBoolean,
+        subscribeConfirmed: AtomicBoolean,
         incomingFrames: CoroutineChannel<String>,
         closedSignal: CompletableDeferred<Unit>,
     ): WebSocketListener = object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
-            val connectFrame = """{"connect":{"token":"$wsToken","name":"js"},"id":1}"""
-            webSocket.send(connectFrame)
+            webSocket.send(CentrifugoProtocol.encodeConnectFrame(wsToken))
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
@@ -176,10 +191,18 @@ internal class VkVideoChatClient(
                 when {
                     line.isEmpty() -> Unit
                     VkVideoChatParser.isServerPing(line) -> webSocket.send("{}")
-                    VkVideoChatParser.isConnectAck(line) -> {
-                        subscribedFlag.set(true)
-                        val subscribeFrame = """{"subscribe":{"channel":"$wsChannel"},"id":2}"""
-                        webSocket.send(subscribeFrame)
+                    CentrifugoProtocol.isConnectAck(line) -> {
+                        connectConfirmed.set(true)
+                        webSocket.send(CentrifugoProtocol.encodeSubscribeFrame(wsChannel))
+                    }
+                    CentrifugoProtocol.isSubscribeAck(line) -> {
+                        subscribeConfirmed.set(true)
+                    }
+                    CentrifugoProtocol.isCommandError(line) -> {
+                        subscribeConfirmed.set(false)
+                        webSocket.close(NORMAL_CLOSURE_CODE, "Centrifugo command error")
+                        incomingFrames.close()
+                        closedSignal.complete(Unit)
                     }
                     else -> hasPotentialChatLine = true
                 }
@@ -257,6 +280,7 @@ internal class VkVideoChatClient(
         const val DEFAULT_WS_URL = "wss://pubsub.live.vkvideo.ru/connection/websocket"
         val DEFAULT_RECONNECT_DELAYS_MS: List<Long> = listOf(2_000L, 5_000L, 10_000L)
         const val DEFAULT_POLL_INTERVAL_MS: Long = 4_000L
+        const val DEFAULT_MIN_HEALTHY_SESSION_MS: Long = 15_000L
 
         private const val INITIAL_HISTORY_LIMIT = 25
         private const val POLL_HISTORY_LIMIT = 15

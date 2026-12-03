@@ -4,11 +4,14 @@ import io.ktor.server.cio.CIO
 import io.ktor.server.engine.EmbeddedServer
 import io.ktor.server.engine.embeddedServer
 import java.net.Inet4Address
-import java.net.InetSocketAddress
 import java.net.NetworkInterface
-import java.net.ServerSocket
 import java.security.SecureRandom
 import java.util.Collections
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -16,6 +19,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import tv.streamhub.core.domain.repository.AuthTokenRepository
 import tv.streamhub.core.domain.repository.FavoritesRepository
 import tv.streamhub.core.domain.repository.SettingsRepository
@@ -30,9 +35,12 @@ class CompanionServerController(
     private val loadWebAssetHtml: () -> String,
     private val resolveLocalIpAddress: () -> String? = ::detectLocalIpv4Address,
     private val port: Int = CompanionServerState.DEFAULT_PORT,
+    private val clockMs: () -> Long = System::currentTimeMillis,
 ) {
     private val lock = Any()
     private val secureRandom = SecureRandom()
+    private val activePin = AtomicReference("")
+    private val activeLanIp = AtomicReference<String?>(null)
     private var server: EmbeddedServer<*, *>? = null
 
     private val mutableState = MutableStateFlow(CompanionServerState(port = port))
@@ -46,51 +54,56 @@ class CompanionServerController(
             if (mutableState.value.isRunning && server != null) {
                 return
             }
+            val ipAddress = resolveLocalIpAddress()?.trim()?.takeIf { it.isNotEmpty() }
+            if (ipAddress == null) {
+                activePin.set("")
+                activeLanIp.set(null)
+                mutableState.value = CompanionServerState(
+                    isRunning = false,
+                    port = port,
+                    errorMessage = NO_LAN_ERROR_MESSAGE,
+                )
+                return
+            }
+
             val pin = generateSessionPin()
-            val ipAddress = resolveLocalIpAddress()?.takeIf { it.isNotBlank() } ?: FALLBACK_LOOPBACK_IP
-            val qrTargetUrl = "http://$ipAddress:$port/?pin=$pin"
             val displayUrl = "http://$ipAddress:$port"
+            activePin.set(pin)
+            activeLanIp.set(ipAddress)
 
             var createdEngine: EmbeddedServer<*, *>? = null
             val startupResult = runCatching {
-                verifyPortAvailable(port)
-                val qrMatrix = QrMatrixGenerator.generate(qrTargetUrl)
-                val engine = embeddedServer(CIO, port = port, host = BIND_ALL_INTERFACES) {
-                    configureCompanionRouting(
-                        favoritesRepository = favoritesRepository,
-                        settingsRepository = settingsRepository,
-                        authTokenRepository = authTokenRepository,
-                        sessionPinProvider = { mutableState.value.sessionPin },
-                        loadWebAssetHtml = loadWebAssetHtml,
-                        onRemoteCommand = { command -> mutableCommands.emit(command) },
-                        onClientsCountChanged = { count ->
-                            mutableState.update { current ->
-                                if (current.isRunning) current.copy(connectedClients = count) else current
-                            }
-                        },
-                        onEventMessage = { message ->
-                            mutableState.update { current ->
-                                if (current.isRunning) current.copy(lastEventMessage = message) else current
-                            }
-                        },
-                    )
-                }
+                val qrMatrix = QrMatrixGenerator.generate(buildQrTargetUrl(ipAddress, port, pin))
+                val pinGuard = PinGuard(
+                    sessionPinProvider = activePin::get,
+                    clockMs = clockMs,
+                    onRegeneratePin = ::regenerateSessionPin,
+                )
+                val engine = createCioEngine(pinGuard)
                 createdEngine = engine
+                engine.start(wait = false)
+                runBlocking {
+                    withTimeout(BIND_TIMEOUT_MS) {
+                        engine.engine.resolvedConnectors()
+                    }
+                }
+                qrMatrix
+            }
+
+            startupResult.onSuccess { qrMatrix ->
+                server = createdEngine
                 mutableState.value = CompanionServerState(
                     isRunning = true,
                     port = port,
                     localUrl = displayUrl,
-                    sessionPin = pin,
+                    sessionPin = activePin.get(),
                     qrMatrix = qrMatrix,
                 )
-                engine.start(wait = false)
-            }
-
-            startupResult.onSuccess {
-                server = createdEngine
             }.onFailure { error ->
                 runCatching { createdEngine?.stop(STOP_GRACE_MS, STOP_TIMEOUT_MS) }
                 server = null
+                activePin.set("")
+                activeLanIp.set(null)
                 mutableState.value = CompanionServerState(
                     isRunning = false,
                     port = port,
@@ -100,10 +113,45 @@ class CompanionServerController(
         }
     }
 
+    private fun createCioEngine(pinGuard: PinGuard): EmbeddedServer<*, *> {
+        val silentHandler = CoroutineExceptionHandler { _, _ -> }
+        val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + silentHandler)
+        return engineScope.embeddedServer(
+            factory = CIO,
+            port = port,
+            host = BIND_ALL_INTERFACES,
+            parentCoroutineContext = silentHandler,
+        ) {
+            configureCompanionRouting(
+                favoritesRepository = favoritesRepository,
+                settingsRepository = settingsRepository,
+                authTokenRepository = authTokenRepository,
+                sessionPinProvider = activePin::get,
+                loadWebAssetHtml = loadWebAssetHtml,
+                onRemoteCommand = { command -> mutableCommands.emit(command) },
+                onClientsCountChanged = { count ->
+                    mutableState.update { current ->
+                        if (current.isRunning) current.copy(connectedClients = count) else current
+                    }
+                },
+                onEventMessage = { message ->
+                    mutableState.update { current ->
+                        if (current.isRunning) current.copy(lastEventMessage = message) else current
+                    }
+                },
+                pinGuard = pinGuard,
+                allowedLanIpProvider = activeLanIp::get,
+                serverPort = port,
+            )
+        }
+    }
+
     fun stop() {
         synchronized(lock) {
             val activeServer = server
             server = null
+            activePin.set("")
+            activeLanIp.set(null)
             mutableState.value = CompanionServerState(isRunning = false, port = port)
             runCatching {
                 activeServer?.stop(STOP_GRACE_MS, STOP_TIMEOUT_MS)
@@ -111,22 +159,47 @@ class CompanionServerController(
         }
     }
 
-    private fun generateSessionPin(): String =
-        (PIN_MIN + secureRandom.nextInt(PIN_SPAN)).toString()
-
-    private fun verifyPortAvailable(targetPort: Int) {
-        ServerSocket().use { probe ->
-            probe.bind(InetSocketAddress(BIND_ALL_INTERFACES, targetPort))
+    private fun regenerateSessionPin() {
+        synchronized(lock) {
+            val current = mutableState.value
+            val ipAddress = activeLanIp.get()
+            if (!current.isRunning || server == null || ipAddress.isNullOrBlank()) {
+                return
+            }
+            val newPin = generateUniqueNextPin(current.sessionPin)
+            val newQrMatrix = QrMatrixGenerator.generate(buildQrTargetUrl(ipAddress, port, newPin))
+            activePin.set(newPin)
+            mutableState.value = current.copy(
+                sessionPin = newPin,
+                qrMatrix = newQrMatrix,
+                lastEventMessage = PIN_REGENERATED_EVENT,
+            )
         }
     }
 
-    private companion object {
-        const val BIND_ALL_INTERFACES = "0.0.0.0"
-        const val FALLBACK_LOOPBACK_IP = "127.0.0.1"
-        const val PIN_MIN = 1000
-        const val PIN_SPAN = 9000
-        const val STOP_GRACE_MS = 300L
-        const val STOP_TIMEOUT_MS = 1_000L
+    private fun generateUniqueNextPin(previousPin: String): String {
+        var candidate = generateSessionPin()
+        while (candidate == previousPin) {
+            candidate = generateSessionPin()
+        }
+        return candidate
+    }
+
+    private fun generateSessionPin(): String =
+        (PIN_MIN + secureRandom.nextInt(PIN_SPAN)).toString()
+
+    private fun buildQrTargetUrl(ipAddress: String, targetPort: Int, pin: String): String =
+        "http://$ipAddress:$targetPort/?pin=$pin"
+
+    companion object {
+        const val NO_LAN_ERROR_MESSAGE = "Не найдено подключение к Wi-Fi / LAN"
+        private const val PIN_REGENERATED_EVENT = "PIN обновлён из-за превышения попыток ввода"
+        private const val BIND_ALL_INTERFACES = "0.0.0.0"
+        private const val PIN_MIN = 100_000
+        private const val PIN_SPAN = 900_000
+        private const val BIND_TIMEOUT_MS = 3_000L
+        private const val STOP_GRACE_MS = 300L
+        private const val STOP_TIMEOUT_MS = 1_000L
     }
 }
 

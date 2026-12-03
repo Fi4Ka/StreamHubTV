@@ -172,6 +172,7 @@ private fun PlayerScreenLayout(
                 displayMode = ChatDisplayMode.SIDEBAR,
                 opacity = settings.chatOverlayOpacity,
                 fontScale = settings.chatFontScale,
+                imageLoader = chat.imageLoader,
                 modifier = Modifier
                     .width(380.dp)
                     .fillMaxHeight(),
@@ -197,6 +198,7 @@ private fun PlayerScreenLayout(
                     displayMode = ChatDisplayMode.OVERLAY,
                     opacity = settings.chatOverlayOpacity,
                     fontScale = settings.chatFontScale,
+                    imageLoader = chat.imageLoader,
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
                         .padding(end = 24.dp)

@@ -11,7 +11,6 @@ import io.ktor.server.application.createApplicationPlugin
 import io.ktor.server.application.install
 import io.ktor.server.application.pluginOrNull
 import io.ktor.server.request.path
-import io.ktor.server.request.receiveText
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondText
@@ -64,10 +63,19 @@ fun Application.configureCompanionRouting(
     onRemoteCommand: suspend (CompanionRemoteCommand) -> Unit = {},
     onClientsCountChanged: (Int) -> Unit = {},
     onEventMessage: (String) -> Unit = {},
+    pinGuard: PinGuard = PinGuard(sessionPinProvider = sessionPinProvider),
+    allowedLanIpProvider: () -> String? = { null },
+    serverPort: Int = CompanionServerState.DEFAULT_PORT,
 ) {
     if (!attributes.contains(CompanionPinGuardAttrKey)) {
         attributes.put(CompanionPinGuardAttrKey, Unit)
-        install(createPinGuardPlugin(sessionPinProvider))
+        install(
+            createSecurityGuardPlugin(
+                pinGuard = pinGuard,
+                allowedLanIpProvider = allowedLanIpProvider,
+                serverPort = serverPort,
+            ),
+        )
     }
     if (pluginOrNull(WebSockets) == null) {
         install(WebSockets)
@@ -107,22 +115,47 @@ fun Application.configureCompanionRouting(
 
 private val CompanionPinGuardAttrKey = io.ktor.util.AttributeKey<Unit>("CompanionPinGuardInstalled")
 
-private fun createPinGuardPlugin(
-    sessionPinProvider: () -> String,
+private fun createSecurityGuardPlugin(
+    pinGuard: PinGuard,
+    allowedLanIpProvider: () -> String?,
+    serverPort: Int,
 ) = createApplicationPlugin(name = "CompanionPinGuard") {
     onCall { call ->
         val path = call.request.path()
-        val requiresPin = path == "/ws" ||
-            path.startsWith("/ws/") ||
-            path == "/api" ||
-            path.startsWith("/api/")
-        if (requiresPin) {
-            val expected = sessionPinProvider().trim()
-            val headerPin = call.request.headers[HEADER_COMPANION_PIN]?.trim()
-            val queryPin = call.request.queryParameters[QUERY_PIN]?.trim()
-            val provided = headerPin?.takeIf { it.isNotEmpty() } ?: queryPin
-            if (expected.isEmpty() || provided != expected) {
-                call.respondJson(HttpStatusCode.Unauthorized, ErrorResponse("Unauthorized: invalid PIN"))
+        val isWsPath = path == "/ws" || path.startsWith("/ws/")
+        val isApiPath = path == "/api" || path.startsWith("/api/")
+        if (isWsPath || isApiPath) {
+            val trustedRequest = CompanionRequestSecurity.isTrustedHostAndOrigin(
+                call = call,
+                isWebSocketPath = isWsPath,
+                allowedLanIp = allowedLanIpProvider(),
+                serverPort = serverPort,
+            )
+            if (!trustedRequest) {
+                call.respondJson(
+                    HttpStatusCode.Forbidden,
+                    ErrorResponse("Forbidden: untrusted Host or Origin"),
+                )
+            } else {
+                val headerPin = call.request.headers[HEADER_COMPANION_PIN]?.trim()
+                val queryPin = call.request.queryParameters[QUERY_PIN]?.trim()
+                val providedPin = headerPin?.takeIf { it.isNotEmpty() } ?: queryPin
+                when (val decision = pinGuard.verify(providedPin)) {
+                    PinGuard.Decision.Allowed -> Unit
+                    PinGuard.Decision.Unauthorized -> {
+                        call.respondJson(
+                            HttpStatusCode.Unauthorized,
+                            ErrorResponse("Unauthorized: invalid PIN"),
+                        )
+                    }
+                    is PinGuard.Decision.RateLimited -> {
+                        call.response.header(HttpHeaders.RetryAfter, decision.retryAfterSeconds.toString())
+                        call.respondJson(
+                            HttpStatusCode.TooManyRequests,
+                            ErrorResponse("Too many wrong PIN attempts"),
+                        )
+                    }
+                }
             }
         }
     }
@@ -164,10 +197,13 @@ private suspend fun ApplicationCall.handleGetState(ctx: CompanionRouteContext) {
 }
 
 private suspend fun ApplicationCall.handleAddFavorite(ctx: CompanionRouteContext) {
-    val req = receiveJsonOrNull<AddFavoriteRequest>()
-    if (req == null) {
-        respondJson(HttpStatusCode.BadRequest, ErrorResponse("Invalid JSON body"))
-        return
+    val req = when (val outcome = receiveBoundedJson<AddFavoriteRequest>()) {
+        is JsonBodyOutcome.Ok -> outcome.value
+        JsonBodyOutcome.InvalidJson -> {
+            respondJson(HttpStatusCode.BadRequest, ErrorResponse("Invalid JSON body"))
+            return
+        }
+        JsonBodyOutcome.PayloadTooLargeResponded -> return
     }
     val fallbackPlatform = req.platform?.takeIf { it.isNotBlank() }
         ?.let(::parsePlatformOrNull)
@@ -223,7 +259,13 @@ private suspend fun ApplicationCall.handleExportBackup(ctx: CompanionRouteContex
 }
 
 private suspend fun ApplicationCall.handleImportBackup(ctx: CompanionRouteContext) {
-    val rawBody = receiveText()
+    val rawBody = when (val bodyResult = receiveBoundedUtf8Text()) {
+        is BoundedBodyResult.Ok -> bodyResult.text
+        BoundedBodyResult.PayloadTooLarge -> {
+            respondPayloadTooLarge()
+            return
+        }
+    }
     val unwrappedJson = unwrapBackupJson(rawBody)
     val importedResult = runCatching {
         CompanionBackupCodec.importJson(
@@ -243,7 +285,11 @@ private suspend fun ApplicationCall.handleImportBackup(ctx: CompanionRouteContex
 }
 
 private suspend fun ApplicationCall.handleSaveToken(ctx: CompanionRouteContext) {
-    val req = receiveJsonOrNull<SaveTokenRequest>()
+    val req = when (val outcome = receiveBoundedJson<SaveTokenRequest>()) {
+        is JsonBodyOutcome.Ok -> outcome.value
+        JsonBodyOutcome.InvalidJson -> null
+        JsonBodyOutcome.PayloadTooLargeResponded -> return
+    }
     val platform = req?.platform?.let(::parsePlatformOrNull)
     val cleanToken = req?.token?.trim().orEmpty()
     if (platform == null || cleanToken.isEmpty()) {
@@ -286,7 +332,11 @@ private suspend fun ApplicationCall.handleClearToken(ctx: CompanionRouteContext)
 }
 
 private suspend fun ApplicationCall.handleRemoteSearch(ctx: CompanionRouteContext) {
-    val req = receiveJsonOrNull<RemoteSearchRequest>()
+    val req = when (val outcome = receiveBoundedJson<RemoteSearchRequest>()) {
+        is JsonBodyOutcome.Ok -> outcome.value
+        JsonBodyOutcome.InvalidJson -> null
+        JsonBodyOutcome.PayloadTooLargeResponded -> return
+    }
     val cleanQuery = req?.query?.trim().orEmpty()
     if (cleanQuery.isEmpty()) {
         respondJson(HttpStatusCode.BadRequest, ErrorResponse("Search query must not be blank"))
@@ -298,7 +348,11 @@ private suspend fun ApplicationCall.handleRemoteSearch(ctx: CompanionRouteContex
 }
 
 private suspend fun ApplicationCall.handleRemoteOpen(ctx: CompanionRouteContext) {
-    val req = receiveJsonOrNull<RemoteOpenRequest>()
+    val req = when (val outcome = receiveBoundedJson<RemoteOpenRequest>()) {
+        is JsonBodyOutcome.Ok -> outcome.value
+        JsonBodyOutcome.InvalidJson -> null
+        JsonBodyOutcome.PayloadTooLargeResponded -> return
+    }
     val platform = req?.platform?.let(::parsePlatformOrNull)
     val rawSlug = req?.slug?.trim().orEmpty()
     if (platform == null || rawSlug.isEmpty()) {
@@ -339,9 +393,29 @@ private fun unwrapBackupJson(rawBody: String): String {
     }
 }
 
-private suspend inline fun <reified T> ApplicationCall.receiveJsonOrNull(): T? {
-    val text = receiveText()
-    return runCatching { routeJson.decodeFromString<T>(text) }.getOrNull()
+private sealed interface JsonBodyOutcome<out T> {
+    data class Ok<T>(val value: T) : JsonBodyOutcome<T>
+    data object InvalidJson : JsonBodyOutcome<Nothing>
+    data object PayloadTooLargeResponded : JsonBodyOutcome<Nothing>
+}
+
+private suspend inline fun <reified T> ApplicationCall.receiveBoundedJson(): JsonBodyOutcome<T> =
+    when (val bodyResult = receiveBoundedUtf8Text()) {
+        BoundedBodyResult.PayloadTooLarge -> {
+            respondPayloadTooLarge()
+            JsonBodyOutcome.PayloadTooLargeResponded
+        }
+        is BoundedBodyResult.Ok -> {
+            val decoded = runCatching { routeJson.decodeFromString<T>(bodyResult.text) }.getOrNull()
+            if (decoded != null) JsonBodyOutcome.Ok(decoded) else JsonBodyOutcome.InvalidJson
+        }
+    }
+
+private suspend fun ApplicationCall.respondPayloadTooLarge() {
+    respondJson(
+        HttpStatusCode.PayloadTooLarge,
+        ErrorResponse("Payload too large (max 512 KB)"),
+    )
 }
 
 private suspend inline fun <reified T> ApplicationCall.respondJson(

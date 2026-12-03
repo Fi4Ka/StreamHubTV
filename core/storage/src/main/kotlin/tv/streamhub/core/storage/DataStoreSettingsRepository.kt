@@ -77,6 +77,19 @@ class DataStoreSettingsRepository(
         context.streamHubSettingsDataStore.edit { it[KEY_STATS_FOR_NERDS] = enabled }
     }
 
+    override suspend fun updateSettings(settings: AppSettings) {
+        context.streamHubSettingsDataStore.edit { prefs ->
+            prefs[KEY_EMOTE_MODE] = settings.emotePerformanceMode.name
+            prefs[KEY_MAX_EMOTE_FPS] = settings.maxEmoteFps
+            prefs[KEY_BUFFER_PROFILE] = settings.bufferProfile.name
+            prefs[KEY_CHAT_DISPLAY_MODE] = settings.chatDisplayMode.name
+            prefs[KEY_CHAT_OVERLAY] = settings.chatDisplayMode != ChatDisplayMode.HIDDEN
+            prefs[KEY_CHAT_OPACITY] = settings.chatOverlayOpacity.coerceIn(0.2f, 0.95f)
+            prefs[KEY_CHAT_FONT_SCALE] = settings.chatFontScale.coerceIn(0.8f, 1.5f)
+            prefs[KEY_STATS_FOR_NERDS] = settings.showStatsForNerds
+        }
+    }
+
     private companion object {
         val KEY_EMOTE_MODE = stringPreferencesKey("emote_mode")
         val KEY_MAX_EMOTE_FPS = intPreferencesKey("max_emote_fps")

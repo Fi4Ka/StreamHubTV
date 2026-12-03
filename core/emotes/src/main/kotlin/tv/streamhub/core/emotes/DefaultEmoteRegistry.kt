@@ -3,15 +3,21 @@ package tv.streamhub.core.emotes
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.Emote
 import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.network.NetworkClientFactory
 import java.io.File
 import java.io.IOException
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -32,81 +38,151 @@ class DefaultEmoteRegistry(
 
     private val globalEmotes = ConcurrentHashMap<String, Emote>()
     private val channelEmotes = ConcurrentHashMap<String, Emote>()
+    private val mutableRevision = MutableStateFlow(0)
 
-    override suspend fun loadGlobalEmotes() = supervisorScope {
-        val sevenTvDeferred = async(ioDispatcher) {
-            fetchCachedOrNetwork(
-                cacheFileName = "7tv_global.json",
-                url = "$sevenTvBaseUrl/emote-sets/global",
-                parser = EmoteParsers::parseSevenTvGlobalSet,
-            )
-        }
-        val bttvDeferred = async(ioDispatcher) {
-            fetchCachedOrNetwork(
-                cacheFileName = "bttv_global.json",
-                url = "$bttvBaseUrl/cached/emotes/global",
-                parser = EmoteParsers::parseBttvGlobalEmotes,
-            )
-        }
-        val ffzDeferred = async(ioDispatcher) {
-            fetchCachedOrNetwork(
-                cacheFileName = "ffz_global.json",
-                url = "$ffzBaseUrl/set/global",
-                parser = EmoteParsers::parseFfzGlobalEmotes,
-            )
-        }
+    override val revision: StateFlow<Int> = mutableRevision.asStateFlow()
 
-        val ffzList = ffzDeferred.await()
-        val bttvList = bttvDeferred.await()
-        val sevenTvList = sevenTvDeferred.await()
+    override suspend fun loadGlobalEmotes() {
+        supervisorScope {
+            val sevenTvDeferred = async(ioDispatcher) {
+                fetchCachedOrNetwork(
+                    cacheFileName = "7tv_global.json",
+                    url = "$sevenTvBaseUrl/emote-sets/global",
+                    parser = EmoteParsers::parseSevenTvGlobalSet,
+                )
+            }
+            val bttvDeferred = async(ioDispatcher) {
+                fetchCachedOrNetwork(
+                    cacheFileName = "bttv_global.json",
+                    url = "$bttvBaseUrl/cached/emotes/global",
+                    parser = EmoteParsers::parseBttvGlobalEmotes,
+                )
+            }
+            val ffzDeferred = async(ioDispatcher) {
+                fetchCachedOrNetwork(
+                    cacheFileName = "ffz_global.json",
+                    url = "$ffzBaseUrl/set/global",
+                    parser = EmoteParsers::parseFfzGlobalEmotes,
+                )
+            }
 
-        val merged = LinkedHashMap<String, Emote>(ffzList.size + bttvList.size + sevenTvList.size)
-        ffzList.forEach { merged[it.code] = it }
-        bttvList.forEach { merged[it.code] = it }
-        sevenTvList.forEach { merged[it.code] = it }
+            val ffzList = ffzDeferred.await()
+            val bttvList = bttvDeferred.await()
+            val sevenTvList = sevenTvDeferred.await()
+
+            val merged = mergeChannelOrGlobalSets(ffzList, bttvList, sevenTvList)
+            if (merged.isNotEmpty()) {
+                globalEmotes.clear()
+                globalEmotes.putAll(merged)
+                mutableRevision.update { it + 1 }
+            }
+        }
+    }
+
+    override suspend fun loadChannelEmotes(channel: Channel) {
+        val extId = channel.externalUserId?.trim()?.takeIf { it.isNotEmpty() }
+        val fallbackNumericId = channel.id.trim().takeIf { it.isNumericId() }
+        val slug = channel.slug.ifBlank { channel.id }.trim()
+        loadChannelEmotesInternal(
+            platform = channel.platform,
+            externalUserId = extId ?: fallbackNumericId,
+            slug = slug,
+        )
+    }
+
+    override suspend fun loadChannelEmotes(platform: Platform, channelId: String) {
+        val cleanId = channelId.trim()
+        val numericId = cleanId.takeIf { it.isNumericId() }
+        loadChannelEmotesInternal(
+            platform = platform,
+            externalUserId = numericId,
+            slug = cleanId,
+        )
+    }
+
+    private suspend fun loadChannelEmotesInternal(
+        platform: Platform,
+        externalUserId: String?,
+        slug: String,
+    ) {
+        val hadPrevious = channelEmotes.isNotEmpty()
+        channelEmotes.clear()
+
+        val merged = when (platform) {
+            Platform.TWITCH -> fetchTwitchChannelEmotes(externalUserId, slug)
+            Platform.KICK -> fetchKickChannelEmotes(externalUserId)
+            Platform.VK_VIDEO -> emptyMap()
+        }
 
         if (merged.isNotEmpty()) {
-            globalEmotes.clear()
-            globalEmotes.putAll(merged)
+            channelEmotes.putAll(merged)
+        }
+        if (hadPrevious || merged.isNotEmpty()) {
+            mutableRevision.update { it + 1 }
         }
     }
 
-    override suspend fun loadChannelEmotes(platform: Platform, channelId: String) = supervisorScope {
-        channelEmotes.clear()
-        val cleanId = channelId.trim()
-        if (platform != Platform.TWITCH || cleanId.isEmpty()) {
-            return@supervisorScope
+    private suspend fun fetchTwitchChannelEmotes(
+        externalUserId: String?,
+        slug: String,
+    ): Map<String, Emote> = supervisorScope {
+        val cleanExtId = externalUserId?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanExtId != null) {
+            val sevenTvDeferred = async(ioDispatcher) {
+                fetchNetworkSafe(
+                    url = "$sevenTvBaseUrl/users/twitch/$cleanExtId",
+                    parser = EmoteParsers::parseSevenTvChannelEmotes,
+                )
+            }
+            val bttvDeferred = async(ioDispatcher) {
+                fetchNetworkSafe(
+                    url = "$bttvBaseUrl/cached/users/twitch/$cleanExtId",
+                    parser = EmoteParsers::parseBttvChannelEmotes,
+                )
+            }
+            val ffzDeferred = async(ioDispatcher) {
+                fetchNetworkSafe(
+                    url = "$ffzBaseUrl/room/id/$cleanExtId",
+                    parser = EmoteParsers::parseFfzRoomEmotes,
+                )
+            }
+            mergeChannelOrGlobalSets(ffzDeferred.await(), bttvDeferred.await(), sevenTvDeferred.await())
+        } else {
+            val cleanSlug = slug.trim().lowercase(Locale.ROOT)
+            if (cleanSlug.isEmpty()) {
+                emptyMap()
+            } else {
+                val ffzList = fetchNetworkSafe(
+                    url = "$ffzBaseUrl/room/$cleanSlug",
+                    parser = EmoteParsers::parseFfzRoomEmotes,
+                )
+                mergeChannelOrGlobalSets(ffzList, emptyList(), emptyList())
+            }
         }
+    }
 
-        val sevenTvDeferred = async(ioDispatcher) {
-            fetchNetworkSafe(
-                url = "$sevenTvBaseUrl/users/twitch/$cleanId",
-                parser = EmoteParsers::parseSevenTvChannelEmotes,
-            )
-        }
-        val bttvDeferred = async(ioDispatcher) {
-            fetchNetworkSafe(
-                url = "$bttvBaseUrl/cached/users/twitch/$cleanId",
-                parser = EmoteParsers::parseBttvChannelEmotes,
-            )
-        }
-        val ffzDeferred = async(ioDispatcher) {
-            fetchNetworkSafe(
-                url = "$ffzBaseUrl/room/id/$cleanId",
-                parser = EmoteParsers::parseFfzRoomEmotes,
-            )
-        }
+    private suspend fun fetchKickChannelEmotes(externalUserId: String?): Map<String, Emote> {
+        val numericId = externalUserId?.trim()?.takeIf { it.isNumericId() } ?: return emptyMap()
+        val sevenTvList = fetchNetworkSafe(
+            url = "$sevenTvBaseUrl/users/kick/$numericId",
+            parser = EmoteParsers::parseSevenTvChannelEmotes,
+        )
+        return mergeChannelOrGlobalSets(emptyList(), emptyList(), sevenTvList)
+    }
 
-        val ffzList = ffzDeferred.await()
-        val bttvList = bttvDeferred.await()
-        val sevenTvList = sevenTvDeferred.await()
-
+    private fun mergeChannelOrGlobalSets(
+        ffzList: List<Emote>,
+        bttvList: List<Emote>,
+        sevenTvList: List<Emote>,
+    ): Map<String, Emote> {
         val merged = LinkedHashMap<String, Emote>(ffzList.size + bttvList.size + sevenTvList.size)
         ffzList.forEach { merged[it.code] = it }
         bttvList.forEach { merged[it.code] = it }
         sevenTvList.forEach { merged[it.code] = it }
-        channelEmotes.putAll(merged)
+        return merged
     }
+
+    private fun String.isNumericId(): Boolean = isNotEmpty() && all(Char::isDigit)
 
     override fun resolveByCode(code: String): Emote? =
         channelEmotes[code] ?: globalEmotes[code]

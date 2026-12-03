@@ -15,7 +15,9 @@ import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
 import io.ktor.websocket.Frame
 import io.ktor.websocket.readText
+import java.net.HttpURLConnection
 import java.net.ServerSocket
+import java.net.URL
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -28,7 +30,9 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import tv.streamhub.core.domain.model.AppSettings
@@ -47,8 +51,8 @@ class CompanionRoutesTest {
     private val json = Json { ignoreUnknownKeys = true }
 
     @Test
-    fun `serves html on root without pin and enforces pin on api and ws`() = testApplication {
-        val harness = TestCompanionHarness()
+    fun `serves html on root without pin and enforces 6-digit pin on api and ws`() = testApplication {
+        val harness = TestCompanionHarness(pin = "654321")
         application { harness.configure(this) }
 
         val htmlResponse = client.get("/")
@@ -58,9 +62,9 @@ class CompanionRoutesTest {
         assertEquals(HttpStatusCode.Unauthorized, client.get("/api/state").status)
         assertEquals(
             HttpStatusCode.Unauthorized,
-            client.get("/api/state") { header("X-Companion-Pin", "0000") }.status,
+            client.get("/api/state") { header("X-Companion-Pin", "000000") }.status,
         )
-        assertEquals(HttpStatusCode.Unauthorized, client.get("/ws?pin=0000").status)
+        assertEquals(HttpStatusCode.Unauthorized, client.get("/ws?pin=000000").status)
 
         assertEquals(
             HttpStatusCode.OK,
@@ -70,6 +74,141 @@ class CompanionRoutesTest {
             HttpStatusCode.OK,
             client.get("/api/state?pin=${harness.pin}").status,
         )
+    }
+
+    @Test
+    fun `rate limits brute force after 5 wrong pins with 429 and rotates pin after 15 wrong attempts`() =
+        testApplication {
+            var nowMs = 1_000_000L
+            val harness = TestCompanionHarness(
+                pin = "582914",
+                clockMs = { nowMs },
+                onRegeneratePin = { pinHolder -> pinHolder.value = "917305" },
+            )
+            application { harness.configure(this) }
+
+            // First 5 wrong attempts return 401 Unauthorized and arm the 30s lockout
+            repeat(5) {
+                val res = client.get("/api/state") { header("X-Companion-Pin", "111111") }
+                assertEquals(HttpStatusCode.Unauthorized, res.status)
+            }
+
+            // 6th attempt (even with valid PIN!) during 30s lockout returns 429 + Retry-After: 30
+            val lockedValidAttempt = client.get("/api/state") {
+                header("X-Companion-Pin", "582914")
+            }
+            assertEquals(HttpStatusCode.TooManyRequests, lockedValidAttempt.status)
+            assertEquals("30", lockedValidAttempt.headers[HttpHeaders.RetryAfter])
+
+            // After 30s cooldown expires: 5 more wrong attempts (#6..#10) -> locked again
+            nowMs += 30_001L
+            repeat(5) {
+                val res = client.get("/api/state") { header("X-Companion-Pin", "222222") }
+                assertEquals(HttpStatusCode.Unauthorized, res.status)
+            }
+            assertEquals(
+                HttpStatusCode.TooManyRequests,
+                client.get("/api/state") { header("X-Companion-Pin", "222222") }.status,
+            )
+
+            // Wait another 30s and fail 4 more times (#12..#15, since one failed during lockout = #11):
+            // at cumulative failure #15, PIN rotates automatically to 917305!
+            nowMs += 30_001L
+            repeat(3) {
+                assertEquals(
+                    HttpStatusCode.Unauthorized,
+                    client.get("/api/state") { header("X-Companion-Pin", "333333") }.status,
+                )
+            }
+            val fifteenthRes = client.get("/api/state") { header("X-Companion-Pin", "333333") }
+            assertEquals(HttpStatusCode.TooManyRequests, fifteenthRes.status)
+            assertEquals("917305", harness.pin)
+
+            // Old PIN no longer works; rotated PIN immediately works for the legitimate TV owner
+            assertEquals(
+                HttpStatusCode.Unauthorized,
+                client.get("/api/state") { header("X-Companion-Pin", "582914") }.status,
+            )
+            assertEquals(
+                HttpStatusCode.OK,
+                client.get("/api/state") { header("X-Companion-Pin", "917305") }.status,
+            )
+        }
+
+    @Test
+    fun `rejects untrusted Host and cross-origin mutating or ws requests with 403 Forbidden`() = testApplication {
+        val harness = TestCompanionHarness(
+            pin = "741852",
+            allowedLanIp = "192.168.1.55",
+            serverPort = 8765,
+        )
+        application { harness.configure(this) }
+
+        // DNS rebinding Host header rejected on /api/* and /ws BEFORE PIN check
+        val evilHostApi = client.get("/api/state") {
+            header(HttpHeaders.Host, "rebind.attacker.example:8765")
+            header("X-Companion-Pin", harness.pin)
+        }
+        assertEquals(HttpStatusCode.Forbidden, evilHostApi.status)
+
+        val evilHostWs = client.get("/ws?pin=${harness.pin}") {
+            header(HttpHeaders.Host, "evil.com")
+        }
+        assertEquals(HttpStatusCode.Forbidden, evilHostWs.status)
+
+        // Trusted LAN Host + matching Origin succeeds on mutating POST
+        val validLanPost = client.post("/api/remote/search") {
+            header(HttpHeaders.Host, "192.168.1.55:8765")
+            header(HttpHeaders.Origin, "http://192.168.1.55:8765")
+            header("X-Companion-Pin", harness.pin)
+            contentType(ContentType.Application.Json)
+            setBody("""{"query":"cs2"}""")
+        }
+        assertEquals(HttpStatusCode.Accepted, validLanPost.status)
+
+        // Malicious Origin on mutating POST / DELETE / WS returns 403 Forbidden
+        val evilOriginPost = client.post("/api/favorites") {
+            header(HttpHeaders.Host, "192.168.1.55:8765")
+            header(HttpHeaders.Origin, "https://evil.example.com")
+            header("X-Companion-Pin", harness.pin)
+            contentType(ContentType.Application.Json)
+            setBody("""{"input":"kuplinov"}""")
+        }
+        assertEquals(HttpStatusCode.Forbidden, evilOriginPost.status)
+
+        val nullOriginDelete = client.delete("/api/tokens/TWITCH") {
+            header(HttpHeaders.Host, "192.168.1.55:8765")
+            header(HttpHeaders.Origin, "null")
+            header("X-Companion-Pin", harness.pin)
+        }
+        assertEquals(HttpStatusCode.Forbidden, nullOriginDelete.status)
+
+        val evilOriginWs = client.get("/ws?pin=${harness.pin}") {
+            header(HttpHeaders.Host, "192.168.1.55:8765")
+            header(HttpHeaders.Origin, "https://attacker.site")
+        }
+        assertEquals(HttpStatusCode.Forbidden, evilOriginWs.status)
+    }
+
+    @Test
+    fun `enforces 512 KB request body limit with 413 Payload Too Large`() = testApplication {
+        val harness = TestCompanionHarness()
+        application { harness.configure(this) }
+
+        val oversizedPayload = "a".repeat(512 * 1024 + 64)
+        val backupRes = client.post("/api/backup") {
+            header("X-Companion-Pin", harness.pin)
+            contentType(ContentType.Application.Json)
+            setBody(oversizedPayload)
+        }
+        assertEquals(HttpStatusCode.PayloadTooLarge, backupRes.status)
+
+        val favoriteRes = client.post("/api/favorites") {
+            header("X-Companion-Pin", harness.pin)
+            contentType(ContentType.Application.Json)
+            setBody("""{"input":"$oversizedPayload"}""")
+        }
+        assertEquals(HttpStatusCode.PayloadTooLarge, favoriteRes.status)
     }
 
     @Test
@@ -152,44 +291,75 @@ class CompanionRoutesTest {
     }
 
     @Test
-    fun `exports and imports backup settings and favorites`() = testApplication {
-        val sourceHarness = TestCompanionHarness()
-        sourceHarness.favoritesRepo.addFavorite(
-            FavoriteChannel(
-                platform = Platform.KICK,
-                channelId = "xqc",
-                slug = "xqc",
-                displayName = "xQc",
-                addedAtEpochMs = 100L,
-            ),
-        )
-        sourceHarness.settingsRepo.setEmotePerformanceMode(EmotePerformanceMode.STATIC)
-        sourceHarness.settingsRepo.setBufferProfile(PlayerBufferProfile.LOW_RAM_1_5GB)
-        val exportedJson = CompanionBackupCodec.exportJson(
-            favoritesRepository = sourceHarness.favoritesRepo,
-            settingsRepository = sourceHarness.settingsRepo,
-        )
+    fun `imports backup atomically via batch addFavorites and updateSettings while filtering invalid slugs`() =
+        testApplication {
+            val rawBackupWithValidAndInvalid = """
+                {
+                  "version": 1,
+                  "exportedAtEpochMs": 1700000000000,
+                  "favorites": [
+                    {
+                      "platform": "KICK",
+                      "channelId": "xQc",
+                      "slug": "xQc",
+                      "displayName": "xQc",
+                      "addedAtEpochMs": 100,
+                      "externalUserId": "98765"
+                    },
+                    {
+                      "platform": "TWITCH",
+                      "channelId": "",
+                      "slug": "   ",
+                      "displayName": "BlankBroken"
+                    },
+                    {
+                      "platform": "VK_VIDEO",
+                      "channelId": "bad slug spaces",
+                      "slug": "bad slug spaces",
+                      "displayName": "Malformed"
+                    }
+                  ],
+                  "settings": {
+                    "emotePerformanceMode": "STATIC",
+                    "bufferProfile": "LOW_RAM_1_5GB",
+                    "chatDisplayMode": "SIDEBAR",
+                    "chatOverlayEnabled": true,
+                    "chatOverlayOpacity": 0.85,
+                    "chatFontScale": 1.15,
+                    "showStatsForNerds": true
+                  }
+                }
+            """.trimIndent()
 
-        val targetHarness = TestCompanionHarness()
-        application { targetHarness.configure(this) }
+            val targetHarness = TestCompanionHarness()
+            application { targetHarness.configure(this) }
 
-        val importRes = client.post("/api/backup") {
-            header("X-Companion-Pin", targetHarness.pin)
-            contentType(ContentType.Application.Json)
-            setBody(exportedJson)
+            val importRes = client.post("/api/backup") {
+                header("X-Companion-Pin", targetHarness.pin)
+                contentType(ContentType.Application.Json)
+                setBody(rawBackupWithValidAndInvalid)
+            }
+            assertEquals(HttpStatusCode.OK, importRes.status)
+            val importedCount = json.parseToJsonElement(importRes.bodyAsText())
+                .jsonObject.getValue("importedFavorites").jsonPrimitive.int
+            assertEquals(1, importedCount)
+
+            // Verify single atomic batch upsert & single settings transaction
+            assertEquals(0, targetHarness.favoritesRepo.singleAddCalls)
+            assertEquals(1, targetHarness.favoritesRepo.batchAddCalls)
+            assertEquals(1, targetHarness.settingsRepo.updateSettingsCalls)
+
+            val stateRes = client.get("/api/state") { header("X-Companion-Pin", targetHarness.pin) }
+            val stateObj = json.parseToJsonElement(stateRes.bodyAsText()).jsonObject
+            val favoritesArr = stateObj.getValue("favorites").jsonArray
+            assertEquals(1, favoritesArr.size)
+            assertEquals("xqc", favoritesArr[0].jsonObject.getValue("slug").jsonPrimitive.content)
+            assertEquals("98765", favoritesArr[0].jsonObject.getValue("externalUserId").jsonPrimitive.content)
+
+            val settingsObj = stateObj.getValue("settings").jsonObject
+            assertEquals("STATIC", settingsObj.getValue("emotePerformanceMode").jsonPrimitive.content)
+            assertEquals("LOW_RAM_1_5GB", settingsObj.getValue("bufferProfile").jsonPrimitive.content)
         }
-        assertEquals(HttpStatusCode.OK, importRes.status)
-        val importedCount = json.parseToJsonElement(importRes.bodyAsText())
-            .jsonObject.getValue("importedFavorites").jsonPrimitive.int
-        assertEquals(1, importedCount)
-
-        val stateRes = client.get("/api/state") { header("X-Companion-Pin", targetHarness.pin) }
-        val stateObj = json.parseToJsonElement(stateRes.bodyAsText()).jsonObject
-        assertEquals(1, stateObj.getValue("favorites").jsonArray.size)
-        val settingsObj = stateObj.getValue("settings").jsonObject
-        assertEquals("STATIC", settingsObj.getValue("emotePerformanceMode").jsonPrimitive.content)
-        assertEquals("LOW_RAM_1_5GB", settingsObj.getValue("bufferProfile").jsonPrimitive.content)
-    }
 
     @Test
     fun `emits remote search and open channel commands`() = testApplication {
@@ -220,8 +390,29 @@ class CompanionRoutesTest {
     }
 
     @Test
-    fun `controller starts stops idempotently and captures port conflict error`() {
+    fun `controller refuses loopback fallback when LAN is offline`() {
+        val harness = TestCompanionHarness()
+        val offlineController = CompanionServerController(
+            favoritesRepository = harness.favoritesRepo,
+            settingsRepository = harness.settingsRepo,
+            authTokenRepository = harness.tokenRepo,
+            loadWebAssetHtml = { "<html></html>" },
+            resolveLocalIpAddress = { null },
+            port = 0,
+        )
+
+        offlineController.start()
+        val state = offlineController.state.value
+        assertFalse(state.isRunning)
+        assertNull(state.localUrl)
+        assertNull(state.qrMatrix)
+        assertEquals("Не найдено подключение к Wi-Fi / LAN", state.errorMessage)
+    }
+
+    @Test
+    fun `controller starts with 6-digit pin, rotates qr after 15 bad pins, and captures port conflict`() {
         val port = ServerSocket(0).use { it.localPort }
+        var clockNow = 50_000L
         val harness = TestCompanionHarness()
         val controller = CompanionServerController(
             favoritesRepository = harness.favoritesRepo,
@@ -230,20 +421,23 @@ class CompanionRoutesTest {
             loadWebAssetHtml = { "<html></html>" },
             resolveLocalIpAddress = { "192.168.1.55" },
             port = port,
+            clockMs = { clockNow },
         )
         try {
             controller.start()
             val runningState = controller.state.value
             assertTrue(runningState.isRunning)
             assertEquals("http://192.168.1.55:$port", runningState.localUrl)
-            assertEquals(4, runningState.sessionPin.length)
-            assertNotNull(runningState.qrMatrix)
+            assertEquals(6, runningState.sessionPin.length)
+            assertTrue(runningState.sessionPin.all(Char::isDigit))
+            val initialQr = runningState.qrMatrix
+            assertNotNull(initialQr)
 
             // Idempotent second call keeps same session PIN
             controller.start()
             assertEquals(runningState.sessionPin, controller.state.value.sessionPin)
 
-            // Port conflict on another controller instance is caught into errorMessage
+            // Port conflict on another controller instance is caught into errorMessage without TOCTOU probe
             val conflicting = CompanionServerController(
                 favoritesRepository = harness.favoritesRepo,
                 settingsRepository = harness.settingsRepo,
@@ -255,6 +449,21 @@ class CompanionRoutesTest {
             conflicting.start()
             assertFalse(conflicting.state.value.isRunning)
             assertNotNull(conflicting.state.value.errorMessage)
+
+            // Trigger 15 wrong PIN attempts against live server -> PIN and QR matrix must regenerate
+            repeat(15) {
+                val conn = (URL("http://127.0.0.1:$port/api/state").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    setRequestProperty("X-Companion-Pin", "000000")
+                }
+                conn.responseCode
+                conn.disconnect()
+            }
+
+            val rotatedState = controller.state.value
+            assertEquals(6, rotatedState.sessionPin.length)
+            assertNotEquals(runningState.sessionPin, rotatedState.sessionPin)
+            assertNotEquals(initialQr, rotatedState.qrMatrix)
         } finally {
             controller.stop()
             assertFalse(controller.state.value.isRunning)
@@ -263,8 +472,16 @@ class CompanionRoutesTest {
 }
 
 private class TestCompanionHarness(
-    val pin: String = "4321",
+    pin: String = "432198",
+    private val allowedLanIp: String? = null,
+    private val serverPort: Int = CompanionServerState.DEFAULT_PORT,
+    private val clockMs: () -> Long = System::currentTimeMillis,
+    private val onRegeneratePin: (MutableStateFlow<String>) -> Unit = {},
 ) {
+    private val pinFlow = MutableStateFlow(pin)
+    val pin: String
+        get() = pinFlow.value
+
     val favoritesRepo = FakeFavoritesRepository()
     val settingsRepo = FakeSettingsRepository()
     val tokenRepo = FakeAuthTokenRepository()
@@ -273,42 +490,65 @@ private class TestCompanionHarness(
     val connectedClientsFlow = MutableStateFlow(0)
 
     fun configure(app: io.ktor.server.application.Application) {
+        val guard = PinGuard(
+            sessionPinProvider = { pinFlow.value },
+            clockMs = clockMs,
+            onRegeneratePin = { onRegeneratePin(pinFlow) },
+        )
         app.configureCompanionRouting(
             favoritesRepository = favoritesRepo,
             settingsRepository = settingsRepo,
             authTokenRepository = tokenRepo,
-            sessionPinProvider = { pin },
+            sessionPinProvider = { pinFlow.value },
             loadWebAssetHtml = { "<!doctype html><title>StreamHub Companion</title>" },
             onRemoteCommand = { emittedCommands.add(it) },
             onClientsCountChanged = { connectedClientsFlow.value = it },
+            pinGuard = guard,
+            allowedLanIpProvider = { allowedLanIp },
+            serverPort = serverPort,
         )
     }
 }
 
 private class FakeFavoritesRepository : FavoritesRepository {
     private val items = MutableStateFlow<List<FavoriteChannel>>(emptyList())
+    var singleAddCalls: Int = 0
+        private set
+    var batchAddCalls: Int = 0
+        private set
 
     override fun observeFavorites(): Flow<List<FavoriteChannel>> = items
 
     override suspend fun addFavorite(channel: FavoriteChannel) {
+        singleAddCalls += 1
         items.update { current ->
             current.filterNot { it.compositeKey == channel.compositeKey } + channel
         }
     }
 
+    override suspend fun addFavorites(channels: List<FavoriteChannel>) {
+        batchAddCalls += 1
+        items.update { current ->
+            val incomingKeys = channels.map { it.compositeKey }.toSet()
+            current.filterNot { it.compositeKey in incomingKeys } + channels
+        }
+    }
+
     override suspend fun removeFavorite(platform: Platform, channelId: String) {
-        val key = "${platform.name}:$channelId"
+        val key = "${platform.name}:${channelId.trim().lowercase()}"
         items.update { current -> current.filterNot { it.compositeKey == key } }
     }
 
     override suspend fun isFavorite(platform: Platform, channelId: String): Boolean {
-        val key = "${platform.name}:$channelId"
+        val key = "${platform.name}:${channelId.trim().lowercase()}"
         return items.value.any { it.compositeKey == key }
     }
 }
 
 private class FakeSettingsRepository : SettingsRepository {
     private val state = MutableStateFlow(AppSettings())
+    var updateSettingsCalls: Int = 0
+        private set
 
     override fun observeSettings(): Flow<AppSettings> = state
 
@@ -338,6 +578,11 @@ private class FakeSettingsRepository : SettingsRepository {
 
     override suspend fun setShowStatsForNerds(enabled: Boolean) {
         state.update { it.copy(showStatsForNerds = enabled) }
+    }
+
+    override suspend fun updateSettings(settings: AppSettings) {
+        updateSettingsCalls += 1
+        state.value = settings
     }
 }
 

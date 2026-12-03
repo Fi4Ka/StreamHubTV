@@ -14,6 +14,8 @@ import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,10 +54,12 @@ fun ChatOverlayPanel(
     modifier: Modifier = Modifier,
     opacity: Float = 0.72f,
     fontScale: Float = 1.0f,
+    imageLoader: ImageLoader? = null,
 ) {
     if (displayMode == ChatDisplayMode.HIDDEN) return
 
-    val imageLoader = rememberChatEmoteImageLoader(emoteMode)
+    val resolvedImageLoader = imageLoader ?: rememberChatEmoteImageLoader(emoteMode)
+    val emoteRevision by emoteRegistry.revision.collectAsState()
     val listState = rememberLazyListState()
     val lastMessageId = messages.lastOrNull()?.id
 
@@ -93,8 +97,9 @@ fun ChatOverlayPanel(
                     ChatMessageItem(
                         message = msg,
                         emoteRegistry = emoteRegistry,
+                        emoteRevision = emoteRevision,
                         emoteMode = emoteMode,
-                        imageLoader = imageLoader,
+                        imageLoader = resolvedImageLoader,
                         fontScale = fontScale,
                     )
                 }
@@ -124,11 +129,12 @@ private fun ChatEmptyState(fontScale: Float) {
 private fun ChatMessageItem(
     message: ChatMessage,
     emoteRegistry: EmoteRegistry,
+    emoteRevision: Int,
     emoteMode: EmotePerformanceMode,
     imageLoader: ImageLoader,
     fontScale: Float,
 ) {
-    val tokens = remember(message.id, message.text, message.emotes) {
+    val tokens = remember(message.id, message.text, message.emotes, emoteRevision) {
         emoteRegistry.tokenize(message.text, message.emotes)
     }
     val rendered = remember(message.id, tokens, emoteMode, fontScale) {

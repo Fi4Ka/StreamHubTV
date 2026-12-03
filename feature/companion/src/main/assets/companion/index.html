@@ -357,9 +357,9 @@
 
     <section id="pinCard" class="card">
       <h2>PIN-код доступа</h2>
-      <p class="hint">4-значный PIN с экрана ТВ. Подставляется автоматически из QR-кода.</p>
+      <p class="hint">6-значный PIN с экрана ТВ. Подставляется автоматически из QR-кода.</p>
       <div class="row">
-        <input id="pinInput" type="text" inputmode="numeric" maxlength="8" placeholder="Введите PIN с экрана ТВ">
+        <input id="pinInput" type="text" inputmode="numeric" maxlength="6" placeholder="Введите 6-значный PIN с экрана ТВ">
         <button id="savePinBtn" type="button">Применить</button>
       </div>
     </section>
@@ -439,7 +439,11 @@
       const tokensContainer = document.getElementById("tokensContainer");
       const toastEl = document.getElementById("toast");
 
-      let currentPin = (new URLSearchParams(location.search).get("pin") || "").trim();
+      const urlParams = new URLSearchParams(location.search);
+      let currentPin = (urlParams.get("pin") || "").trim();
+      if (urlParams.has("pin") && window.history && typeof window.history.replaceState === "function") {
+        window.history.replaceState(null, "", "/");
+      }
       let ws = null;
       let wsReconnectTimer = null;
       let toastTimer = null;
@@ -489,6 +493,10 @@
           pinCard.classList.add("pin-alert");
           pinInput.focus();
           throw new Error("Неверный PIN-код (401). Проверьте PIN на экране ТВ.");
+        }
+        if (response.status === 429) {
+          pinCard.classList.add("pin-alert");
+          throw new Error("Слишком много неверных попыток PIN, подождите 30 сек");
         }
         return response;
       }
@@ -618,6 +626,16 @@
         };
       }
 
+      function isWsConnected() {
+        return ws != null && ws.readyState === WebSocket.OPEN;
+      }
+
+      function refreshStateAfterMutation() {
+        if (!isWsConnected()) {
+          loadState();
+        }
+      }
+
       function scheduleWsReconnect() {
         clearTimeout(wsReconnectTimer);
         wsReconnectTimer = setTimeout(connectWebSocket, 3000);
@@ -680,7 +698,7 @@
           }
           channelInput.value = "";
           showToast("Канал добавлен в избранное", false);
-          loadState();
+          refreshStateAfterMutation();
         } catch (err) {
           showToast(err.message, true);
         }
@@ -723,7 +741,7 @@
               throw new Error("Ошибка удаления (" + res.status + ")");
             }
             showToast("Канал удалён из избранного", false);
-            loadState();
+            refreshStateAfterMutation();
           } catch (err) {
             showToast(err.message, true);
           }
@@ -794,7 +812,7 @@
           const result = await res.json();
           const count = result.importedFavorites != null ? result.importedFavorites : 0;
           showToast("Импортировано каналов: " + count, false);
-          loadState();
+          refreshStateAfterMutation();
         } catch (err) {
           showToast(err.message, true);
         }
@@ -829,7 +847,7 @@
             }
             card.querySelector(".token-value").value = "";
             showToast("Токен для " + platformLabel(platform) + " сохранён", false);
-            loadState();
+            refreshStateAfterMutation();
           } catch (err) {
             showToast(err.message, true);
           }
@@ -842,7 +860,7 @@
               throw new Error("Ошибка очистки токена (" + res.status + ")");
             }
             showToast("Токен для " + platformLabel(platform) + " удалён", false);
-            loadState();
+            refreshStateAfterMutation();
           } catch (err) {
             showToast(err.message, true);
           }

@@ -9,7 +9,7 @@ import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
  * Generates a pure boolean [QrCodeMatrix] using ZXing core (Apache-2.0, zero GMS dependencies).
  */
 object QrMatrixGenerator {
-    private const val QUIET_ZONE_MODULES = 1
+    internal const val QUIET_ZONE_MODULES = 2
 
     fun generate(content: String): QrCodeMatrix {
         require(content.isNotBlank()) { "QR content must not be blank" }

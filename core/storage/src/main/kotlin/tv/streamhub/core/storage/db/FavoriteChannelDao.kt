@@ -14,6 +14,9 @@ interface FavoriteChannelDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: FavoriteChannelEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(entities: List<FavoriteChannelEntity>)
+
     @Query("DELETE FROM favorite_channels WHERE compositeKey = :compositeKey")
     suspend fun deleteByKey(compositeKey: String)
 

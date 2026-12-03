@@ -3,6 +3,8 @@ package tv.streamhub.feature.companion
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import tv.streamhub.core.domain.model.AppSettings
+import tv.streamhub.core.domain.model.FavoriteChannel
 import tv.streamhub.core.domain.model.StreamHubBackup
 import tv.streamhub.core.domain.repository.FavoritesRepository
 import tv.streamhub.core.domain.repository.SettingsRepository
@@ -56,17 +58,54 @@ object CompanionBackupCodec {
         settingsRepository: SettingsRepository,
     ): StreamHubBackup {
         val backup = decode(rawJson)
-        backup.favorites.forEach { favorite ->
-            favoritesRepository.addFavorite(favorite)
+        val validFavorites = backup.favorites
+            .mapNotNull(::normalizeValidFavorite)
+            .distinctBy { it.compositeKey }
+        require(backup.favorites.isEmpty() || validFavorites.isNotEmpty()) {
+            "Backup contains no valid favorite channels"
         }
-        val settings = backup.settings
-        settingsRepository.setEmotePerformanceMode(settings.emotePerformanceMode)
-        settingsRepository.setBufferProfile(settings.bufferProfile)
-        settingsRepository.setChatDisplayMode(settings.chatDisplayMode)
-        settingsRepository.setChatOverlayEnabled(settings.chatOverlayEnabled)
-        settingsRepository.setChatOverlayOpacity(settings.chatOverlayOpacity)
-        settingsRepository.setChatFontScale(settings.chatFontScale)
-        settingsRepository.setShowStatsForNerds(settings.showStatsForNerds)
-        return backup
+        val sanitizedSettings = sanitizeSettings(backup.settings)
+        if (validFavorites.isNotEmpty()) {
+            favoritesRepository.addFavorites(validFavorites)
+        }
+        settingsRepository.updateSettings(sanitizedSettings)
+        return backup.copy(
+            favorites = validFavorites,
+            settings = sanitizedSettings,
+        )
     }
+
+    private fun normalizeValidFavorite(favorite: FavoriteChannel): FavoriteChannel? {
+        val rawCandidate = favorite.slug.ifBlank { favorite.channelId }.trim()
+        val parsed = rawCandidate.takeIf { it.isNotEmpty() }
+            ?.let { ChannelUrlParser.parse(it, favorite.platform) }
+        return if (parsed == null || parsed.platform != favorite.platform) {
+            null
+        } else {
+            favorite.copy(
+                channelId = parsed.slug,
+                slug = parsed.slug,
+                displayName = favorite.displayName.trim().ifEmpty { parsed.displayName },
+                externalUserId = favorite.externalUserId?.trim()?.takeIf { it.isNotEmpty() },
+            )
+        }
+    }
+
+    private fun sanitizeSettings(settings: AppSettings): AppSettings = settings.copy(
+        chatOverlayOpacity = settings.chatOverlayOpacity
+            .takeIf { it.isFinite() }
+            ?.coerceIn(MIN_CHAT_OPACITY, MAX_CHAT_OPACITY)
+            ?: DEFAULT_CHAT_OPACITY,
+        chatFontScale = settings.chatFontScale
+            .takeIf { it.isFinite() }
+            ?.coerceIn(MIN_FONT_SCALE, MAX_FONT_SCALE)
+            ?: DEFAULT_FONT_SCALE,
+    )
+
+    private const val MIN_CHAT_OPACITY = 0.2f
+    private const val MAX_CHAT_OPACITY = 1.0f
+    private const val DEFAULT_CHAT_OPACITY = 0.72f
+    private const val MIN_FONT_SCALE = 0.75f
+    private const val MAX_FONT_SCALE = 1.6f
+    private const val DEFAULT_FONT_SCALE = 1.0f
 }

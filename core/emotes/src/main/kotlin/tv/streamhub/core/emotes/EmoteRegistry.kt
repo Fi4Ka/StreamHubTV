@@ -1,5 +1,9 @@
 package tv.streamhub.core.emotes
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.Emote
 import tv.streamhub.core.domain.model.EmotePerformanceMode
 import tv.streamhub.core.domain.model.Platform
@@ -18,8 +22,13 @@ sealed interface ChatToken {
  * and tokenizing chat messages (including zero-width emote overlays).
  */
 interface EmoteRegistry {
+    val revision: StateFlow<Int>
+
     suspend fun loadGlobalEmotes()
     suspend fun loadChannelEmotes(platform: Platform, channelId: String)
+    suspend fun loadChannelEmotes(channel: Channel) {
+        loadChannelEmotes(channel.platform, channel.externalUserId ?: channel.slug.ifBlank { channel.id })
+    }
     fun resolveByCode(code: String): Emote?
     fun tokenize(text: String, nativeEmotes: List<Emote> = emptyList()): List<ChatToken>
 }
@@ -43,6 +52,8 @@ fun Emote.imageUrlForMode(mode: EmotePerformanceMode): String? = when (mode) {
 
 class InMemoryEmoteRegistry : EmoteRegistry {
     private val emotesByCode = ConcurrentHashMap<String, Emote>()
+    private val mutableRevision = MutableStateFlow(0)
+    override val revision: StateFlow<Int> = mutableRevision.asStateFlow()
 
     override suspend fun loadGlobalEmotes() = Unit
 
@@ -50,6 +61,7 @@ class InMemoryEmoteRegistry : EmoteRegistry {
 
     fun putAll(emotes: List<Emote>) {
         emotes.forEach { emotesByCode[it.code] = it }
+        mutableRevision.value += 1
     }
 
     override fun resolveByCode(code: String): Emote? = emotesByCode[code]

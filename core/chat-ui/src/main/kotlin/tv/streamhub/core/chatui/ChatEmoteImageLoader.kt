@@ -3,6 +3,7 @@ package tv.streamhub.core.chatui
 import android.content.Context
 import android.os.Build
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import coil.ImageLoader
@@ -10,10 +11,46 @@ import coil.decode.GifDecoder
 import coil.decode.ImageDecoderDecoder
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import okhttp3.OkHttpClient
 import tv.streamhub.core.domain.model.EmotePerformanceMode
 
-private const val EMOTE_MEMORY_CACHE_PERCENT = 0.08
-private const val EMOTE_DISK_CACHE_BYTES = 32L * 1024L * 1024L
+private const val EMOTE_MEMORY_CACHE_PERCENT = 0.06
+private const val EMOTE_DISK_CACHE_BYTES = 24L * 1024L * 1024L
+
+/**
+ * Shared, memory-bounded Coil [ImageLoader] instances for chat emotes.
+ * Reuse across [ChatOverlayPanel] lifetimes so opening/closing the player never leaks
+ * [ImageLoader] instances or [OkHttpClient] thread pools.
+ */
+class ChatEmoteImageLoaders(
+    context: Context,
+    private val okHttpClient: OkHttpClient,
+) {
+    private val appContext = context.applicationContext
+
+    val animated: ImageLoader by lazy {
+        createChatEmoteImageLoader(
+            context = appContext,
+            emoteMode = EmotePerformanceMode.ANIMATED,
+            okHttpClient = okHttpClient,
+        )
+    }
+
+    val static: ImageLoader by lazy {
+        createChatEmoteImageLoader(
+            context = appContext,
+            emoteMode = EmotePerformanceMode.STATIC,
+            okHttpClient = okHttpClient,
+        )
+    }
+
+    fun forMode(mode: EmotePerformanceMode): ImageLoader = when (mode) {
+        EmotePerformanceMode.ANIMATED -> animated
+        EmotePerformanceMode.STATIC,
+        EmotePerformanceMode.DISABLED,
+        -> static
+    }
+}
 
 /**
  * Creates a memory-bounded Coil [ImageLoader] tuned for 1.5-2 GB RAM Android TV devices.
@@ -21,9 +58,16 @@ private const val EMOTE_DISK_CACHE_BYTES = 32L * 1024L * 1024L
 fun createChatEmoteImageLoader(
     context: Context,
     emoteMode: EmotePerformanceMode,
+    okHttpClient: OkHttpClient? = null,
 ): ImageLoader {
     val appContext = context.applicationContext
     return ImageLoader.Builder(appContext)
+        .apply {
+            if (okHttpClient != null) {
+                okHttpClient(okHttpClient)
+            }
+        }
+        .allowRgb565(true)
         .crossfade(false)
         .components {
             if (emoteMode == EmotePerformanceMode.ANIMATED) {
@@ -49,9 +93,16 @@ fun createChatEmoteImageLoader(
 }
 
 @Composable
-fun rememberChatEmoteImageLoader(emoteMode: EmotePerformanceMode): ImageLoader {
+fun rememberChatEmoteImageLoader(
+    emoteMode: EmotePerformanceMode,
+    okHttpClient: OkHttpClient? = null,
+): ImageLoader {
     val context = LocalContext.current
-    return remember(context.applicationContext, emoteMode) {
-        createChatEmoteImageLoader(context, emoteMode)
+    val loader = remember(context.applicationContext, emoteMode, okHttpClient) {
+        createChatEmoteImageLoader(context, emoteMode, okHttpClient)
     }
+    DisposableEffect(loader) {
+        onDispose { loader.shutdown() }
+    }
+    return loader
 }

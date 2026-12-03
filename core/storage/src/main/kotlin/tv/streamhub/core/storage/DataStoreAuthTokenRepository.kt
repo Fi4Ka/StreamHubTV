@@ -20,6 +20,7 @@ private val Context.streamHubAuthTokensDataStore: DataStore<Preferences> by pref
 
 class DataStoreAuthTokenRepository(
     private val context: Context,
+    private val cipher: TokenCipher = AndroidKeyStoreTokenCipher(),
 ) : AuthTokenRepository {
 
     private val json = Json {
@@ -31,7 +32,8 @@ class DataStoreAuthTokenRepository(
         context.streamHubAuthTokensDataStore.data.map { prefs ->
             Platform.entries.mapNotNull { platform ->
                 val raw = prefs[keyFor(platform)] ?: return@mapNotNull null
-                runCatching { json.decodeFromString<PlatformAuthToken>(raw) }
+                val decryptedJson = cipher.decrypt(raw) ?: return@mapNotNull null
+                runCatching { json.decodeFromString<PlatformAuthToken>(decryptedJson) }
                     .getOrNull()
                     ?.let { platform to it }
             }.toMap()
@@ -43,8 +45,10 @@ class DataStoreAuthTokenRepository(
         } else {
             token
         }
+        val encodedJson = json.encodeToString(stamped)
+        val encrypted = cipher.encrypt(encodedJson)
         context.streamHubAuthTokensDataStore.edit { prefs ->
-            prefs[keyFor(token.platform)] = json.encodeToString(stamped)
+            prefs[keyFor(token.platform)] = encrypted
         }
     }
 

@@ -25,6 +25,9 @@ enum class Platform(
     ),
 }
 
+fun canonicalChannelKey(platform: Platform, slugOrId: String): String =
+    "${platform.name}:${slugOrId.trim().lowercase()}"
+
 @Serializable
 data class Channel(
     val id: String,
@@ -33,9 +36,13 @@ data class Channel(
     val displayName: String,
     val avatarUrl: String? = null,
     val isLive: Boolean = false,
+    val externalUserId: String? = null,
 ) {
+    val canonicalId: String
+        get() = slug.ifBlank { id }.trim().lowercase()
+
     val compositeKey: String
-        get() = "${platform.name}:$id"
+        get() = canonicalChannelKey(platform, canonicalId)
 }
 
 @Serializable
@@ -110,16 +117,21 @@ data class FavoriteChannel(
     val displayName: String,
     val avatarUrl: String? = null,
     val addedAtEpochMs: Long = 0L,
+    val externalUserId: String? = null,
 ) {
+    val canonicalId: String
+        get() = slug.ifBlank { channelId }.trim().lowercase()
+
     val compositeKey: String
-        get() = "${platform.name}:$channelId"
+        get() = canonicalChannelKey(platform, canonicalId)
 
     fun toChannel(isLive: Boolean = false): Channel = Channel(
-        id = channelId,
+        id = canonicalId,
         platform = platform,
-        slug = slug,
+        slug = slug.ifBlank { channelId }.trim(),
         displayName = displayName,
         avatarUrl = avatarUrl,
         isLive = isLive,
+        externalUserId = externalUserId,
     )
 }

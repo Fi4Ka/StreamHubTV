@@ -2,6 +2,7 @@ package tv.streamhub.app.ui
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import coil.ImageLoader
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -52,6 +53,7 @@ data class PlayerChatModel(
     val messages: List<ChatMessage>,
     val emoteRegistry: EmoteRegistry,
     val settings: AppSettings,
+    val imageLoader: ImageLoader? = null,
 )
 
 data class PlayerScreenCallbacks(
@@ -436,7 +438,7 @@ private fun startChatCollection(
     activePlayback: MutableStateFlow<ActivePlaybackState?>,
 ): Job = scope.launch {
     launch {
-        runCatching { emoteRegistry.loadChannelEmotes(channel.platform, channel.id) }
+        runCatching { emoteRegistry.loadChannelEmotes(channel) }
     }
     provider.observeChat(channel)
         .catch { /* Ignore transient chat stream errors so playback continues */ }

@@ -59,11 +59,6 @@ internal object VkVideoChatParser {
 
     fun isServerPing(line: String): Boolean = line.trim() == "{}"
 
-    fun isConnectAck(line: String): Boolean = runCatching {
-        val envelope = json.decodeFromString<CentrifugoEnvelopeDto>(line)
-        envelope.id == 1 && (envelope.connect != null || envelope.result != null)
-    }.getOrDefault(false)
-
     fun parseCentrifugoFrameMessages(channelId: String, rawFrame: String): List<ChatMessage> =
         rawFrame.lineSequence()
             .map { it.trim() }
