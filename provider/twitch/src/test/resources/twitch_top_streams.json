@@ -1,0 +1,44 @@
+{
+  "data": {
+    "streams": {
+      "edges": [
+        {
+          "node": {
+            "id": "51234567890",
+            "title": "RERUN: Major Finals [RU]",
+            "viewersCount": 42150,
+            "createdAt": "2026-12-03T06:15:30Z",
+            "previewImageURL": "https://static-cdn.jtvnw.net/previews-ttv/live_user_paragon_dota-640x360.jpg",
+            "game": {
+              "name": "Dota 2"
+            },
+            "broadcaster": {
+              "id": "89123456",
+              "login": "Paragon_Dota",
+              "displayName": "Paragon_Dota",
+              "profileImageURL": "https://static-cdn.jtvnw.net/jtv_user_pictures/paragon-70x70.png"
+            }
+          }
+        },
+        {
+          "node": {
+            "id": "51234567891",
+            "title": "Вечерний стрим и общение",
+            "viewersCount": 15800,
+            "createdAt": "2026-12-03T07:00:00.123Z",
+            "previewImageURL": "https://static-cdn.jtvnw.net/previews-ttv/live_user_bratishkinoff-640x360.jpg",
+            "game": {
+              "name": "Just Chatting"
+            },
+            "broadcaster": {
+              "id": "132456789",
+              "login": "bratishkinoff",
+              "displayName": "bratishkinoff",
+              "profileImageURL": "https://static-cdn.jtvnw.net/jtv_user_pictures/bratishkin-70x70.png"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

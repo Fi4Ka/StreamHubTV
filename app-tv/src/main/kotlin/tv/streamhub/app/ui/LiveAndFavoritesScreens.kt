@@ -13,11 +13,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -43,12 +45,14 @@ internal fun LiveHubScreen(
     favorites: List<FavoriteChannel>,
     favoriteLiveStreams: List<StreamInfo>,
     liveStreams: List<StreamInfo>,
+    selectedHomePlatform: Platform?,
     isRefreshing: Boolean,
     errorMessage: String?,
-    onOpenStream: (StreamInfo) -> Unit,
-    onRefresh: () -> Unit,
+    callbacks: LiveHubCallbacks,
+    listState: LazyListState = rememberLazyListState(),
 ) {
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(24.dp),
         contentPadding = PaddingValues(bottom = 24.dp),
@@ -64,10 +68,10 @@ internal fun LiveHubScreen(
                     subtitle = when {
                         favoriteLiveStreams.isNotEmpty() -> "Сейчас онлайн: ${favoriteLiveStreams.size}"
                         favorites.isNotEmpty() -> "Избранных каналов: ${favorites.size} (сейчас офлайн)"
-                        else -> "Добавьте стримеров в «Избранное» через «Поиск» без входа в VK ID"
+                        else -> "Добавьте стримеров в «Избранное» через «Поиск» без авторизации"
                     },
                 )
-                Button(onClick = onRefresh) {
+                Button(onClick = callbacks.onRefresh) {
                     Text(text = if (isRefreshing) "Обновление..." else "Обновить")
                 }
             }
@@ -75,27 +79,62 @@ internal fun LiveHubScreen(
             FavoritesLiveRow(
                 favorites = favorites,
                 favoriteLiveStreams = favoriteLiveStreams,
-                onOpenStream = onOpenStream,
-                onRefresh = onRefresh,
+                onOpenStream = callbacks.onOpenStream,
+                onRefresh = callbacks.onRefresh,
             )
         }
 
         item {
             SectionHeader(
-                title = "Популярные трансляции VK Видео Live",
+                title = "Популярные трансляции • VK / Twitch / Kick",
                 subtitle = errorMessage ?: if (liveStreams.isNotEmpty()) {
                     "Нажмите OK на карточке, чтобы открыть Media3 плеер"
                 } else {
-                    "Загрузка каталога VK Видео Live..."
+                    "Загрузка каталога VK / Twitch / Kick..."
                 },
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            HomePlatformFilterRow(
+                selectedPlatform = selectedHomePlatform,
+                onSelectPlatform = callbacks.onSelectHomePlatform,
             )
             Spacer(modifier = Modifier.height(12.dp))
             PopularStreamsRow(
                 liveStreams = liveStreams,
+                selectedPlatform = selectedHomePlatform,
                 isRefreshing = isRefreshing,
-                onOpenStream = onOpenStream,
-                onRefresh = onRefresh,
+                onOpenStream = callbacks.onOpenStream,
+                onRefresh = callbacks.onRefresh,
             )
+        }
+    }
+}
+
+internal data class LiveHubCallbacks(
+    val onSelectHomePlatform: (Platform?) -> Unit,
+    val onOpenStream: (StreamInfo) -> Unit,
+    val onRefresh: () -> Unit,
+)
+
+@Composable
+private fun HomePlatformFilterRow(
+    selectedPlatform: Platform?,
+    onSelectPlatform: (Platform?) -> Unit,
+) {
+    LazyRow(
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(vertical = 2.dp),
+    ) {
+        item {
+            Button(onClick = { onSelectPlatform(null) }) {
+                Text(text = if (selectedPlatform == null) "• Все" else "Все")
+            }
+        }
+        items(Platform.entries) { platform ->
+            val mark = if (selectedPlatform == platform) "• " else ""
+            Button(onClick = { onSelectPlatform(platform) }) {
+                Text(text = "$mark${platform.shortBadge}")
+            }
         }
     }
 }
@@ -142,6 +181,7 @@ private fun FavoritesLiveRow(
 @Composable
 private fun PopularStreamsRow(
     liveStreams: List<StreamInfo>,
+    selectedPlatform: Platform?,
     isRefreshing: Boolean,
     onOpenStream: (StreamInfo) -> Unit,
     onRefresh: () -> Unit,
@@ -152,11 +192,12 @@ private fun PopularStreamsRow(
     ) {
         if (liveStreams.isEmpty()) {
             item {
+                val targetPlatform = selectedPlatform
                 EmptyStateTvCard(
                     title = if (isRefreshing) "Загрузка эфиров..." else "Эфиры не загружены",
-                    description = "Нажмите OK, чтобы повторить запрос к VK Видео Live API.",
-                    badgeText = Platform.VK_VIDEO.shortBadge,
-                    badgeColor = Color(Platform.VK_VIDEO.accentColorHex),
+                    description = "Нажмите OK, чтобы повторить запрос к каталогу трансляций.",
+                    badgeText = targetPlatform?.shortBadge ?: "ALL",
+                    badgeColor = Color(targetPlatform?.accentColorHex ?: Platform.VK_VIDEO.accentColorHex),
                     onClick = onRefresh,
                 )
             }

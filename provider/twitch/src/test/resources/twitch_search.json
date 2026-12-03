@@ -1,0 +1,32 @@
+{
+  "data": {
+    "searchFor": {
+      "channels": {
+        "items": [
+          {
+            "id": "132456789",
+            "login": "bratishkinoff",
+            "displayName": "bratishkinoff",
+            "profileImageURL": "https://static-cdn.jtvnw.net/jtv_user_pictures/bratishkin-70x70.png",
+            "stream": {
+              "id": "51234567891",
+              "title": "Вечерний стрим",
+              "viewersCount": 15800,
+              "previewImageURL": "https://static-cdn.jtvnw.net/previews-ttv/live_user_bratishkinoff-640x360.jpg",
+              "game": {
+                "name": "Just Chatting"
+              }
+            }
+          },
+          {
+            "id": "99887766",
+            "login": "Offline_Streamer",
+            "displayName": "OfflineStreamer",
+            "profileImageURL": "https://static-cdn.jtvnw.net/jtv_user_pictures/offline-70x70.png",
+            "stream": null
+          }
+        ]
+      }
+    }
+  }
+}

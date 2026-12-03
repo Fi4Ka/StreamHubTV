@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -40,6 +42,8 @@ fun StreamHubTvApp(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val activePlayback = state.activePlayback
+    val liveHubListState = rememberLazyListState()
+    val tabFocusRequesters = remember { List(TvDestination.entries.size) { FocusRequester() } }
 
     if (activePlayback != null) {
         PlayerScreen(
@@ -69,9 +73,8 @@ fun StreamHubTvApp(
         return
     }
 
-    val firstTabFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) {
-        runCatching { firstTabFocus.requestFocus() }
+        runCatching { tabFocusRequesters[state.selectedDestination.ordinal].requestFocus() }
     }
 
     Column(
@@ -82,7 +85,7 @@ fun StreamHubTvApp(
     ) {
         TvTopNavigationBar(
             selected = state.selectedDestination,
-            firstTabFocus = firstTabFocus,
+            tabFocusRequesters = tabFocusRequesters,
             onSelect = viewModel::selectDestination,
         )
 
@@ -91,6 +94,7 @@ fun StreamHubTvApp(
         StreamHubDestinationContent(
             state = state,
             viewModel = viewModel,
+            liveHubListState = liveHubListState,
         )
     }
 }
@@ -99,16 +103,22 @@ fun StreamHubTvApp(
 private fun StreamHubDestinationContent(
     state: StreamHubUiState,
     viewModel: StreamHubViewModel,
+    liveHubListState: LazyListState,
 ) {
     when (state.selectedDestination) {
         TvDestination.LIVE -> LiveHubScreen(
             favorites = state.favorites,
             favoriteLiveStreams = state.favoriteLiveStreams,
             liveStreams = state.liveStreams,
+            selectedHomePlatform = state.selectedHomePlatform,
             isRefreshing = state.isRefreshing,
             errorMessage = state.catalogError,
-            onOpenStream = { viewModel.openStream(it) },
-            onRefresh = viewModel::refreshCatalog,
+            callbacks = LiveHubCallbacks(
+                onSelectHomePlatform = viewModel::selectHomePlatform,
+                onOpenStream = { viewModel.openStream(it) },
+                onRefresh = viewModel::refreshCatalog,
+            ),
+            listState = liveHubListState,
         )
 
         TvDestination.FAVORITES -> FavoritesScreen(
@@ -121,11 +131,14 @@ private fun StreamHubDestinationContent(
         TvDestination.SEARCH -> SearchScreen(
             search = state.search,
             favoriteKeys = state.favoriteKeys,
-            onQueryChange = viewModel::updateSearchQuery,
-            onSubmitSearch = viewModel::performSearch,
-            onSelectPlatform = viewModel::selectSearchPlatform,
-            onOpenChannel = { viewModel.openChannel(it) },
-            onToggleFavorite = viewModel::toggleFavorite,
+            callbacks = SearchCallbacks(
+                onQueryChange = viewModel::updateSearchQuery,
+                onSubmitSearch = viewModel::performSearch,
+                onSelectPlatform = viewModel::selectSearchPlatform,
+                onOpenChannel = { viewModel.openChannel(it) },
+                onToggleFavorite = viewModel::toggleFavorite,
+                onOpenSettings = { viewModel.selectDestination(TvDestination.SETTINGS) },
+            ),
         )
 
         TvDestination.SETTINGS -> SettingsScreen(
@@ -147,7 +160,7 @@ private fun StreamHubDestinationContent(
 @Composable
 private fun TvTopNavigationBar(
     selected: TvDestination,
-    firstTabFocus: FocusRequester,
+    tabFocusRequesters: List<FocusRequester>,
     onSelect: (TvDestination) -> Unit,
 ) {
     Row(
@@ -168,11 +181,7 @@ private fun TvTopNavigationBar(
 
         TabRow(selectedTabIndex = selected.ordinal) {
             TvDestination.entries.forEachIndexed { index, destination ->
-                val tabModifier = if (index == 0) {
-                    Modifier.focusRequester(firstTabFocus)
-                } else {
-                    Modifier
-                }
+                val tabModifier = Modifier.focusRequester(tabFocusRequesters[index])
                 Tab(
                     selected = selected == destination,
                     onFocus = { onSelect(destination) },

@@ -1,17 +1,319 @@
 package tv.streamhub.provider.twitch
 
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.ByteString
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import tv.streamhub.core.domain.model.Channel
+import tv.streamhub.core.domain.model.ChatMessage
+import tv.streamhub.core.domain.model.EmoteProvider
 import tv.streamhub.core.domain.model.Platform
+import tv.streamhub.core.domain.model.StreamProtocol
+import java.io.IOException
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class TwitchProviderTest {
 
     @Test
-    fun `provider reports TWITCH platform and returns empty catalog in Phase 0`() = runTest {
-        val provider = TwitchProvider()
-        assertEquals(Platform.TWITCH, provider.platform)
-        assertTrue(provider.getTopStreams().getOrThrow().isEmpty())
+    fun `parseTopStreams maps broadcaster numeric externalUserId and lowercase login`() {
+        val raw = loadFixture("twitch_top_streams.json")
+        val streams = TwitchParsers.parseTopStreams(raw)
+
+        assertEquals(2, streams.size)
+        val first = streams[0]
+        assertEquals(Platform.TWITCH, first.channel.platform)
+        assertEquals("paragon_dota", first.channel.id)
+        assertEquals("paragon_dota", first.channel.slug)
+        assertEquals("89123456", first.channel.externalUserId)
+        assertEquals("Paragon_Dota", first.channel.displayName)
+        assertEquals("Dota 2", first.categoryName)
+        assertEquals(42_150, first.viewerCount)
+        assertTrue(first.channel.isLive)
+
+        val second = streams[1]
+        assertEquals("bratishkinoff", second.channel.slug)
+        assertEquals("132456789", second.channel.externalUserId)
+    }
+
+    @Test
+    fun `parseSearchChannels maps live and offline channels with externalUserId`() {
+        val raw = loadFixture("twitch_search.json")
+        val channels = TwitchParsers.parseSearchChannels(raw, limit = 20)
+
+        assertEquals(2, channels.size)
+        assertEquals("bratishkinoff", channels[0].id)
+        assertEquals("132456789", channels[0].externalUserId)
+        assertTrue(channels[0].isLive)
+
+        assertEquals("offline_streamer", channels[1].id)
+        assertEquals("offline_streamer", channels[1].slug)
+        assertEquals("99887766", channels[1].externalUserId)
+        assertEquals("OfflineStreamer", channels[1].displayName)
+        assertFalse(channels[1].isLive)
+    }
+
+    @Test
+    fun `resolvePlaybackSources builds Usher HLS master playlist URL with encoded token and sig`() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val httpClient = OkHttpClient.Builder()
+            .addInterceptor(
+                Interceptor { chain ->
+                    assertEquals(TwitchProvider.PUBLIC_WEB_CLIENT_ID, chain.request().header("Client-ID"))
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(loadFixture("twitch_playback_token.json").toResponseBody("application/json".toMediaType()))
+                        .build()
+                },
+            )
+            .build()
+
+        val provider = TwitchProvider(httpClient = httpClient, ioDispatcher = dispatcher)
+        val channel = Channel(
+            id = "bratishkinoff",
+            platform = Platform.TWITCH,
+            slug = "bratishkinoff",
+            displayName = "bratishkinoff",
+            externalUserId = "132456789",
+        )
+
+        val sources = provider.resolvePlaybackSources(channel).getOrThrow()
+        assertEquals(1, sources.size)
+        val source = sources.single()
+        assertEquals(StreamProtocol.HLS, source.protocol)
+        assertTrue(source.url.startsWith("https://usher.ttvnw.net/api/channel/hls/bratishkinoff.m3u8?"))
+        assertTrue(source.url.contains("allow_source=true"))
+        assertTrue(source.url.contains("allow_audio_only=true"))
+        assertTrue(source.url.contains("fast_bread=true"))
+        assertTrue(source.url.contains("sig=abcdef1234567890signature"))
+        assertTrue(source.url.contains("token=%7B%22adblock%22%3Afalse"))
+    }
+
+    @Test
+    fun `getLiveStreamsForChannels respects Semaphore 5 concurrency cap and returns live channels`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val activeCalls = AtomicInteger(0)
+        val peakCalls = AtomicInteger(0)
+
+        val provider = TwitchProvider(
+            httpClient = OkHttpClient.Builder()
+                .addInterceptor(
+                    Interceptor { chain ->
+                        val bodyText = okio.Buffer().also { chain.request().body?.writeTo(it) }.readUtf8()
+                        val isOffline = bodyText.contains("offline_")
+                        val responseJson = if (isOffline) {
+                            """{"data":{"user":{"id":"999","login":"offline_1","displayName":"Off","stream":null}}}"""
+                        } else {
+                            """{"data":{"user":{"id":"555","login":"live_ch","displayName":"LiveCh",""" +
+                                """"stream":{"id":"1","title":"Live!","viewersCount":77,"game":{"name":"CS2"}}}}}"""
+                        }
+                        Response.Builder()
+                            .request(chain.request())
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body(responseJson.toResponseBody("application/json".toMediaType()))
+                            .build()
+                    },
+                )
+                .addInterceptor(
+                    Interceptor { chain ->
+                        val current = activeCalls.incrementAndGet()
+                        peakCalls.accumulateAndGet(current, ::maxOf)
+                        try {
+                            chain.proceed(chain.request())
+                        } finally {
+                            activeCalls.decrementAndGet()
+                        }
+                    },
+                )
+                .build(),
+            ioDispatcher = dispatcher,
+        )
+
+        val logins = (1..8).map { "live_$it" } + listOf("offline_1", "offline_2")
+        val deferred = backgroundScope.let {
+            var result: List<tv.streamhub.core.domain.model.StreamInfo> = emptyList()
+            val job = launch(dispatcher) {
+                result = provider.getLiveStreamsForChannels(logins).getOrThrow()
+            }
+            runCurrent()
+            job.join()
+            result
+        }
+
+        assertEquals(8, deferred.size)
+        assertTrue(peakCalls.get() <= 5)
+        assertEquals("555", deferred.first().channel.externalUserId)
+    }
+
+    @Test
+    fun `TwitchIrcParser unescapes IRCv3 tags without double unescaping and extracts native emotes with astral emoji`() {
+        assertEquals("Cool Mod;RU\\Pro", TwitchIrcParser.unescapeTagValue("Cool\\sMod\\:RU\\\\Pro"))
+        assertEquals("\\s", TwitchIrcParser.unescapeTagValue("\\\\s"))
+
+        val lines = loadFixture("twitch_irc_frames.txt").lines().filter { it.isNotBlank() }
+        val first = requireNotNull(TwitchIrcParser.parsePrivMsg("bratishkinoff", lines[0]))
+        assertEquals("msg-uuid-101", first.id)
+        assertEquals("Cool Mod;RU\\Pro", first.authorName)
+        assertEquals(0xFF1E90FFL, first.authorColorHex)
+        assertEquals("Kappa 🔥 PogChamp Kappa", first.text)
+        assertEquals(1_796_220_500_000L, first.timestampEpochMs)
+
+        assertEquals(2, first.emotes.size)
+        assertEquals("25", first.emotes[0].id)
+        assertEquals("Kappa", first.emotes[0].code)
+        assertEquals(EmoteProvider.NATIVE, first.emotes[0].provider)
+        assertEquals("https://static-cdn.jtvnw.net/emoticons/v2/25/default/dark/2.0", first.emotes[0].imageUrl)
+
+        assertEquals("305954156", first.emotes[1].id)
+        assertEquals("PogChamp", first.emotes[1].code)
+        assertEquals(
+            "https://static-cdn.jtvnw.net/emoticons/v2/305954156/default/dark/2.0",
+            first.emotes[1].imageUrl,
+        )
+
+        val second = requireNotNull(TwitchIrcParser.parsePrivMsg("bratishkinoff", lines[1]))
+        assertEquals("anonviewer", second.authorName)
+        assertEquals("Всем привет в чате!", second.text)
+    }
+
+    @Test
+    fun `observeChat performs anonymous justinfan handshake, replies PONG, reconnects with backoff, and closes WS`() =
+        runTest {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            var attempt = 0
+            val wsFactory = FakeWebSocketFactory { ws, listener, request ->
+                attempt++
+                if (attempt == 1) {
+                    listener.onFailure(ws, IOException("Transient error"), null)
+                } else {
+                    val openResponse = Response.Builder()
+                        .request(request)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(101)
+                        .message("Switching Protocols")
+                        .build()
+                    listener.onOpen(ws, openResponse)
+                }
+            }
+
+            val client = TwitchIrcChatClient(
+                webSocketFactory = wsFactory,
+                reconnectDelaysMs = listOf(2_000L, 5_000L, 10_000L),
+                nickProvider = { "justinfan42424" },
+            )
+            val channel = Channel(
+                id = "bratishkinoff",
+                platform = Platform.TWITCH,
+                slug = "bratishkinoff",
+                displayName = "bratishkinoff",
+            )
+
+            val received = mutableListOf<ChatMessage>()
+            val job = launch(dispatcher) {
+                client.observeChat(channel).collect { received += it }
+            }
+            runCurrent()
+            assertEquals(1, wsFactory.createdSockets.size)
+
+            // Backoff 2_000ms after first failure -> connects on attempt 2
+            advanceTimeBy(2_000L)
+            runCurrent()
+            assertEquals(2, wsFactory.createdSockets.size)
+
+            val activeSocket = wsFactory.createdSockets[1]
+            assertEquals("CAP REQ :twitch.tv/tags twitch.tv/commands", activeSocket.sentFrames[0])
+            assertEquals("PASS SCHMOOPIIE", activeSocket.sentFrames[1])
+            assertEquals("NICK justinfan42424", activeSocket.sentFrames[2])
+            assertEquals("JOIN #bratishkinoff", activeSocket.sentFrames[3])
+
+            activeSocket.deliverText("PING :tmi.twitch.tv\r\n")
+            assertEquals("PONG :tmi.twitch.tv", activeSocket.sentFrames[4])
+
+            activeSocket.deliverText(loadFixture("twitch_irc_frames.txt"))
+            // Duplicate delivery must be ignored
+            activeSocket.deliverText(loadFixture("twitch_irc_frames.txt"))
+            runCurrent()
+            assertEquals(listOf("msg-uuid-101", "msg-uuid-102"), received.map { it.id })
+
+            job.cancel()
+            runCurrent()
+            delay(1)
+            assertTrue(activeSocket.closed)
+        }
+
+    private fun loadFixture(name: String): String =
+        requireNotNull(javaClass.classLoader?.getResourceAsStream(name)) {
+            "Missing test fixture: $name"
+        }.bufferedReader().use { it.readText() }
+
+    private class FakeWebSocketFactory(
+        private val onNewSocket: (FakeWebSocket, WebSocketListener, Request) -> Unit,
+    ) : WebSocket.Factory {
+        val createdSockets = CopyOnWriteArrayList<FakeWebSocket>()
+
+        override fun newWebSocket(request: Request, listener: WebSocketListener): WebSocket {
+            val socket = FakeWebSocket(request, listener)
+            createdSockets += socket
+            onNewSocket(socket, listener, request)
+            return socket
+        }
+    }
+
+    private class FakeWebSocket(
+        private val initialRequest: Request,
+        private val listener: WebSocketListener,
+    ) : WebSocket {
+        val sentFrames = CopyOnWriteArrayList<String>()
+
+        @Volatile
+        var closed: Boolean = false
+
+        fun deliverText(text: String) {
+            if (!closed) listener.onMessage(this, text)
+        }
+
+        override fun request(): Request = initialRequest
+        override fun queueSize(): Long = 0L
+
+        override fun send(text: String): Boolean {
+            if (closed) return false
+            sentFrames += text
+            return true
+        }
+
+        override fun send(bytes: ByteString): Boolean = !closed
+
+        override fun close(code: Int, reason: String?): Boolean {
+            closed = true
+            return true
+        }
+
+        override fun cancel() {
+            closed = true
+        }
     }
 }

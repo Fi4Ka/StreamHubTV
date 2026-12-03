@@ -6,6 +6,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -22,6 +23,19 @@ import tv.streamhub.core.domain.model.PlaybackSource
 import tv.streamhub.core.domain.model.PlayerBufferProfile
 import tv.streamhub.core.domain.model.StreamProtocol
 import kotlin.math.roundToInt
+
+internal data class VideoTrackCandidate(
+    val groupIndex: Int,
+    val trackIndex: Int,
+    val heightPx: Int,
+    val frameRate: Float,
+    val bitrateBps: Int,
+)
+
+private data class QualityVariantKey(
+    val heightPx: Int,
+    val fpsBucket: Int?,
+)
 
 @OptIn(UnstableApi::class)
 class StreamPlayerController(
@@ -53,9 +67,15 @@ class StreamPlayerController(
 
         override fun onTracksChanged(tracks: Tracks) {
             val extracted = extractQualityOptions(tracks)
-            mutableUiState.update {
-                it.copy(
+            mutableUiState.update { state ->
+                val validSelection = if (extracted.any { it.id == state.selectedQualityId }) {
+                    state.selectedQualityId
+                } else {
+                    VideoQualityOption.AUTO_ID
+                }
+                state.copy(
                     qualities = extracted,
+                    selectedQualityId = validSelection,
                     stats = buildStatsSnapshot(),
                 )
             }
@@ -106,6 +126,12 @@ class StreamPlayerController(
         sources = playbackSources
         currentSourceIndex = 0
         totalDroppedFrames = 0
+        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+            .clearVideoSizeConstraints()
+            .setMaxVideoFrameRate(Int.MAX_VALUE)
+            .build()
+        mutableUiState.update { it.copy(selectedQualityId = VideoQualityOption.AUTO_ID) }
         prepareCurrentSource()
     }
 
@@ -125,10 +151,21 @@ class StreamPlayerController(
             .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
 
         if (chosen.maxHeightPx == null) {
-            paramsBuilder.clearVideoSizeConstraints()
+            paramsBuilder
+                .clearVideoSizeConstraints()
+                .setMaxVideoFrameRate(Int.MAX_VALUE)
         } else {
-            paramsBuilder.setMaxVideoSize(Int.MAX_VALUE, chosen.maxHeightPx)
-            paramsBuilder.setMinVideoSize(0, (chosen.maxHeightPx - 120).coerceAtLeast(0))
+            val override = resolveTrackSelectionOverride(exoPlayer.currentTracks, chosen)
+            if (override != null) {
+                paramsBuilder
+                    .clearVideoSizeConstraints()
+                    .setMaxVideoFrameRate(Int.MAX_VALUE)
+                    .setOverrideForType(override)
+            } else {
+                paramsBuilder.setMaxVideoSize(Int.MAX_VALUE, chosen.maxHeightPx)
+                paramsBuilder.setMinVideoSize(0, (chosen.maxHeightPx - 120).coerceAtLeast(0))
+                paramsBuilder.setMaxVideoFrameRate(chosen.fpsBucket ?: Int.MAX_VALUE)
+            }
         }
 
         exoPlayer.trackSelectionParameters = paramsBuilder.build()
@@ -188,39 +225,82 @@ class StreamPlayerController(
     }
 
     private fun extractQualityOptions(tracks: Tracks): List<VideoQualityOption> {
-        val discoveredHeights = mutableMapOf<Int, Int>()
-        tracks.groups
-            .filter { it.type == C.TRACK_TYPE_VIDEO }
-            .forEach { group -> collectSupportedVideoHeights(group, discoveredHeights) }
-
-        val options = discoveredHeights.entries
-            .sortedByDescending { it.key }
-            .map { (height, bitrate) ->
-                VideoQualityOption(
-                    id = "h_$height",
-                    label = formatQualityLabel(height, bitrate),
-                    maxHeightPx = height,
-                    bitrateKbps = bitrate.takeIf { it > 0 },
-                )
+        val candidates = mutableListOf<VideoTrackCandidate>()
+        tracks.groups.forEachIndexed { groupIdx, group ->
+            if (group.type == C.TRACK_TYPE_VIDEO) {
+                collectSupportedCandidates(groupIdx, group, candidates)
             }
-
-        return listOf(VideoQualityOption.Auto) + options
+        }
+        return buildQualityOptions(candidates)
     }
 
-    private fun collectSupportedVideoHeights(
+    private fun collectSupportedCandidates(
+        groupIdx: Int,
         group: Tracks.Group,
-        target: MutableMap<Int, Int>,
+        target: MutableList<VideoTrackCandidate>,
     ) {
-        for (index in 0 until group.length) {
-            if (!group.isTrackSupported(index)) continue
-            val format = group.getTrackFormat(index)
+        for (trackIdx in 0 until group.length) {
+            if (!group.isTrackSupported(trackIdx)) continue
+            val format = group.getTrackFormat(trackIdx)
             if (format.height > 0) {
-                val bitrateKbps = if (format.bitrate > 0) format.bitrate / 1000 else 0
-                if (bitrateKbps >= (target[format.height] ?: 0)) {
-                    target[format.height] = bitrateKbps
+                target += VideoTrackCandidate(
+                    groupIndex = groupIdx,
+                    trackIndex = trackIdx,
+                    heightPx = format.height,
+                    frameRate = format.frameRate,
+                    bitrateBps = format.bitrate.coerceAtLeast(0),
+                )
+            }
+        }
+    }
+
+    private fun resolveTrackSelectionOverride(
+        tracks: Tracks,
+        chosen: VideoQualityOption,
+    ): TrackSelectionOverride? {
+        val directGroupIdx = chosen.groupIndex
+        val directTrackIdx = chosen.trackIndex
+        if (directGroupIdx != null && directTrackIdx != null) {
+            val group = tracks.groups.getOrNull(directGroupIdx)
+            if (group != null && isDirectTrackMatch(group, directTrackIdx, chosen.maxHeightPx)) {
+                return TrackSelectionOverride(group.mediaTrackGroup, directTrackIdx)
+            }
+        }
+        return findFallbackVideoOverride(tracks, chosen)
+    }
+
+    private fun isDirectTrackMatch(
+        group: Tracks.Group,
+        trackIdx: Int,
+        expectedHeightPx: Int?,
+    ): Boolean {
+        if (group.type != C.TRACK_TYPE_VIDEO || trackIdx !in 0 until group.length) return false
+        return group.isTrackSupported(trackIdx) && group.getTrackFormat(trackIdx).height == expectedHeightPx
+    }
+
+    private fun findFallbackVideoOverride(
+        tracks: Tracks,
+        chosen: VideoQualityOption,
+    ): TrackSelectionOverride? {
+        var bestGroup: Tracks.Group? = null
+        var bestTrackIndex = -1
+        var bestBitrate = -1
+
+        tracks.groups.forEach { group ->
+            if (group.type != C.TRACK_TYPE_VIDEO) return@forEach
+            for (trackIdx in 0 until group.length) {
+                if (!group.isTrackSupported(trackIdx)) continue
+                val format = group.getTrackFormat(trackIdx)
+                val sameVariant = format.height == chosen.maxHeightPx &&
+                    normalizeFpsBucket(format.frameRate) == chosen.fpsBucket
+                if (sameVariant && format.bitrate >= bestBitrate) {
+                    bestGroup = group
+                    bestTrackIndex = trackIdx
+                    bestBitrate = format.bitrate
                 }
             }
         }
+        return bestGroup?.let { TrackSelectionOverride(it.mediaTrackGroup, bestTrackIndex) }
     }
 
     private fun buildStatsSnapshot(): PlayerStatsSnapshot {
@@ -255,14 +335,64 @@ class StreamPlayerController(
 
     companion object {
         private const val PLAYER_USER_AGENT =
-            "Mozilla/5.0 (Linux; Android 14; Android TV) AppleWebKit/537.36 StreamHubTV/0.1"
+            "Mozilla/5.0 (Linux; Android 14; Android TV) AppleWebKit/537.36 StreamHubTV/0.4"
+        private const val HIGH_FPS_THRESHOLD = 48f
+        private const val FPS_BUCKET_HIGH = 60
+        private const val FPS_BUCKET_STANDARD = 30
 
-        internal fun formatQualityLabel(heightPx: Int, bitrateKbps: Int): String {
-            return if (bitrateKbps > 0) {
-                "${heightPx}p (${bitrateKbps} kbps)"
-            } else {
-                "${heightPx}p"
+        internal fun normalizeFpsBucket(frameRate: Float): Int? = when {
+            frameRate <= 0f -> null
+            frameRate >= HIGH_FPS_THRESHOLD -> FPS_BUCKET_HIGH
+            else -> FPS_BUCKET_STANDARD
+        }
+
+        internal fun buildQualityOptions(candidates: List<VideoTrackCandidate>): List<VideoQualityOption> {
+            val bestByVariant = LinkedHashMap<QualityVariantKey, VideoTrackCandidate>()
+            candidates.forEach { candidate ->
+                val key = QualityVariantKey(
+                    heightPx = candidate.heightPx,
+                    fpsBucket = normalizeFpsBucket(candidate.frameRate),
+                )
+                val existing = bestByVariant[key]
+                if (existing == null || candidate.bitrateBps >= existing.bitrateBps) {
+                    bestByVariant[key] = candidate
+                }
             }
+
+            val options = bestByVariant.entries
+                .sortedWith(
+                    compareByDescending<Map.Entry<QualityVariantKey, VideoTrackCandidate>> { it.key.heightPx }
+                        .thenByDescending { it.key.fpsBucket ?: 0 }
+                        .thenByDescending { it.value.bitrateBps },
+                )
+                .map { (key, candidate) ->
+                    val bitrateKbps = candidate.bitrateBps / 1000
+                    val fpsSuffix = key.fpsBucket ?: 0
+                    VideoQualityOption(
+                        id = "v_${key.heightPx}_${fpsSuffix}_g${candidate.groupIndex}_t${candidate.trackIndex}",
+                        label = formatQualityLabel(
+                            heightPx = key.heightPx,
+                            bitrateKbps = bitrateKbps,
+                            fpsBucket = key.fpsBucket,
+                        ),
+                        maxHeightPx = key.heightPx,
+                        fpsBucket = key.fpsBucket,
+                        bitrateKbps = bitrateKbps.takeIf { it > 0 },
+                        groupIndex = candidate.groupIndex,
+                        trackIndex = candidate.trackIndex,
+                    )
+                }
+
+            return listOf(VideoQualityOption.Auto) + options
+        }
+
+        internal fun formatQualityLabel(
+            heightPx: Int,
+            bitrateKbps: Int,
+            fpsBucket: Int? = null,
+        ): String {
+            val base = if (fpsBucket != null) "${heightPx}p${fpsBucket}" else "${heightPx}p"
+            return if (bitrateKbps > 0) "$base (${bitrateKbps} kbps)" else base
         }
     }
 }

@@ -1,0 +1,329 @@
+package tv.streamhub.provider.kick
+
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
+import tv.streamhub.core.domain.model.Channel
+import tv.streamhub.core.domain.model.ChatMessage
+import tv.streamhub.core.domain.model.Emote
+import tv.streamhub.core.domain.model.EmoteProvider
+import tv.streamhub.core.domain.model.Platform
+import tv.streamhub.core.domain.model.PlaybackSource
+import tv.streamhub.core.domain.model.StreamInfo
+import tv.streamhub.core.domain.model.StreamProtocol
+import tv.streamhub.core.network.NetworkClientFactory
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
+
+internal data class KickChannelChatMeta(
+    val channelId: Long,
+    val chatroomId: Long,
+)
+
+internal object KickParsers {
+    private val json: Json = NetworkClientFactory.defaultJson
+
+    fun parseLivestreamCatalog(rawJson: String): List<StreamInfo> {
+        val root = json.parseToJsonElement(rawJson)
+        val items: List<KickLivestreamItemDto> = when (root) {
+            is JsonArray -> json.decodeFromJsonElement<List<KickLivestreamItemDto>>(root)
+            is JsonObject -> json.decodeFromJsonElement<KickLivestreamsEnvelopeDto>(root).data
+            else -> emptyList()
+        }
+        return items.filter { it.isLive }.mapNotNull(::mapCatalogItemToStreamInfo)
+    }
+
+    fun mergeAndDeduplicateStreams(
+        featuredRu: List<StreamInfo>,
+        topEn: List<StreamInfo>,
+        limit: Int,
+    ): List<StreamInfo> {
+        val merged = LinkedHashMap<String, StreamInfo>()
+        (featuredRu + topEn).forEach { info ->
+            val key = info.channel.canonicalId
+            if (key.isNotEmpty() && key !in merged) {
+                merged[key] = info
+            }
+        }
+        return merged.values.take(limit.coerceAtLeast(1))
+    }
+
+    fun parseChannelDetail(rawJson: String): KickChannelDetailDto? = runCatching {
+        val dto = json.decodeFromString<KickChannelDetailDto>(rawJson)
+        dto.takeIf { it.slug.isNotBlank() || it.id > 0L }
+    }.getOrNull()
+
+    fun mapDetailToChannel(dto: KickChannelDetailDto): Channel? {
+        val slug = dto.slug.trim().lowercase()
+        if (slug.isEmpty()) return null
+        val live = dto.livestream != null && dto.livestream.isLive
+        return Channel(
+            id = slug,
+            platform = Platform.KICK,
+            slug = slug,
+            displayName = dto.user?.username?.trim()?.takeIf { it.isNotEmpty() } ?: dto.slug.trim(),
+            avatarUrl = dto.user?.profilePic?.trim()?.takeIf { it.isNotEmpty() },
+            isLive = live,
+            externalUserId = dto.userId?.takeIf { it > 0L }?.toString(),
+        )
+    }
+
+    fun mapDetailToLiveStreamInfo(dto: KickChannelDetailDto): StreamInfo? {
+        val livestream = dto.livestream?.takeIf { it.isLive } ?: return null
+        val channel = mapDetailToChannel(dto)?.copy(isLive = true) ?: return null
+        return StreamInfo(
+            channel = channel,
+            title = livestream.sessionTitle.ifBlank { channel.displayName },
+            categoryName = livestream.categories.firstOrNull()?.name.orEmpty(),
+            viewerCount = livestream.viewerCount,
+            thumbnailUrl = extractKickThumbnailUrl(livestream.thumbnail),
+            startedAtEpochMs = parseKickTimestampMs(livestream.createdAt),
+        )
+    }
+
+    fun parsePlaybackSources(rawJson: String): List<PlaybackSource> {
+        val detail = parseChannelDetail(rawJson) ?: return emptyList()
+        val playbackUrl = detail.playbackUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return emptyList()
+        val isOnline = detail.livestream == null || detail.livestream.isLive
+        if (!isOnline) return emptyList()
+
+        return listOf(
+            PlaybackSource(
+                url = playbackUrl,
+                protocol = StreamProtocol.HLS,
+                qualityLabel = "Auto (HLS)",
+                headers = mapOf(
+                    "Referer" to "https://kick.com/",
+                    "Origin" to "https://kick.com",
+                ),
+            ),
+        )
+    }
+
+    fun parseChannelChatMeta(rawJson: String): KickChannelChatMeta? {
+        val detail = parseChannelDetail(rawJson) ?: return null
+        val channelId = detail.id
+        val chatroomId = detail.chatroom?.id ?: 0L
+        return if (channelId > 0L && chatroomId > 0L) {
+            KickChannelChatMeta(channelId = channelId, chatroomId = chatroomId)
+        } else {
+            null
+        }
+    }
+
+    fun matchesSearchQuery(stream: StreamInfo, query: String): Boolean {
+        val needle = query.trim().lowercase()
+        if (needle.isEmpty()) return false
+        return stream.channel.slug.lowercase().contains(needle) ||
+            stream.channel.displayName.lowercase().contains(needle) ||
+            stream.title.lowercase().contains(needle) ||
+            stream.categoryName.lowercase().contains(needle)
+    }
+
+    private fun mapCatalogItemToStreamInfo(item: KickLivestreamItemDto): StreamInfo? {
+        val channelDto = item.channel
+        val slug = channelDto?.slug?.ifBlank { item.slug }?.trim()?.lowercase().orEmpty()
+        if (slug.isEmpty()) return null
+
+        val displayName = channelDto?.user?.username?.trim()?.takeIf { it.isNotEmpty() } ?: slug
+        val channel = Channel(
+            id = slug,
+            platform = Platform.KICK,
+            slug = slug,
+            displayName = displayName,
+            avatarUrl = channelDto?.user?.profilePic?.trim()?.takeIf { it.isNotEmpty() },
+            isLive = true,
+            externalUserId = channelDto?.userId?.takeIf { it > 0L }?.toString(),
+        )
+        return StreamInfo(
+            channel = channel,
+            title = item.sessionTitle.ifBlank { displayName },
+            categoryName = item.categories.firstOrNull()?.name.orEmpty(),
+            viewerCount = item.viewerCount,
+            thumbnailUrl = extractKickThumbnailUrl(item.thumbnail),
+            startedAtEpochMs = parseKickTimestampMs(item.createdAt),
+        )
+    }
+}
+
+private val KICK_FRACTIONAL_SECONDS_REGEX = Regex("\\.\\d+Z$")
+
+internal fun extractKickThumbnailUrl(element: JsonElement?): String? = when (element) {
+    is JsonPrimitive -> element.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+    is JsonObject -> listOf("url", "src", "responsive")
+        .firstNotNullOfOrNull { key ->
+            (element[key] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        }
+    else -> null
+}
+
+internal fun parseKickTimestampMs(raw: String?): Long? {
+    val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return runCatching {
+        val normalized = trimmed
+            .replace(' ', 'T')
+            .let { if (it.endsWith("Z")) it else "${it}Z" }
+            .replace(KICK_FRACTIONAL_SECONDS_REGEX, "Z")
+        val parser = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+        parser.parse(normalized)?.time
+    }.getOrNull()
+}
+
+internal object KickChatParser {
+    private val json: Json = NetworkClientFactory.defaultJson
+    private val kickEmoteRegex = Regex("\\[emote:(\\d+):([^\\]]+)\\]")
+    private val fallbackPalette = longArrayOf(
+        0xFF53FC18,
+        0xFF63B3ED,
+        0xFFF687B3,
+        0xFFF6AD55,
+        0xFFB794F4,
+        0xFF4FD1C5,
+        0xFFFC8181,
+        0xFFFBD38D,
+    )
+
+    const val PUSHER_PONG_FRAME = """{"event":"pusher:pong","data":{}}"""
+
+    fun buildSubscribeFrame(chatroomId: Long): String = json.encodeToString(
+        KickPusherSubscribeFrameDto(
+            event = "pusher:subscribe",
+            data = KickPusherSubscribeDataDto(
+                auth = "",
+                channel = "chatrooms.$chatroomId.v2",
+            ),
+        ),
+    )
+
+    fun parseChatHistory(
+        channelId: String,
+        rawJson: String,
+        fallbackTimestampMs: Long = System.currentTimeMillis(),
+    ): List<ChatMessage> {
+        val envelope = json.decodeFromString<KickChatHistoryEnvelopeDto>(rawJson)
+        val rawMessages = envelope.data?.messages.orEmpty()
+        return rawMessages
+            .mapIndexedNotNull { index, dto ->
+                mapKickChatMessage(
+                    channelId = channelId,
+                    dto = dto,
+                    fallbackTimestampMs = fallbackTimestampMs + index,
+                )
+            }
+            .sortedBy { it.timestampEpochMs }
+    }
+
+    fun parsePusherEventName(rawFrame: String): String? = runCatching {
+        json.decodeFromString<KickPusherFrameDto>(rawFrame).event
+    }.getOrNull()
+
+    fun parsePusherChatMessage(
+        channelId: String,
+        rawFrame: String,
+        fallbackTimestampMs: Long = System.currentTimeMillis(),
+    ): ChatMessage? = runCatching {
+        val frame = json.decodeFromString<KickPusherFrameDto>(rawFrame)
+        if (!frame.event.endsWith("ChatMessageEvent")) return@runCatching null
+
+        val dataElement = frame.data ?: return@runCatching null
+        val dto = when (dataElement) {
+            is JsonPrimitive -> {
+                val nestedJson = dataElement.contentOrNull ?: return@runCatching null
+                json.decodeFromString<KickChatMessageDto>(nestedJson)
+            }
+            is JsonObject -> json.decodeFromJsonElement<KickChatMessageDto>(dataElement)
+            else -> return@runCatching null
+        }
+        mapKickChatMessage(channelId = channelId, dto = dto, fallbackTimestampMs = fallbackTimestampMs)
+    }.getOrNull()
+
+    internal fun extractTextAndKickEmotes(rawContent: String): Pair<String, List<Emote>> {
+        if (rawContent.isEmpty()) return "" to emptyList()
+        val matches = kickEmoteRegex.findAll(rawContent).toList()
+        if (matches.isEmpty()) return rawContent.trim() to emptyList()
+
+        val textBuilder = StringBuilder(rawContent.length)
+        val emotes = LinkedHashMap<String, Emote>()
+        var cursor = 0
+
+        matches.forEach { match ->
+            if (match.range.first > cursor) {
+                textBuilder.append(rawContent, cursor, match.range.first)
+            }
+            val emoteId = match.groupValues[1].trim()
+            val emoteName = match.groupValues[2].trim()
+            if (emoteId.isNotEmpty() && emoteName.isNotEmpty()) {
+                if (textBuilder.isNotEmpty() && !textBuilder[textBuilder.length - 1].isWhitespace()) {
+                    textBuilder.append(' ')
+                }
+                textBuilder.append(emoteName)
+                val afterIdx = match.range.last + 1
+                if (afterIdx < rawContent.length && !rawContent[afterIdx].isWhitespace()) {
+                    textBuilder.append(' ')
+                }
+                if (emoteName !in emotes) {
+                    emotes[emoteName] = Emote(
+                        id = emoteId,
+                        code = emoteName,
+                        provider = EmoteProvider.NATIVE,
+                        imageUrl = "https://files.kick.com/emotes/$emoteId/fullsize",
+                    )
+                }
+            }
+            cursor = match.range.last + 1
+        }
+        if (cursor < rawContent.length) {
+            textBuilder.append(rawContent, cursor, rawContent.length)
+        }
+        return textBuilder.toString().trim() to emotes.values.toList()
+    }
+
+    private fun mapKickChatMessage(
+        channelId: String,
+        dto: KickChatMessageDto,
+        fallbackTimestampMs: Long,
+    ): ChatMessage? {
+        val (text, emotes) = extractTextAndKickEmotes(dto.content)
+        if (text.isEmpty() && emotes.isEmpty()) return null
+
+        val authorName = dto.sender?.username?.trim()?.takeIf { it.isNotEmpty() } ?: "KickViewer"
+        val timestampMs = parseKickTimestampMs(dto.createdAt) ?: fallbackTimestampMs
+        val id = dto.id.trim().ifEmpty {
+            "kick_${timestampMs}_${authorName.hashCode()}_${text.hashCode()}"
+        }
+
+        return ChatMessage(
+            id = id,
+            platform = Platform.KICK,
+            channelId = channelId,
+            authorName = authorName,
+            authorColorHex = parseHexColor(dto.sender?.identity?.color) ?: fallbackColor(authorName),
+            badges = emptyList(),
+            text = text,
+            emotes = emotes,
+            timestampEpochMs = timestampMs,
+        )
+    }
+
+    private fun parseHexColor(rawColor: String?): Long? {
+        val cleaned = rawColor?.trim()?.removePrefix("#") ?: return null
+        if (cleaned.length != HEX_RGB_LENGTH) return null
+        val rgb = cleaned.toLongOrNull(radix = 16) ?: return null
+        return 0xFF000000L or rgb
+    }
+
+    private fun fallbackColor(name: String): Long {
+        val idx = name.hashCode().mod(fallbackPalette.size)
+        return fallbackPalette[idx]
+    }
+
+    private const val HEX_RGB_LENGTH = 6
+}

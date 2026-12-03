@@ -43,8 +43,8 @@ class AppContainer(application: Application) {
 
     val providers: List<StreamPlatformProvider> = listOf(
         VkVideoLiveProvider(httpClient = sharedHttpClient),
-        TwitchProvider(),
-        KickProvider(),
+        TwitchProvider(httpClient = sharedHttpClient),
+        KickProvider(httpClient = sharedHttpClient),
     )
 
     val companionController: CompanionServerController = CompanionServerController(

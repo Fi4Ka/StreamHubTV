@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -72,6 +73,8 @@ private val RevealControlsKeys = setOf(
     Key.DirectionDown,
 )
 
+private const val HUD_AUTO_HIDE_MS = 5_000L
+
 @OptIn(UnstableApi::class)
 @Composable
 fun PlayerScreen(
@@ -89,13 +92,23 @@ fun PlayerScreen(
     val playerState by controller.uiState.collectAsStateWithLifecycle()
 
     var controlsVisible by remember { mutableStateOf(true) }
+    var lastInteractionNonce by remember { mutableIntStateOf(0) }
     val primaryControlFocus = remember { FocusRequester() }
+    val controlsModel = PlayerControlsModel(
+        playback = playback,
+        playerState = playerState,
+        isFavorite = isFavorite,
+        showStatsForNerds = settings.showStatsForNerds,
+        chatDisplayMode = settings.chatDisplayMode,
+    )
 
     BindPlayerLifecycle(
         controller = controller,
-        playback = playback,
+        controlsModel = controlsModel,
         controlsVisible = controlsVisible,
+        lastInteractionNonce = lastInteractionNonce,
         primaryControlFocus = primaryControlFocus,
+        onAutoHideControls = { controlsVisible = false },
     )
 
     BackHandler {
@@ -111,6 +124,9 @@ fun PlayerScreen(
         .background(Color.Black)
         .focusable()
         .onPreviewKeyEvent { keyEvent ->
+            if (keyEvent.type == KeyEventType.KeyDown) {
+                lastInteractionNonce++
+            }
             handleHiddenHudKey(
                 controlsVisible = controlsVisible,
                 keyEvent = keyEvent,
@@ -118,14 +134,6 @@ fun PlayerScreen(
                 onCycleChatDisplayMode = callbacks.onCycleChatDisplayMode,
             )
         }
-
-    val controlsModel = PlayerControlsModel(
-        playback = playback,
-        playerState = playerState,
-        isFavorite = isFavorite,
-        showStatsForNerds = settings.showStatsForNerds,
-        chatDisplayMode = settings.chatDisplayMode,
-    )
 
     PlayerScreenLayout(
         controller = controller,
@@ -280,11 +288,17 @@ private fun PlayerVideoContainer(
 @Composable
 private fun BindPlayerLifecycle(
     controller: StreamPlayerController,
-    playback: ActivePlaybackState,
+    controlsModel: PlayerControlsModel,
     controlsVisible: Boolean,
+    lastInteractionNonce: Int,
     primaryControlFocus: FocusRequester,
+    onAutoHideControls: () -> Unit,
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
+    val playback = controlsModel.playback
+    val isPlaying = controlsModel.playerState.isPlaying
+    val hasError = (playback.errorMessage ?: controlsModel.playerState.errorMessage) != null
+    val showStatsForNerds = controlsModel.showStatsForNerds
 
     LaunchedEffect(playback.sources) {
         if (playback.sources.isNotEmpty()) {
@@ -292,10 +306,18 @@ private fun BindPlayerLifecycle(
         }
     }
 
-    LaunchedEffect(controller) {
+    LaunchedEffect(controller, showStatsForNerds) {
+        if (!showStatsForNerds) return@LaunchedEffect
         while (true) {
             controller.refreshStats()
             delay(1_000L)
+        }
+    }
+
+    LaunchedEffect(controlsVisible, isPlaying, hasError, lastInteractionNonce) {
+        if (controlsVisible && isPlaying && !hasError) {
+            delay(HUD_AUTO_HIDE_MS)
+            onAutoHideControls()
         }
     }
 
@@ -543,6 +565,11 @@ private fun PlayerErrorOverlay(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val retryFocus = remember { FocusRequester() }
+    LaunchedEffect(message) {
+        runCatching { retryFocus.requestFocus() }
+    }
+
     Column(
         modifier = modifier
             .background(Color(0xE6161B22), RoundedCornerShape(14.dp))
@@ -563,7 +590,10 @@ private fun PlayerErrorOverlay(
         )
         Spacer(modifier = Modifier.height(4.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Button(onClick = onRetry) {
+            Button(
+                onClick = onRetry,
+                modifier = Modifier.focusRequester(retryFocus),
+            ) {
                 Text(text = "Повторить")
             }
             Button(onClick = onClose) {

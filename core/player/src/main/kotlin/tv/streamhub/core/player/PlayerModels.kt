@@ -4,7 +4,10 @@ data class VideoQualityOption(
     val id: String,
     val label: String,
     val maxHeightPx: Int? = null,
+    val fpsBucket: Int? = null,
     val bitrateKbps: Int? = null,
+    val groupIndex: Int? = null,
+    val trackIndex: Int? = null,
 ) {
     companion object {
         const val AUTO_ID = "auto"
@@ -13,6 +16,7 @@ data class VideoQualityOption(
             id = AUTO_ID,
             label = "Авто",
             maxHeightPx = null,
+            fpsBucket = null,
             bitrateKbps = null,
         )
     }

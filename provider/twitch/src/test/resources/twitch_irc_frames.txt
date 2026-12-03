@@ -1,0 +1,2 @@
+@badge-info=subscriber/12;badges=moderator/1,subscriber/12;color=#1E90FF;display-name=Cool\sMod\:RU\\Pro;emotes=25:0-4,17-21/305954156:8-15;id=msg-uuid-101;tmi-sent-ts=1796220500000 :coolmod!coolmod@coolmod.tmi.twitch.tv PRIVMSG #bratishkinoff :Kappa 🔥 PogChamp Kappa
+@badge-info=;badges=;color=;display-name=;emotes=;id=msg-uuid-102;tmi-sent-ts=1796220505000 :anonviewer!anonviewer@anonviewer.tmi.twitch.tv PRIVMSG #bratishkinoff :Всем привет в чате!

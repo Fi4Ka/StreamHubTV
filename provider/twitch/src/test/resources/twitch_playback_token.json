@@ -1,0 +1,8 @@
+{
+  "data": {
+    "streamPlaybackAccessToken": {
+      "value": "{\"adblock\":false,\"channel\":\"bratishkinoff\",\"expires\":1796280000,\"privileged\":false}",
+      "signature": "abcdef1234567890signature"
+    }
+  }
+}

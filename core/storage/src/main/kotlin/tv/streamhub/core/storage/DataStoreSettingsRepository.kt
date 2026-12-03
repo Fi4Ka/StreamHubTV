@@ -1,5 +1,6 @@
 package tv.streamhub.core.storage
 
+import android.app.ActivityManager
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
@@ -27,7 +28,7 @@ class DataStoreSettingsRepository(
 
     override fun observeSettings(): Flow<AppSettings> =
         context.streamHubSettingsDataStore.data.map { prefs ->
-            val defaults = AppSettings()
+            val defaults = defaultSettings()
             AppSettings(
                 emotePerformanceMode = prefs[KEY_EMOTE_MODE]
                     ?.let { runCatching { EmotePerformanceMode.valueOf(it) }.getOrNull() }
@@ -90,7 +91,26 @@ class DataStoreSettingsRepository(
         }
     }
 
+    private fun defaultSettings(): AppSettings {
+        val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val isLowRam = if (activityManager != null) {
+            val memInfo = ActivityManager.MemoryInfo()
+            activityManager.getMemoryInfo(memInfo)
+            activityManager.isLowRamDevice || memInfo.totalMem <= LOW_RAM_THRESHOLD_BYTES
+        } else {
+            false
+        }
+        return AppSettings(
+            bufferProfile = if (isLowRam) {
+                PlayerBufferProfile.LOW_RAM_1_5GB
+            } else {
+                PlayerBufferProfile.BALANCED
+            },
+        )
+    }
+
     private companion object {
+        const val LOW_RAM_THRESHOLD_BYTES = 2_350_000_000L
         val KEY_EMOTE_MODE = stringPreferencesKey("emote_mode")
         val KEY_MAX_EMOTE_FPS = intPreferencesKey("max_emote_fps")
         val KEY_BUFFER_PROFILE = stringPreferencesKey("buffer_profile")

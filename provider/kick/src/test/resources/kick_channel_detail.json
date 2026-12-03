@@ -1,0 +1,29 @@
+{
+  "id": 668,
+  "user_id": 676,
+  "slug": "ru_aimer",
+  "playback_url": "https://fa723fc1b171.us-west-2.playback.live-video.net/api/video/v1/ru_aimer.m3u8?token=abc123",
+  "chatroom": {
+    "id": 987654
+  },
+  "user": {
+    "username": "RuAimer",
+    "profile_pic": "https://files.kick.com/images/user/676/profile_image/avatar.webp"
+  },
+  "livestream": {
+    "id": 141667906,
+    "is_live": true,
+    "session_title": "Вечерний CS2 с подписчиками",
+    "viewer_count": 3120,
+    "created_at": "2026-12-03 06:10:00",
+    "thumbnail": {
+      "url": "https://images.kick.com/video_thumbnails/ru_cs2/720.webp"
+    },
+    "categories": [
+      {
+        "id": 15,
+        "name": "Counter-Strike 2"
+      }
+    ]
+  }
+}

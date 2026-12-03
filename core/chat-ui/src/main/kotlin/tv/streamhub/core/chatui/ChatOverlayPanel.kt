@@ -65,7 +65,7 @@ fun ChatOverlayPanel(
 
     LaunchedEffect(lastMessageId) {
         if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.lastIndex)
+            listState.scrollToItem(messages.lastIndex)
         }
     }
 

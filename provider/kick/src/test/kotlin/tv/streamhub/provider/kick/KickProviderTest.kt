@@ -1,17 +1,272 @@
 package tv.streamhub.provider.kick
 
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.ByteString
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import tv.streamhub.core.domain.model.Channel
+import tv.streamhub.core.domain.model.ChatMessage
+import tv.streamhub.core.domain.model.EmoteProvider
 import tv.streamhub.core.domain.model.Platform
+import tv.streamhub.core.domain.model.StreamProtocol
+import java.io.IOException
+import java.util.concurrent.CopyOnWriteArrayList
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class KickProviderTest {
 
     @Test
-    fun `provider reports KICK platform and returns empty catalog in Phase 0`() = runTest {
-        val provider = KickProvider()
-        assertEquals(Platform.KICK, provider.platform)
-        assertTrue(provider.getTopStreams().getOrThrow().isEmpty())
+    fun `getTopStreams merges RU featured and EN top, deduplicates by slug, and maps user_id to externalUserId`() =
+        runTest {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            val httpClient = buildMockKickHttpClient()
+            val provider = KickProvider(httpClient = httpClient, ioDispatcher = dispatcher)
+
+            assertEquals(Platform.KICK, provider.platform)
+            val streams = provider.getTopStreams(limit = 24).getOrThrow()
+
+            assertEquals(3, streams.size)
+            assertEquals(listOf("ru_aimer", "preme", "xqc_watch"), streams.map { it.channel.slug })
+            assertEquals("676", streams[0].channel.externalUserId)
+            assertEquals("RuAimer", streams[0].channel.displayName)
+            assertEquals("Counter-Strike 2", streams[0].categoryName)
+            assertEquals("889", streams[2].channel.externalUserId)
+            assertEquals("https://images.kick.com/video_thumbnails/watchparty/720.webp", streams[2].thumbnailUrl)
+        }
+
+    @Test
+    fun `searchChannels gracefully handles 403 and 404 on direct slug lookup and matches live catalog`() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val httpClient = OkHttpClient.Builder()
+            .addInterceptor(
+                Interceptor { chain ->
+                    val url = chain.request().url.toString()
+                    val (code, body) = when {
+                        url.contains("/api/v2/channels/dota") -> 403 to """{"message":"Forbidden"}"""
+                        url.contains("/stream/featured-livestreams/ru") -> 404 to """{}"""
+                        url.contains("/stream/livestreams/en") -> 200 to loadFixture("kick_top_en.json")
+                        else -> 404 to "{}"
+                    }
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(code)
+                        .message("Mock")
+                        .body(body.toResponseBody("application/json".toMediaType()))
+                        .build()
+                },
+            )
+            .build()
+
+        val provider = KickProvider(httpClient = httpClient, ioDispatcher = dispatcher)
+        val results = provider.searchChannels("dota", limit = 10).getOrThrow()
+
+        assertEquals(1, results.size)
+        assertEquals("xqc_watch", results.single().slug)
+        assertEquals("889", results.single().externalUserId)
+    }
+
+    @Test
+    fun `resolvePlaybackSources extracts HLS playback_url and attaches Kick Referer and Origin headers`() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val provider = KickProvider(httpClient = buildMockKickHttpClient(), ioDispatcher = dispatcher)
+        val channel = Channel(
+            id = "ru_aimer",
+            platform = Platform.KICK,
+            slug = "ru_aimer",
+            displayName = "RuAimer",
+        )
+
+        val sources = provider.resolvePlaybackSources(channel).getOrThrow()
+        assertEquals(1, sources.size)
+        val source = sources.single()
+        assertEquals(StreamProtocol.HLS, source.protocol)
+        assertTrue(source.url.endsWith("ru_aimer.m3u8?token=abc123"))
+        assertEquals("https://kick.com/", source.headers["Referer"])
+        assertEquals("https://kick.com", source.headers["Origin"])
+    }
+
+    @Test
+    fun `KickChatParser extracts adjacent and spaced native Kick emotes`() {
+        val (text, emotes) = KickChatParser.extractTextAndKickEmotes(
+            "GG[emote:37226:KEKW][emote:39286:PogU] nice!",
+        )
+        assertEquals("GG KEKW PogU nice!", text)
+        assertEquals(2, emotes.size)
+        assertEquals("37226", emotes[0].id)
+        assertEquals("KEKW", emotes[0].code)
+        assertEquals(EmoteProvider.NATIVE, emotes[0].provider)
+        assertEquals("https://files.kick.com/emotes/37226/fullsize", emotes[0].imageUrl)
+        assertEquals("https://files.kick.com/emotes/39286/fullsize", emotes[1].imageUrl)
+    }
+
+    @Test
+    fun `observeChat emits sorted history, subscribes to Pusher chatrooms v2, answers ping, reconnects, and closes`() =
+        runTest {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            var attempt = 0
+            val wsFactory = FakeWebSocketFactory { ws, listener, request ->
+                attempt++
+                if (attempt == 1) {
+                    listener.onFailure(ws, IOException("Transient WS failure"), null)
+                } else {
+                    val openResponse = Response.Builder()
+                        .request(request)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(101)
+                        .message("Switching Protocols")
+                        .build()
+                    listener.onOpen(ws, openResponse)
+                }
+            }
+
+            val provider = KickProvider(
+                httpClient = buildMockKickHttpClient(),
+                ioDispatcher = dispatcher,
+                webSocketFactory = wsFactory,
+            )
+            val channel = Channel(
+                id = "ru_aimer",
+                platform = Platform.KICK,
+                slug = "ru_aimer",
+                displayName = "RuAimer",
+            )
+
+            val received = mutableListOf<ChatMessage>()
+            val job = launch(dispatcher) {
+                provider.observeChat(channel).collect { received += it }
+            }
+            runCurrent()
+
+            // Initial history emitted oldest -> newest (001 before 002) even when WS attempt 1 fails
+            assertEquals(listOf("kick-msg-001", "kick-msg-002"), received.map { it.id })
+            assertEquals("Второй в истории KEKW", received[1].text)
+            assertEquals("https://files.kick.com/emotes/37226/fullsize", received[1].emotes.single().imageUrl)
+
+            // Advance 2_000ms reconnect backoff -> Pusher WS session 2 opens
+            advanceTimeBy(2_000L)
+            runCurrent()
+            assertEquals(2, wsFactory.createdSockets.size)
+            val socket = wsFactory.createdSockets[1]
+
+            socket.deliverText(
+                """{"event":"pusher:connection_established","data":"{\"socket_id\":\"1.2\",\"activity_timeout\":120}"}""",
+            )
+            assertEquals(
+                """{"event":"pusher:subscribe","data":{"auth":"","channel":"chatrooms.987654.v2"}}""",
+                socket.sentFrames[0],
+            )
+
+            socket.deliverText("""{"event":"pusher:ping","data":{}}""")
+            assertEquals("""{"event":"pusher:pong","data":{}}""", socket.sentFrames[1])
+
+            val liveEventFrame = """{"event":"App\\Events\\ChatMessageEvent","channel":"chatrooms.987654.v2",""" +
+                """"data":"{\"id\":\"kick-msg-003\",\"content\":\"Live [emote:555:EZ] win\",""" +
+                """\"created_at\":\"2026-12-03T06:20:30Z\",\"sender\":{\"username\":\"LiveFan\",""" +
+                """\"identity\":{\"color\":\"#53FC18\",\"badges\":[]}}}"}"""
+            socket.deliverText(liveEventFrame)
+            // Duplicate history message over WS must be deduplicated
+            val dupEventFrame = liveEventFrame.replace("kick-msg-003", "kick-msg-002")
+            socket.deliverText(dupEventFrame)
+            runCurrent()
+
+            assertEquals(listOf("kick-msg-001", "kick-msg-002", "kick-msg-003"), received.map { it.id })
+            assertEquals("Live EZ win", received[2].text)
+            assertEquals("https://files.kick.com/emotes/555/fullsize", received[2].emotes.single().imageUrl)
+
+            job.cancel()
+            runCurrent()
+            delay(1)
+            assertTrue(socket.closed)
+        }
+
+    private fun buildMockKickHttpClient(): OkHttpClient = OkHttpClient.Builder()
+        .addInterceptor(
+            Interceptor { chain ->
+                val url = chain.request().url.toString()
+                val (code, body) = when {
+                    url.contains("/stream/featured-livestreams/ru") -> 200 to loadFixture("kick_featured_ru.json")
+                    url.contains("/stream/livestreams/en") -> 200 to loadFixture("kick_top_en.json")
+                    url.endsWith("/api/v2/channels/ru_aimer") -> 200 to loadFixture("kick_channel_detail.json")
+                    url.endsWith("/api/v2/channels/668/messages") -> 200 to loadFixture("kick_chat_history.json")
+                    else -> 404 to "{}"
+                }
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(code)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            },
+        )
+        .build()
+
+    private fun loadFixture(name: String): String =
+        requireNotNull(javaClass.classLoader?.getResourceAsStream(name)) {
+            "Missing test fixture: $name"
+        }.bufferedReader().use { it.readText() }
+
+    private class FakeWebSocketFactory(
+        private val onNewSocket: (FakeWebSocket, WebSocketListener, Request) -> Unit,
+    ) : WebSocket.Factory {
+        val createdSockets = CopyOnWriteArrayList<FakeWebSocket>()
+
+        override fun newWebSocket(request: Request, listener: WebSocketListener): WebSocket {
+            val socket = FakeWebSocket(request, listener)
+            createdSockets += socket
+            onNewSocket(socket, listener, request)
+            return socket
+        }
+    }
+
+    private class FakeWebSocket(
+        private val initialRequest: Request,
+        private val listener: WebSocketListener,
+    ) : WebSocket {
+        val sentFrames = CopyOnWriteArrayList<String>()
+
+        @Volatile
+        var closed: Boolean = false
+
+        fun deliverText(text: String) {
+            if (!closed) listener.onMessage(this, text)
+        }
+
+        override fun request(): Request = initialRequest
+        override fun queueSize(): Long = 0L
+
+        override fun send(text: String): Boolean {
+            if (closed) return false
+            sentFrames += text
+            return true
+        }
+
+        override fun send(bytes: ByteString): Boolean = !closed
+
+        override fun close(code: Int, reason: String?): Boolean {
+            closed = true
+            return true
+        }
+
+        override fun cancel() {
+            closed = true
+        }
     }
 }

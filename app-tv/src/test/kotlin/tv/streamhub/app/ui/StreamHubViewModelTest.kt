@@ -2,6 +2,7 @@ package tv.streamhub.app.ui
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -12,7 +13,9 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
@@ -244,6 +247,147 @@ class StreamHubViewModelTest {
 
         assertEquals(listOf(channel), fakeRegistry.loadedChannels)
         collectorJob.cancel()
+    }
+
+    @Test
+    fun `refreshCatalog runs providers in parallel, interleaves round-robin, and filters by platform`() = runTest {
+        val vkProvider = DelayedMultiStreamProvider(
+            platform = Platform.VK_VIDEO,
+            delayMs = 200L,
+            streams = listOf(
+                sampleStream(Platform.VK_VIDEO, "vk1", 100),
+                sampleStream(Platform.VK_VIDEO, "vk2", 50),
+            ),
+        )
+        val twitchProvider = DelayedMultiStreamProvider(
+            platform = Platform.TWITCH,
+            delayMs = 200L,
+            streams = listOf(
+                sampleStream(Platform.TWITCH, "tw1", 50_000),
+                sampleStream(Platform.TWITCH, "tw2", 20_000),
+            ),
+        )
+        val kickProvider = DelayedMultiStreamProvider(
+            platform = Platform.KICK,
+            delayMs = 200L,
+            streams = listOf(
+                sampleStream(Platform.KICK, "kk1", 10_000),
+            ),
+        )
+
+        val viewModel = StreamHubViewModel(
+            favoritesRepository = FakeFavoritesRepository(),
+            settingsRepository = FakeSettingsRepository(),
+            providers = listOf(vkProvider, twitchProvider, kickProvider),
+        )
+        val collectorJob = backgroundScope.launch { viewModel.uiState.collect() }
+        advanceUntilIdle()
+
+        // Sequential would take >= 600ms; parallel finishes around 200ms.
+        assertTrue("Expected parallel refresh < 400ms, was $currentTime", currentTime < 400L)
+
+        // Round-robin across VK, TWITCH, KICK: vk1, tw1, kk1, vk2, tw2
+        assertEquals(
+            listOf("vk1", "tw1", "kk1", "vk2", "tw2"),
+            viewModel.uiState.value.liveStreams.map { it.channel.id },
+        )
+
+        viewModel.selectHomePlatform(Platform.TWITCH)
+        advanceUntilIdle()
+        assertEquals(Platform.TWITCH, viewModel.uiState.value.selectedHomePlatform)
+        assertEquals(
+            listOf("tw1", "tw2"),
+            viewModel.uiState.value.liveStreams.map { it.channel.id },
+        )
+
+        viewModel.selectHomePlatform(null)
+        advanceUntilIdle()
+        assertEquals(5, viewModel.uiState.value.liveStreams.size)
+
+        collectorJob.cancel()
+    }
+
+    @Test
+    fun `chat messages are batched in 150ms flush windows`() = runTest {
+        val chatFlow = MutableSharedFlow<ChatMessage>()
+        val fakeProvider = FakeVkProvider(chatFlowOverride = chatFlow)
+        val viewModel = StreamHubViewModel(
+            favoritesRepository = FakeFavoritesRepository(),
+            settingsRepository = FakeSettingsRepository(),
+            providers = listOf(fakeProvider),
+        )
+        val collectorJob = backgroundScope.launch { viewModel.uiState.collect() }
+        advanceUntilIdle()
+
+        viewModel.openStream(viewModel.uiState.value.liveStreams.first())
+        advanceUntilIdle()
+
+        val observedBatchCounts = mutableListOf<Int>()
+        val playbackWatchJob = backgroundScope.launch {
+            var lastSize = 0
+            viewModel.uiState.collect { state ->
+                val size = state.activePlayback?.chatMessages?.size ?: 0
+                if (size != lastSize && size > 0) {
+                    observedBatchCounts += size
+                    lastSize = size
+                }
+            }
+        }
+
+        repeat(20) { index ->
+            chatFlow.emit(
+                ChatMessage(
+                    id = "burst-$index",
+                    platform = Platform.VK_VIDEO,
+                    channelId = "rasty_airsoft",
+                    authorName = "user$index",
+                    text = "msg $index",
+                    timestampEpochMs = index.toLong(),
+                ),
+            )
+        }
+        advanceTimeBy(StreamHubViewModel.CHAT_BATCH_WINDOW_MS + 10L)
+        advanceUntilIdle()
+
+        assertEquals(listOf(20), observedBatchCounts)
+
+        playbackWatchJob.cancel()
+        collectorJob.cancel()
+    }
+
+    private fun sampleStream(platform: Platform, id: String, viewers: Int): StreamInfo = StreamInfo(
+        channel = Channel(
+            id = id,
+            platform = platform,
+            slug = id,
+            displayName = id,
+            isLive = true,
+        ),
+        title = "Stream $id",
+        categoryName = "Gaming",
+        viewerCount = viewers,
+    )
+
+    private class DelayedMultiStreamProvider(
+        override val platform: Platform,
+        private val delayMs: Long,
+        private val streams: List<StreamInfo>,
+    ) : StreamPlatformProvider {
+        override suspend fun getTopStreams(limit: Int): Result<List<StreamInfo>> {
+            delay(delayMs)
+            return Result.success(streams)
+        }
+
+        override suspend fun searchChannels(query: String, limit: Int): Result<List<Channel>> =
+            Result.success(streams.map { it.channel })
+
+        override suspend fun getLiveStreamsForChannels(channelIds: List<String>): Result<List<StreamInfo>> =
+            Result.success(emptyList())
+
+        override suspend fun resolvePlaybackSources(channel: Channel): Result<List<PlaybackSource>> =
+            Result.success(emptyList())
+
+        override fun observeChat(channel: Channel): Flow<ChatMessage> = emptyFlow()
     }
 
     private class RecordingEmoteRegistry : EmoteRegistry {

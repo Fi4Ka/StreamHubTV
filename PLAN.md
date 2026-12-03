@@ -60,7 +60,7 @@
 - [x] `:feature:companion`: Ktor CIO HTTP/WebSocket сервер в локальной Wi-Fi сети, 4-значный PIN, ZXing QR-матрица в настройках ТВ
 - [x] Веб-панель (одностраничный HTML/JS в `assets/companion/index.html` без внешних CDN): добавление каналов по ссылке/нику, удалённый поиск/открытие на ТВ, экспорт/импорт JSON-бэкапа, токены чата
 
-### Фаза 4. Мультиплатформенность — Twitch и Kick
-- [ ] `:provider:twitch`: HLS (GQL/Usher), поиск, анонимный IRC WebSocket чат
-- [ ] `:provider:kick`: каталог, воспроизведение и Pusher WebSocket чат через публичные/официальные API
-- [ ] `:app-tv`: объединенная лента «Сейчас в эфире» с бейджами площадок и сквозной поиск
+### Фаза 4. Мультиплатформенность — Twitch и Kick + P1/P2 релизная полировка
+- [x] `:provider:twitch`: HLS (GQL/Usher), поиск, проверка онлайна, анонимный IRCv3 WebSocket чат (`docs/references/twitch-gql-irc.md`)
+- [x] `:provider:kick`: каталог, поиск, HLS воспроизведение и Pusher WebSocket чат через публичные API (`docs/references/kick-api.md`)
+- [x] `:app-tv` + P1/P2: параллельный `supervisorScope` опрос площадок, объединённая лента с бейджами и фильтрами (VK / Twitch / Kick), батчинг чата 150ms, авто-Low-RAM Media3 (`12 МБ` буфер + `1080p60/30`), auto-hide HUD 5с, R8 `assembleRelease` + `lintDebug` в CI

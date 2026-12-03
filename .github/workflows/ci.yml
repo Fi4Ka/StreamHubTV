@@ -40,8 +40,14 @@ jobs:
       - name: Run unit tests
         run: ./gradlew :core:domain:test testDebugUnitTest --no-daemon
 
+      - name: Run Android Lint
+        run: ./gradlew :app-tv:lintDebug --no-daemon
+
       - name: Assemble debug TV APK
         run: ./gradlew :app-tv:assembleDebug --no-daemon
+
+      - name: Assemble release TV APK
+        run: ./gradlew :app-tv:assembleRelease --no-daemon
 
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4

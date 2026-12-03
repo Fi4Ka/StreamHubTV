@@ -1,32 +1,132 @@
 package tv.streamhub.provider.twitch
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.WebSocket
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.ChatMessage
 import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.PlaybackSource
 import tv.streamhub.core.domain.model.StreamInfo
 import tv.streamhub.core.domain.provider.StreamPlatformProvider
+import tv.streamhub.core.network.NetworkClientFactory
+import java.io.IOException
+import kotlin.random.Random
 
-/**
- * Twitch platform provider scaffold.
- * GQL/Usher HLS resolution and anonymous IRC WebSocket chat are implemented in Phase 4.
- */
-class TwitchProvider : StreamPlatformProvider {
+class TwitchProvider(
+    private val httpClient: OkHttpClient = NetworkClientFactory.createOkHttpClient(),
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val gqlUrl: String = DEFAULT_GQL_URL,
+    private val usherBaseUrl: String = DEFAULT_USHER_BASE_URL,
+    webSocketFactory: WebSocket.Factory = httpClient,
+) : StreamPlatformProvider {
+
+    private val chatClient = TwitchIrcChatClient(webSocketFactory = webSocketFactory)
+
     override val platform: Platform = Platform.TWITCH
 
-    override suspend fun getTopStreams(limit: Int): Result<List<StreamInfo>> =
-        Result.success(emptyList())
+    override suspend fun getTopStreams(limit: Int): Result<List<StreamInfo>> = runCatching {
+        val safeLimit = limit.coerceIn(1, MAX_GQL_LIMIT)
+        val rawResponse = executeGqlPost(TwitchQueries.buildTopStreamsBody(safeLimit))
+        TwitchParsers.parseTopStreams(rawResponse)
+    }.onFailure { if (it is CancellationException) throw it }
 
-    override suspend fun searchChannels(query: String, limit: Int): Result<List<Channel>> =
-        Result.success(emptyList())
+    override suspend fun searchChannels(query: String, limit: Int): Result<List<Channel>> = runCatching {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return@runCatching emptyList()
+        val safeLimit = limit.coerceIn(1, MAX_GQL_LIMIT)
+        val rawResponse = executeGqlPost(TwitchQueries.buildSearchBody(trimmed))
+        TwitchParsers.parseSearchChannels(rawResponse, safeLimit)
+    }.onFailure { if (it is CancellationException) throw it }
 
-    override suspend fun getLiveStreamsForChannels(channelIds: List<String>): Result<List<StreamInfo>> =
-        Result.success(emptyList())
+    override suspend fun getLiveStreamsForChannels(channelIds: List<String>): Result<List<StreamInfo>> = runCatching {
+        val normalizedLogins = channelIds
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        if (normalizedLogins.isEmpty()) return@runCatching emptyList()
 
-    override suspend fun resolvePlaybackSources(channel: Channel): Result<List<PlaybackSource>> =
-        Result.failure(UnsupportedOperationException("Twitch HLS resolver is scheduled for Phase 4"))
+        val semaphore = Semaphore(MAX_CONCURRENT_CHANNEL_CHECKS)
+        coroutineScope {
+            normalizedLogins.map { login ->
+                async(ioDispatcher) {
+                    semaphore.withPermit {
+                        fetchSingleChannelLiveStream(login)
+                    }
+                }
+            }.awaitAll().filterNotNull()
+        }
+    }.onFailure { if (it is CancellationException) throw it }
 
-    override fun observeChat(channel: Channel): Flow<ChatMessage> = emptyFlow()
+    override suspend fun resolvePlaybackSources(channel: Channel): Result<List<PlaybackSource>> = runCatching {
+        val login = channel.slug.ifBlank { channel.id }.trim().lowercase()
+        if (login.isEmpty()) {
+            throw IOException("Не указан логин канала Twitch")
+        }
+        val rawTokenJson = executeGqlPost(TwitchQueries.buildPlaybackTokenBody(login))
+        val token = TwitchParsers.parsePlaybackAccessToken(rawTokenJson)
+            ?: throw IOException("Канал ${channel.displayName} сейчас не в эфире или токен потока недоступен")
+
+        val masterUrl = TwitchParsers.buildUsherMasterPlaylistUrl(
+            login = login,
+            token = token,
+            randomNonce = Random.nextInt(100_000, 1_000_000),
+            usherBaseUrl = usherBaseUrl,
+        )
+        listOf(TwitchParsers.buildPlaybackSource(masterUrl))
+    }.onFailure { if (it is CancellationException) throw it }
+
+    override fun observeChat(channel: Channel): Flow<ChatMessage> =
+        chatClient.observeChat(channel)
+
+    private suspend fun fetchSingleChannelLiveStream(login: String): StreamInfo? =
+        runCatching {
+            val raw = executeGqlPost(TwitchQueries.buildUserStreamBody(login))
+            TwitchParsers.parseUserLiveStream(raw)
+        }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+
+    private suspend fun executeGqlPost(jsonBody: String): String = withContext(ioDispatcher) {
+        val request = Request.Builder()
+            .url(gqlUrl)
+            .header("Client-ID", PUBLIC_WEB_CLIENT_ID)
+            .header("Accept", "application/json")
+            .header("Content-Type", "application/json")
+            .header("Origin", "https://www.twitch.tv")
+            .header("Referer", "https://www.twitch.tv/")
+            .header("User-Agent", USER_AGENT)
+            .post(jsonBody.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        httpClient.newCall(request).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw IOException("Twitch GQL HTTP ${response.code}")
+            }
+            body
+        }
+    }
+
+    companion object {
+        const val DEFAULT_GQL_URL = "https://gql.twitch.tv/gql"
+        const val DEFAULT_USHER_BASE_URL = "https://usher.ttvnw.net"
+        const val PUBLIC_WEB_CLIENT_ID = "kimne78kx3ncx6brgo4mv6wki5h1ko"
+        internal const val USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 14; Android TV) AppleWebKit/537.36 StreamHubTV/0.4"
+
+        private const val MAX_GQL_LIMIT = 100
+        private const val MAX_CONCURRENT_CHANNEL_CHECKS = 5
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+    }
 }

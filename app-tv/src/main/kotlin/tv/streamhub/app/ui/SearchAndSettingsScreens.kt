@@ -1,6 +1,7 @@
 package tv.streamhub.app.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,16 +13,23 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
@@ -44,44 +52,54 @@ import tv.streamhub.feature.companion.CompanionServerState
 
 private val QuickSearchPresets = listOf("Dota", "CS2", "Tarkov", "Танки", "GTA")
 
+internal data class SearchCallbacks(
+    val onQueryChange: (String) -> Unit,
+    val onSubmitSearch: (String) -> Unit,
+    val onSelectPlatform: (Platform?) -> Unit,
+    val onOpenChannel: (Channel) -> Unit,
+    val onToggleFavorite: (Channel) -> Unit,
+    val onOpenSettings: () -> Unit,
+)
+
 @Composable
 internal fun SearchScreen(
     search: SearchUiState,
     favoriteKeys: Set<String>,
-    onQueryChange: (String) -> Unit,
-    onSubmitSearch: (String) -> Unit,
-    onSelectPlatform: (Platform?) -> Unit,
-    onOpenChannel: (Channel) -> Unit,
-    onToggleFavorite: (Channel) -> Unit,
+    callbacks: SearchCallbacks,
 ) {
     Column(
         modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         SectionHeader(
             title = "Поиск каналов и трансляций",
-            subtitle = "Введите запрос или выберите быстрый тег с пульта D-Pad",
+            subtitle = "Введите запрос, выберите тег с D-Pad или отправьте с телефона по QR",
         )
 
         SearchInputRow(
             query = search.query,
             isSearching = search.isSearching,
-            onQueryChange = onQueryChange,
-            onSubmit = { onSubmitSearch(search.query) },
+            onQueryChange = callbacks.onQueryChange,
+            onSubmit = { callbacks.onSubmitSearch(search.query) },
+            onOpenSettings = callbacks.onOpenSettings,
         )
 
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            QuickSearchPresets.forEach { preset ->
-                Button(onClick = { onSubmitSearch(preset) }) {
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(QuickSearchPresets) { preset ->
+                Button(onClick = { callbacks.onSubmitSearch(preset) }) {
                     Text(text = preset)
                 }
             }
-            Spacer(modifier = Modifier.width(8.dp))
-            Button(onClick = { onSelectPlatform(null) }) {
-                Text(text = if (search.selectedPlatform == null) "• Все" else "Все")
+        }
+
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            item {
+                Button(onClick = { callbacks.onSelectPlatform(null) }) {
+                    Text(text = if (search.selectedPlatform == null) "• Все" else "Все")
+                }
             }
-            Platform.entries.forEach { platform ->
-                Button(onClick = { onSelectPlatform(platform) }) {
+            items(Platform.entries) { platform ->
+                Button(onClick = { callbacks.onSelectPlatform(platform) }) {
                     val mark = if (search.selectedPlatform == platform) "• " else ""
                     Text(text = "$mark${platform.shortBadge}")
                 }
@@ -91,8 +109,8 @@ internal fun SearchScreen(
         SearchResultsContent(
             search = search,
             favoriteKeys = favoriteKeys,
-            onOpenChannel = onOpenChannel,
-            onToggleFavorite = onToggleFavorite,
+            onOpenChannel = callbacks.onOpenChannel,
+            onToggleFavorite = callbacks.onToggleFavorite,
         )
     }
 }
@@ -103,7 +121,10 @@ private fun SearchInputRow(
     isSearching: Boolean,
     onQueryChange: (String) -> Unit,
     onSubmit: () -> Unit,
+    onOpenSettings: () -> Unit,
 ) {
+    var isInputFocused by remember { mutableStateOf(false) }
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -113,11 +134,16 @@ private fun SearchInputRow(
             modifier = Modifier
                 .weight(1f)
                 .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(10.dp))
+                .border(
+                    width = 2.dp,
+                    color = if (isInputFocused) MaterialTheme.colorScheme.primary else Color.Transparent,
+                    shape = RoundedCornerShape(10.dp),
+                )
                 .padding(horizontal = 16.dp, vertical = 14.dp),
         ) {
             if (query.isEmpty()) {
                 Text(
-                    text = "Поиск по нику стримера или игре (VK Видео Live)...",
+                    text = "Поиск по нику стримера или игре (VK / Twitch / Kick)...",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 15.sp,
                 )
@@ -133,11 +159,16 @@ private fun SearchInputRow(
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { isInputFocused = it.isFocused },
             )
         }
         Button(onClick = onSubmit) {
             Text(text = if (isSearching) "Поиск..." else "Найти")
+        }
+        Button(onClick = onOpenSettings) {
+            Text(text = "QR-Поиск с телефона")
         }
     }
 }
@@ -164,9 +195,9 @@ private fun SearchResultsContent(
             EmptyStateTvCard(
                 title = if (search.query.isBlank()) "Готов к поиску" else "Ничего не найдено",
                 description = "Выберите тег выше (например, Dota или Tarkov), " +
-                    "чтобы увидеть живые каналы VK Видео Live.",
-                badgeText = search.selectedPlatform?.shortBadge ?: "VK",
-                badgeColor = Color(0xFF0077FF),
+                    "чтобы увидеть живые каналы VK / Twitch / Kick.",
+                badgeText = search.selectedPlatform?.shortBadge ?: "ALL",
+                badgeColor = Color(search.selectedPlatform?.accentColorHex ?: Platform.VK_VIDEO.accentColorHex),
                 onClick = {},
             )
         }

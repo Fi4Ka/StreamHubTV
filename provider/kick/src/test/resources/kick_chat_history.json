@@ -1,0 +1,37 @@
+{
+  "data": {
+    "messages": [
+      {
+        "id": "kick-msg-002",
+        "content": "Второй в истории [emote:37226:KEKW]",
+        "created_at": "2026-12-03T06:20:10Z",
+        "sender": {
+          "id": 1002,
+          "username": "SecondUser",
+          "identity": {
+            "color": "#53FC18",
+            "badges": [
+              {
+                "type": "moderator",
+                "text": "Moderator"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "id": "kick-msg-001",
+        "content": "Первый в истории!",
+        "created_at": "2026-12-03T06:20:01Z",
+        "sender": {
+          "id": 1001,
+          "username": "FirstUser",
+          "identity": {
+            "color": "#FF6600",
+            "badges": []
+          }
+        }
+      }
+    ]
+  }
+}

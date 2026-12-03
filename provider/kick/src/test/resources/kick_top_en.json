@@ -1,0 +1,47 @@
+{
+  "data": [
+    {
+      "id": 141667999,
+      "session_title": "Duplicate Stream Entry EN",
+      "viewer_count": 905,
+      "is_live": true,
+      "thumbnail": {
+        "url": "https://images.kick.com/video_thumbnails/shared/720.webp"
+      },
+      "categories": [
+        {
+          "name": "Just Chatting"
+        }
+      ],
+      "channel": {
+        "id": 777,
+        "user_id": 778,
+        "slug": "preme",
+        "user": {
+          "username": "preme"
+        }
+      }
+    },
+    {
+      "id": 141668100,
+      "session_title": "Grand Finals Watchparty",
+      "viewer_count": 12450,
+      "is_live": true,
+      "thumbnail": "https://images.kick.com/video_thumbnails/watchparty/720.webp",
+      "categories": [
+        {
+          "name": "Dota 2"
+        }
+      ],
+      "channel": {
+        "id": 888,
+        "user_id": 889,
+        "slug": "xqc_watch",
+        "user": {
+          "username": "xQcWatch",
+          "profile_pic": "https://files.kick.com/images/user/889/avatar.webp"
+        }
+      }
+    }
+  ]
+}
