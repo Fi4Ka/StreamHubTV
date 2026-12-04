@@ -94,3 +94,15 @@ internal data class VkPlayerUrlDto(
     val type: String = "",
     val url: String = "",
 )
+
+@Serializable
+internal data class VkOutgoingChatBlockDto(
+    val type: String,
+    val content: String,
+)
+
+@Serializable
+internal data class VkChatSendErrorDto(
+    val error: String? = null,
+    @SerialName("error_description") val errorDescription: String? = null,
+)

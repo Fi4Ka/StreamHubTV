@@ -355,6 +355,29 @@ class StreamHubViewModelTest {
         collectorJob.cancel()
     }
 
+    @Test
+    fun `toggleAutoFrameRate updates settings reactively`() = runTest {
+        val fakeSettings = FakeSettingsRepository()
+        val viewModel = StreamHubViewModel(
+            favoritesRepository = FakeFavoritesRepository(),
+            settingsRepository = fakeSettings,
+            providers = emptyList(),
+        )
+        val collectorJob = backgroundScope.launch { viewModel.uiState.collect() }
+        advanceUntilIdle()
+
+        val initial = viewModel.uiState.value.settings.autoFrameRateEnabled
+        viewModel.toggleAutoFrameRate()
+        advanceUntilIdle()
+        assertEquals(!initial, viewModel.uiState.value.settings.autoFrameRateEnabled)
+
+        viewModel.toggleAutoFrameRate()
+        advanceUntilIdle()
+        assertEquals(initial, viewModel.uiState.value.settings.autoFrameRateEnabled)
+
+        collectorJob.cancel()
+    }
+
     private fun sampleStream(platform: Platform, id: String, viewers: Int): StreamInfo = StreamInfo(
         channel = Channel(
             id = id,
@@ -499,6 +522,10 @@ class StreamHubViewModelTest {
 
         override suspend fun setShowStatsForNerds(enabled: Boolean) {
             state.value = state.value.copy(showStatsForNerds = enabled)
+        }
+
+        override suspend fun setAutoFrameRateEnabled(enabled: Boolean) {
+            state.value = state.value.copy(autoFrameRateEnabled = enabled)
         }
     }
 }

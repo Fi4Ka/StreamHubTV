@@ -1,5 +1,8 @@
 package tv.streamhub.app.ui
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
@@ -54,6 +57,7 @@ import kotlinx.coroutines.delay
 import tv.streamhub.core.chatui.ChatOverlayPanel
 import tv.streamhub.core.domain.model.ChatDisplayMode
 import tv.streamhub.core.domain.model.PlayerBufferProfile
+import tv.streamhub.core.player.AutoFrameRateApplier
 import tv.streamhub.core.player.PlayerStatsSnapshot
 import tv.streamhub.core.player.PlayerUiState
 import tv.streamhub.core.player.StreamPlayerController
@@ -64,6 +68,8 @@ private data class PlayerControlsModel(
     val isFavorite: Boolean,
     val showStatsForNerds: Boolean,
     val chatDisplayMode: ChatDisplayMode,
+    val autoFrameRateEnabled: Boolean,
+    val appliedDisplayHz: Float?,
 )
 
 private val RevealControlsKeys = setOf(
@@ -90,6 +96,9 @@ fun PlayerScreen(
         StreamPlayerController(context, settings.bufferProfile)
     }
     val playerState by controller.uiState.collectAsStateWithLifecycle()
+    val activityWindow = remember(context) { context.findActivity()?.window }
+    val afrApplier = remember(activityWindow) { activityWindow?.let(::AutoFrameRateApplier) }
+    var appliedDisplayHz by remember { mutableStateOf<Float?>(null) }
 
     var controlsVisible by remember { mutableStateOf(true) }
     var lastInteractionNonce by remember { mutableIntStateOf(0) }
@@ -100,6 +109,15 @@ fun PlayerScreen(
         isFavorite = isFavorite,
         showStatsForNerds = settings.showStatsForNerds,
         chatDisplayMode = settings.chatDisplayMode,
+        autoFrameRateEnabled = settings.autoFrameRateEnabled,
+        appliedDisplayHz = appliedDisplayHz,
+    )
+
+    BindAutoFrameRate(
+        afrApplier = afrApplier,
+        autoFrameRateEnabled = settings.autoFrameRateEnabled,
+        videoFrameRateRaw = playerState.stats.videoFrameRateRaw,
+        onAppliedHzChange = { appliedDisplayHz = it },
     )
 
     BindPlayerLifecycle(
@@ -259,6 +277,8 @@ private fun PlayerVideoContainer(
                 stats = controlsModel.playerState.stats,
                 bufferProfile = bufferProfile,
                 sourceLabel = controlsModel.playerState.activeSourceLabel,
+                autoFrameRateEnabled = controlsModel.autoFrameRateEnabled,
+                appliedDisplayHz = controlsModel.appliedDisplayHz,
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(24.dp),
@@ -306,8 +326,8 @@ private fun BindPlayerLifecycle(
         }
     }
 
-    LaunchedEffect(controller, showStatsForNerds) {
-        if (!showStatsForNerds) return@LaunchedEffect
+    LaunchedEffect(controller, showStatsForNerds, controlsModel.autoFrameRateEnabled) {
+        if (!showStatsForNerds && !controlsModel.autoFrameRateEnabled) return@LaunchedEffect
         while (true) {
             controller.refreshStats()
             delay(1_000L)
@@ -339,6 +359,40 @@ private fun BindPlayerLifecycle(
             controller.release()
         }
     }
+}
+
+@Composable
+private fun BindAutoFrameRate(
+    afrApplier: AutoFrameRateApplier?,
+    autoFrameRateEnabled: Boolean,
+    videoFrameRateRaw: Float,
+    onAppliedHzChange: (Float?) -> Unit,
+) {
+    LaunchedEffect(afrApplier, autoFrameRateEnabled, videoFrameRateRaw) {
+        if (afrApplier == null) {
+            onAppliedHzChange(null)
+            return@LaunchedEffect
+        }
+        if (autoFrameRateEnabled && videoFrameRateRaw > 1f) {
+            onAppliedHzChange(afrApplier.applyForVideoFps(videoFrameRateRaw))
+        } else if (!autoFrameRateEnabled) {
+            afrApplier.restore()
+            onAppliedHzChange(null)
+        }
+    }
+
+    DisposableEffect(afrApplier) {
+        onDispose {
+            afrApplier?.restore()
+            onAppliedHzChange(null)
+        }
+    }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 @OptIn(UnstableApi::class)
@@ -494,8 +548,15 @@ private fun StatsForNerdsOverlay(
     stats: PlayerStatsSnapshot,
     bufferProfile: PlayerBufferProfile,
     sourceLabel: String,
+    autoFrameRateEnabled: Boolean,
+    appliedDisplayHz: Float?,
     modifier: Modifier = Modifier,
 ) {
+    val afrText = when {
+        !autoFrameRateEnabled -> "OFF"
+        appliedDisplayHz != null -> "$appliedDisplayHz Hz (AFR)"
+        else -> "AUTO"
+    }
     Column(
         modifier = modifier
             .width(300.dp)
@@ -513,6 +574,7 @@ private fun StatsForNerdsOverlay(
         StatLine("State", stats.playbackStateLabel)
         StatLine("Source", sourceLabel.ifBlank { "—" })
         StatLine("Video", "${stats.resolution} @ ${stats.fps}")
+        StatLine("AFR", afrText)
         StatLine("Bitrate", if (stats.videoBitrateKbps > 0) "${stats.videoBitrateKbps} kbps" else "—")
         StatLine("Codecs", "${stats.videoCodec} / ${stats.audioCodec}")
         StatLine("Dropped", "${stats.droppedFrames} frames")

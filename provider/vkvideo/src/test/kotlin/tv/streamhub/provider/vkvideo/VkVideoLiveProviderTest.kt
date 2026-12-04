@@ -1,13 +1,25 @@
 package tv.streamhub.provider.vkvideo
 
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.Platform
+import tv.streamhub.core.domain.model.PlatformAuthToken
 import tv.streamhub.core.domain.model.StreamProtocol
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class VkVideoLiveProviderTest {
 
     @Test
@@ -61,6 +73,92 @@ class VkVideoLiveProviderTest {
         assertEquals(Platform.VK_VIDEO, provider.platform)
         assertTrue(provider.searchChannels("   ").getOrThrow().isEmpty())
     }
+
+    @Test
+    fun `VkChatSendCodec serializes escaped text block via DTO without raw string injection`() {
+        val payload = VkChatSendCodec.buildChatBlocksPayload("""Привет "чат" \ тест""")
+        assertEquals(
+            """[{"type":"text","content":"[\"Привет \\\"чат\\\" \\\\ тест\",\"unstyled\",[]]"}]""",
+            payload,
+        )
+    }
+
+    @Test
+    fun `sendChatMessage posts DTO block with Bearer header and Referer, validates limits, and maps 401 403 429`() =
+        runTest {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            var nextStatusCode = 200
+            var capturedUrl = ""
+            var capturedAuth = ""
+            var capturedReferer = ""
+            var capturedBody = ""
+
+            val client = OkHttpClient.Builder()
+                .addInterceptor(
+                    Interceptor { chain ->
+                        val req = chain.request()
+                        capturedUrl = req.url.toString()
+                        capturedAuth = req.header("Authorization").orEmpty()
+                        capturedReferer = req.header("Referer").orEmpty()
+                        capturedBody = Buffer().also { req.body?.writeTo(it) }.readUtf8()
+                        Response.Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(nextStatusCode)
+                            .message("Mock")
+                            .body("""{"status":"ok"}""".toResponseBody("application/json".toMediaType()))
+                            .build()
+                    },
+                )
+                .build()
+
+            val provider = VkVideoLiveProvider(httpClient = client, ioDispatcher = dispatcher)
+            val channel = Channel(
+                id = "kuplinov",
+                platform = Platform.VK_VIDEO,
+                slug = "kuplinov",
+                displayName = "Kuplinov",
+            )
+            val token = PlatformAuthToken(
+                platform = Platform.VK_VIDEO,
+                token = "  Bearer vk_secret_jwt_token  ",
+                username = "viewer",
+            )
+
+            // Validation checks before hitting network
+            assertTrue(provider.sendChatMessage(channel, "   ", token).isFailure)
+            assertTrue(provider.sendChatMessage(channel, "x".repeat(501), token).isFailure)
+            assertTrue(
+                provider.sendChatMessage(
+                    channel,
+                    "Привет",
+                    PlatformAuthToken(Platform.VK_VIDEO, "   "),
+                ).isFailure,
+            )
+
+            // 200 OK
+            assertTrue(provider.sendChatMessage(channel, "Всем привет!\nКак стрим?", token).isSuccess)
+            assertEquals("https://api.live.vkvideo.ru/v1/blog/kuplinov/public_video_stream/chat", capturedUrl)
+            assertEquals("Bearer vk_secret_jwt_token", capturedAuth)
+            assertEquals("https://live.vkvideo.ru/kuplinov", capturedReferer)
+            assertEquals(
+                """[{"type":"text","content":"[\"Всем привет! Как стрим?\",\"unstyled\",[]]"}]""",
+                capturedBody,
+            )
+
+            // 401, 403, 429 mapped to Russian messages
+            nextStatusCode = 401
+            val err401 = provider.sendChatMessage(channel, "Тест", token).exceptionOrNull()?.message.orEmpty()
+            assertTrue(err401.contains("401") && err401.contains("токен"))
+
+            nextStatusCode = 403
+            val err403 = provider.sendChatMessage(channel, "Тест", token).exceptionOrNull()?.message.orEmpty()
+            assertTrue(err403.contains("403") && err403.contains("запрещён"))
+
+            nextStatusCode = 429
+            val err429 = provider.sendChatMessage(channel, "Тест", token).exceptionOrNull()?.message.orEmpty()
+            assertTrue(err429.contains("429") && err429.contains("частая"))
+        }
 
     private fun loadFixture(name: String): String =
         requireNotNull(javaClass.classLoader?.getResourceAsStream(name)) {

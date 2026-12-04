@@ -4,6 +4,7 @@ import kotlinx.coroutines.flow.Flow
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.ChatMessage
 import tv.streamhub.core.domain.model.Platform
+import tv.streamhub.core.domain.model.PlatformAuthToken
 import tv.streamhub.core.domain.model.PlaybackSource
 import tv.streamhub.core.domain.model.StreamInfo
 
@@ -24,4 +25,12 @@ interface StreamPlatformProvider {
     suspend fun resolvePlaybackSources(channel: Channel): Result<List<PlaybackSource>>
 
     fun observeChat(channel: Channel): Flow<ChatMessage>
+
+    suspend fun sendChatMessage(
+        channel: Channel,
+        text: String,
+        authToken: PlatformAuthToken,
+    ): Result<Unit> = Result.failure(
+        UnsupportedOperationException("Отправка сообщений не поддерживается для ${platform.displayName}"),
+    )
 }

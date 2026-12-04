@@ -10,23 +10,64 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.WebSocket
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.ChatMessage
 import tv.streamhub.core.domain.model.Platform
+import tv.streamhub.core.domain.model.PlatformAuthToken
 import tv.streamhub.core.domain.model.PlaybackSource
 import tv.streamhub.core.domain.model.StreamInfo
 import tv.streamhub.core.domain.provider.StreamPlatformProvider
 import tv.streamhub.core.network.NetworkClientFactory
 import java.io.IOException
 import java.net.URLEncoder
+import java.util.Locale
+
+internal object KickChatSendCodec {
+    const val MAX_CHAT_MESSAGE_LENGTH = 500
+    private val json = NetworkClientFactory.defaultJson
+    private val WHITESPACE_REGEX = Regex("\\s+")
+
+    fun sanitizeChatText(raw: String): String =
+        raw.replace("\r", " ")
+            .replace("\n", " ")
+            .replace("\u0000", "")
+            .trim()
+
+    fun sanitizeBearerToken(raw: String): String {
+        val stripped = raw
+            .replace("\r", "")
+            .replace("\n", "")
+            .replace("\u0000", "")
+            .trim()
+        val withoutPrefix = if (stripped.startsWith("Bearer ", ignoreCase = true)) {
+            stripped.substring("Bearer ".length).trim()
+        } else {
+            stripped
+        }
+        return if (WHITESPACE_REGEX.containsMatchIn(withoutPrefix)) "" else withoutPrefix
+    }
+
+    fun buildSendChatPayload(broadcasterUserId: Long, sanitizedText: String): String =
+        json.encodeToString(
+            KickSendChatRequestDto(
+                broadcasterUserId = broadcasterUserId,
+                content = sanitizedText,
+                type = "user",
+            ),
+        )
+}
 
 class KickProvider(
     private val httpClient: OkHttpClient = NetworkClientFactory.createOkHttpClient(),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val baseUrl: String = DEFAULT_BASE_URL,
+    private val officialApiBaseUrl: String = DEFAULT_OFFICIAL_API_BASE_URL,
     webSocketFactory: WebSocket.Factory = httpClient,
 ) : StreamPlatformProvider {
 
@@ -67,7 +108,7 @@ class KickProvider(
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return@runCatching emptyList()
         val safeLimit = limit.coerceIn(1, MAX_CATALOG_LIMIT)
-        val normalizedSlug = trimmed.lowercase().replace(' ', '-')
+        val normalizedSlug = trimmed.lowercase(Locale.ROOT).replace(' ', '-')
 
         coroutineScope {
             val directDeferred = async(ioDispatcher) {
@@ -101,7 +142,7 @@ class KickProvider(
 
     override suspend fun getLiveStreamsForChannels(channelIds: List<String>): Result<List<StreamInfo>> = runCatching {
         val slugs = channelIds
-            .map { it.trim().lowercase() }
+            .map { it.trim().lowercase(Locale.ROOT) }
             .filter { it.isNotEmpty() }
             .distinct()
         if (slugs.isEmpty()) return@runCatching emptyList()
@@ -121,7 +162,7 @@ class KickProvider(
     }.onFailure { if (it is CancellationException) throw it }
 
     override suspend fun resolvePlaybackSources(channel: Channel): Result<List<PlaybackSource>> = runCatching {
-        val slug = channel.slug.ifBlank { channel.id }.trim().lowercase()
+        val slug = channel.slug.ifBlank { channel.id }.trim().lowercase(Locale.ROOT)
         if (slug.isEmpty()) {
             throw IOException("Не указан slug канала Kick")
         }
@@ -136,6 +177,72 @@ class KickProvider(
 
     override fun observeChat(channel: Channel): Flow<ChatMessage> =
         chatClient.observeChat(channel)
+
+    override suspend fun sendChatMessage(
+        channel: Channel,
+        text: String,
+        authToken: PlatformAuthToken,
+    ): Result<Unit> = runCatching {
+        val sanitizedText = KickChatSendCodec.sanitizeChatText(text)
+        require(sanitizedText.isNotEmpty()) { "Сообщение не может быть пустым" }
+        require(sanitizedText.length <= KickChatSendCodec.MAX_CHAT_MESSAGE_LENGTH) {
+            "Сообщение превышает лимит ${KickChatSendCodec.MAX_CHAT_MESSAGE_LENGTH} символов"
+        }
+
+        val cleanToken = KickChatSendCodec.sanitizeBearerToken(authToken.token)
+        require(cleanToken.isNotEmpty()) { "Не указан OAuth-токен Kick" }
+
+        val broadcasterUserId = resolveBroadcasterUserId(channel)
+        val payloadJson = KickChatSendCodec.buildSendChatPayload(broadcasterUserId, sanitizedText)
+        executeOfficialChatPost(
+            url = "${officialApiBaseUrl.trimEnd('/')}/public/v1/chat",
+            bearerToken = cleanToken,
+            jsonBody = payloadJson,
+        )
+    }.onFailure { if (it is CancellationException) throw it }
+
+    private suspend fun resolveBroadcasterUserId(channel: Channel): Long {
+        val directId = channel.externalUserId?.trim()?.toLongOrNull()?.takeIf { it > 0L }
+        if (directId != null) return directId
+
+        val slug = channel.slug.ifBlank { channel.id }.trim().lowercase(Locale.ROOT)
+        if (slug.isEmpty()) {
+            throw IOException("Не указан slug канала Kick")
+        }
+        val encoded = URLEncoder.encode(slug, UTF_8_NAME)
+        val detail = fetchChannelDetailOrNull("${baseUrl.trimEnd('/')}/api/v2/channels/$encoded")
+        return detail?.userId?.takeIf { it > 0L }
+            ?: throw IOException("Не удалось определить broadcaster_user_id для канала Kick (${channel.displayName})")
+    }
+
+    private suspend fun executeOfficialChatPost(
+        url: String,
+        bearerToken: String,
+        jsonBody: String,
+    ): Unit = withContext(ioDispatcher) {
+        val request = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json")
+            .header("Content-Type", "application/json")
+            .header("Authorization", "Bearer $bearerToken")
+            .header("User-Agent", USER_AGENT)
+            .post(jsonBody.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        httpClient.newCall(request).execute().use { response ->
+            response.body?.string()
+            if (!response.isSuccessful) {
+                throw IOException(mapKickChatHttpError(response.code))
+            }
+        }
+    }
+
+    private fun mapKickChatHttpError(code: Int): String = when (code) {
+        401 -> "Ошибка авторизации Kick API (401): проверьте OAuth-токен"
+        403 -> "Доступ к отправке сообщений в чат Kick запрещён (403): проверьте права chat:write"
+        429 -> "Слишком частая отправка сообщений в чат Kick (429)"
+        else -> "Не удалось отправить сообщение в чат Kick (HTTP $code)"
+    }
 
     private suspend fun fetchCatalogResult(url: String): Result<List<StreamInfo>> =
         runCatching {
@@ -168,6 +275,7 @@ class KickProvider(
 
     companion object {
         const val DEFAULT_BASE_URL = "https://kick.com"
+        const val DEFAULT_OFFICIAL_API_BASE_URL = "https://api.kick.com"
         internal const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Android TV) StreamHubTV/0.4"
 
@@ -176,5 +284,6 @@ class KickProvider(
         private const val SEARCH_CATALOG_SAMPLE = 50
         private const val MAX_CONCURRENT_CHANNEL_CHECKS = 5
         private val VALID_SLUG_REGEX = Regex("^[a-z0-9_-]{2,50}$")
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     }
 }

@@ -10,12 +10,19 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.WebSocket
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.ChatMessage
 import tv.streamhub.core.domain.model.Platform
+import tv.streamhub.core.domain.model.PlatformAuthToken
 import tv.streamhub.core.domain.model.PlaybackSource
 import tv.streamhub.core.domain.model.StreamInfo
 import tv.streamhub.core.domain.provider.StreamPlatformProvider
@@ -23,6 +30,58 @@ import tv.streamhub.core.network.NetworkClientFactory
 import java.io.IOException
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+
+internal object VkChatSendCodec {
+    const val MAX_CHAT_MESSAGE_LENGTH = 500
+    private val json = NetworkClientFactory.defaultJson
+    private val WHITESPACE_REGEX = Regex("\\s+")
+
+    fun sanitizeChatText(raw: String): String =
+        raw.replace("\r", " ")
+            .replace("\n", " ")
+            .replace("\u0000", "")
+            .trim()
+
+    fun sanitizeBearerToken(raw: String): String {
+        val stripped = raw
+            .replace("\r", "")
+            .replace("\n", "")
+            .replace("\u0000", "")
+            .trim()
+        val withoutPrefix = if (stripped.startsWith("Bearer ", ignoreCase = true)) {
+            stripped.substring("Bearer ".length).trim()
+        } else {
+            stripped
+        }
+        return if (WHITESPACE_REGEX.containsMatchIn(withoutPrefix)) "" else withoutPrefix
+    }
+
+    fun buildChatBlocksPayload(sanitizedText: String): String {
+        val innerTuple = buildJsonArray {
+            add(JsonPrimitive(sanitizedText))
+            add(JsonPrimitive("unstyled"))
+            add(JsonArray(emptyList()))
+        }
+        val encodedTuple = json.encodeToString(JsonArray.serializer(), innerTuple)
+        return json.encodeToString(
+            listOf(
+                VkOutgoingChatBlockDto(
+                    type = "text",
+                    content = encodedTuple,
+                ),
+            ),
+        )
+    }
+
+    fun extractBodyErrorOrNull(rawBody: String): String? {
+        val trimmed = rawBody.trim()
+        if (!trimmed.startsWith("{")) return null
+        val dto = runCatching { json.decodeFromString<VkChatSendErrorDto>(trimmed) }.getOrNull()
+        val code = dto?.error?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val desc = dto.errorDescription?.trim()?.takeIf { it.isNotEmpty() }
+        return desc ?: "Ошибка чата VK Видео Live: $code"
+    }
+}
 
 class VkVideoLiveProvider(
     private val httpClient: OkHttpClient = NetworkClientFactory.createOkHttpClient(),
@@ -96,6 +155,36 @@ class VkVideoLiveProvider(
     override fun observeChat(channel: Channel): Flow<ChatMessage> =
         chatClient.observeChat(channel)
 
+    override suspend fun sendChatMessage(
+        channel: Channel,
+        text: String,
+        authToken: PlatformAuthToken,
+    ): Result<Unit> = runCatching {
+        val slug = channel.slug.ifBlank { channel.id }
+            .replace("\r", "")
+            .replace("\n", "")
+            .trim()
+        require(slug.isNotEmpty()) { "Не указан канал VK Видео Live" }
+
+        val sanitizedText = VkChatSendCodec.sanitizeChatText(text)
+        require(sanitizedText.isNotEmpty()) { "Сообщение не может быть пустым" }
+        require(sanitizedText.length <= VkChatSendCodec.MAX_CHAT_MESSAGE_LENGTH) {
+            "Сообщение превышает лимит ${VkChatSendCodec.MAX_CHAT_MESSAGE_LENGTH} символов"
+        }
+
+        val cleanToken = VkChatSendCodec.sanitizeBearerToken(authToken.token)
+        require(cleanToken.isNotEmpty()) { "Не указан токен авторизации VK Видео Live" }
+
+        val encodedSlug = encodeSlugPath(slug)
+        val payloadJson = VkChatSendCodec.buildChatBlocksPayload(sanitizedText)
+        executeChatPost(
+            url = "${baseUrl.trimEnd('/')}/blog/$encodedSlug/public_video_stream/chat",
+            refererSlug = encodedSlug,
+            bearerToken = cleanToken,
+            jsonBody = payloadJson,
+        )
+    }.onFailure { if (it is CancellationException) throw it }
+
     private fun encodeSlugPath(slug: String): String =
         URLEncoder.encode(slug, StandardCharsets.UTF_8.name()).replace("+", "%20")
 
@@ -117,11 +206,48 @@ class VkVideoLiveProvider(
         }
     }
 
+    private suspend fun executeChatPost(
+        url: String,
+        refererSlug: String,
+        bearerToken: String,
+        jsonBody: String,
+    ): Unit = withContext(ioDispatcher) {
+        val request = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json")
+            .header("Content-Type", "application/json")
+            .header("Authorization", "Bearer $bearerToken")
+            .header("Origin", "https://live.vkvideo.ru")
+            .header("Referer", "https://live.vkvideo.ru/$refererSlug")
+            .header("User-Agent", USER_AGENT)
+            .post(jsonBody.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        httpClient.newCall(request).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw IOException(mapVkChatHttpError(response.code))
+            }
+            val bodyError = VkChatSendCodec.extractBodyErrorOrNull(body)
+            if (bodyError != null) {
+                throw IOException(bodyError)
+            }
+        }
+    }
+
+    private fun mapVkChatHttpError(code: Int): String = when (code) {
+        401 -> "Ошибка авторизации VK Видео Live (401): проверьте токен"
+        403 -> "Доступ к отправке сообщений в чат VK Видео Live запрещён (403)"
+        429 -> "Слишком частая отправка сообщений в чат VK Видео Live (429)"
+        else -> "Не удалось отправить сообщение в чат VK Видео Live (HTTP $code)"
+    }
+
     companion object {
         const val DEFAULT_BASE_URL = "https://api.live.vkvideo.ru/v1"
         private const val MAX_LIMIT = 50
         private const val MAX_CONCURRENT_CHANNEL_CHECKS = 5
         private const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Android TV) AppleWebKit/537.36 StreamHubTV/0.1"
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     }
 }

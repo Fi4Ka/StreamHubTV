@@ -1,6 +1,8 @@
 package tv.streamhub.provider.twitch
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.Channel as CoroutineChannel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -9,26 +11,125 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.ChatMessage
+import tv.streamhub.core.domain.model.PlatformAuthToken
+import java.io.IOException
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.random.Random
+
+internal data class ValidatedIrcSendParams(
+    val login: String,
+    val nick: String,
+    val cleanToken: String,
+    val sanitizedText: String,
+)
+
+internal object TwitchIrcSendCodec {
+    const val MAX_CHAT_MESSAGE_LENGTH = 500
+    const val DEFAULT_SENDER_NICK = "streamhub_user"
+    private val IRC_WELCOME_001_REGEX = Regex("(^|\\s)001\\s")
+    private val WHITESPACE_REGEX = Regex("\\s+")
+
+    fun sanitizeChatText(raw: String): String =
+        raw.replace("\r", "")
+            .replace("\n", "")
+            .replace("\u0000", "")
+            .trim()
+
+    fun sanitizeOAuthToken(raw: String): String {
+        val stripped = raw
+            .replace("\r", "")
+            .replace("\n", "")
+            .replace("\u0000", "")
+            .trim()
+        val withoutPrefix = if (stripped.startsWith("oauth:", ignoreCase = true)) {
+            stripped.substring("oauth:".length).trim()
+        } else {
+            stripped
+        }
+        return if (WHITESPACE_REGEX.containsMatchIn(withoutPrefix)) "" else withoutPrefix
+    }
+
+    fun sanitizeIrcNick(raw: String): String =
+        raw.replace("\r", "")
+            .replace("\n", "")
+            .replace("\u0000", "")
+            .replace(WHITESPACE_REGEX, "")
+            .trim()
+            .lowercase(Locale.ROOT)
+            .ifBlank { DEFAULT_SENDER_NICK }
+
+    fun sanitizeChannelLogin(raw: String): String =
+        raw.replace("\r", "")
+            .replace("\n", "")
+            .replace("\u0000", "")
+            .replace(WHITESPACE_REGEX, "")
+            .trim()
+            .lowercase(Locale.ROOT)
+            .removePrefix("#")
+
+    fun validateParams(
+        channel: Channel,
+        rawText: String,
+        authToken: PlatformAuthToken,
+    ): ValidatedIrcSendParams {
+        val login = sanitizeChannelLogin(channel.slug.ifBlank { channel.id })
+        require(login.isNotEmpty()) { "Не указан логин канала Twitch" }
+
+        val sanitizedText = sanitizeChatText(rawText)
+        require(sanitizedText.isNotEmpty()) { "Сообщение не может быть пустым" }
+        require(sanitizedText.length <= MAX_CHAT_MESSAGE_LENGTH) {
+            "Сообщение превышает лимит $MAX_CHAT_MESSAGE_LENGTH символов"
+        }
+
+        val cleanToken = sanitizeOAuthToken(authToken.token)
+        require(cleanToken.isNotEmpty()) { "Не указан корректный OAuth-токен Twitch" }
+
+        val nick = sanitizeIrcNick(authToken.username)
+        return ValidatedIrcSendParams(
+            login = login,
+            nick = nick,
+            cleanToken = cleanToken,
+            sanitizedText = sanitizedText,
+        )
+    }
+
+    fun buildPassFrame(cleanToken: String): String = "PASS oauth:$cleanToken"
+
+    fun buildNickFrame(nick: String): String = "NICK $nick"
+
+    fun buildPrivMsgFrame(login: String, sanitizedText: String): String =
+        "PRIVMSG #$login :$sanitizedText"
+
+    fun isIrcWelcome001(line: String): Boolean =
+        IRC_WELCOME_001_REGEX.containsMatchIn(line)
+
+    fun isAuthFailureNotice(line: String): Boolean =
+        line.contains("Login authentication failed", ignoreCase = true) ||
+            line.contains("Improperly formatted auth", ignoreCase = true) ||
+            line.contains("Login unsuccessful", ignoreCase = true)
+}
 
 internal class TwitchIrcChatClient(
     private val webSocketFactory: WebSocket.Factory,
     private val wsUrl: String = DEFAULT_IRC_WS_URL,
     private val reconnectDelaysMs: List<Long> = DEFAULT_RECONNECT_DELAYS_MS,
     private val minHealthySessionMs: Long = DEFAULT_MIN_HEALTHY_SESSION_MS,
+    private val authTimeoutMs: Long = DEFAULT_AUTH_TIMEOUT_MS,
+    private val sendSettleDelayMs: Long = DEFAULT_SEND_SETTLE_DELAY_MS,
     private val nickProvider: () -> String = { "justinfan${Random.nextInt(10_000, 100_000)}" },
 ) {
 
     fun observeChat(channel: Channel): Flow<ChatMessage> = channelFlow {
-        val login = channel.slug.ifBlank { channel.id }.trim().lowercase().removePrefix("#")
-        val channelId = channel.id.ifBlank { login }.trim().lowercase()
+        val login = TwitchIrcSendCodec.sanitizeChannelLogin(channel.slug.ifBlank { channel.id })
+        val channelId = channel.id.ifBlank { login }.trim().lowercase(Locale.ROOT)
         if (login.isEmpty()) return@channelFlow
 
         val seenIds = BoundedMessageIdSet(MAX_SEEN_IDS)
@@ -55,6 +156,44 @@ internal class TwitchIrcChatClient(
         }
     }
 
+    suspend fun sendChatMessage(
+        channel: Channel,
+        text: String,
+        authToken: PlatformAuthToken,
+    ): Result<Unit> = runCatching {
+        val params = TwitchIrcSendCodec.validateParams(channel, text, authToken)
+        val authSignal = CompletableDeferred<Unit>()
+        val request = buildIrcRequest()
+        val listener = createSendWebSocketListener(params, authSignal)
+        val webSocket = webSocketFactory.newWebSocket(request, listener)
+
+        try {
+            try {
+                withTimeout(authTimeoutMs) {
+                    authSignal.await()
+                }
+            } catch (timeout: TimeoutCancellationException) {
+                throw IOException("Превышено время ожидания авторизации Twitch IRC", timeout)
+            }
+
+            val privMsgFrame = TwitchIrcSendCodec.buildPrivMsgFrame(params.login, params.sanitizedText)
+            if (!webSocket.send(privMsgFrame)) {
+                throw IOException("Не удалось отправить сообщение в чат Twitch")
+            }
+            if (sendSettleDelayMs > 0L) {
+                delay(sendSettleDelayMs)
+            }
+        } finally {
+            runCatching { webSocket.close(NORMAL_CLOSURE_CODE, "Twitch chat message sent") }
+        }
+    }.onFailure { if (it is CancellationException) throw it }
+
+    private fun buildIrcRequest(): Request = Request.Builder()
+        .url(wsUrl)
+        .header("Origin", "https://www.twitch.tv")
+        .header("User-Agent", TwitchProvider.USER_AGENT)
+        .build()
+
     private suspend fun runIrcSession(
         login: String,
         channelId: String,
@@ -66,12 +205,7 @@ internal class TwitchIrcChatClient(
         val livedLongEnough = AtomicBoolean(minHealthySessionMs <= 0L)
         val closedSignal = CompletableDeferred<Unit>()
 
-        val request = Request.Builder()
-            .url(wsUrl)
-            .header("Origin", "https://www.twitch.tv")
-            .header("User-Agent", TwitchProvider.USER_AGENT)
-            .build()
-
+        val request = buildIrcRequest()
         val listener = createIrcWebSocketListener(
             login = login,
             nick = nickProvider(),
@@ -105,6 +239,57 @@ internal class TwitchIrcChatClient(
         }
 
         joinConfirmed.get() && livedLongEnough.get()
+    }
+
+    private fun createSendWebSocketListener(
+        params: ValidatedIrcSendParams,
+        authSignal: CompletableDeferred<Unit>,
+    ): WebSocketListener = object : WebSocketListener() {
+        override fun onOpen(webSocket: WebSocket, response: Response) {
+            webSocket.send(TwitchIrcSendCodec.buildPassFrame(params.cleanToken))
+            webSocket.send(TwitchIrcSendCodec.buildNickFrame(params.nick))
+        }
+
+        override fun onMessage(webSocket: WebSocket, text: String) {
+            text.lineSequence().forEach { rawLine ->
+                val line = rawLine.trimEnd('\r')
+                when {
+                    line.isEmpty() -> Unit
+                    TwitchIrcParser.isPing(line) -> webSocket.send(TwitchIrcParser.buildPongReply(line))
+                    TwitchIrcSendCodec.isAuthFailureNotice(line) -> {
+                        authSignal.completeExceptionally(
+                            IOException("Ошибка авторизации Twitch IRC: проверьте OAuth-токен"),
+                        )
+                    }
+                    TwitchIrcSendCodec.isIrcWelcome001(line) -> authSignal.complete(Unit)
+                }
+            }
+        }
+
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            webSocket.close(code, reason)
+            if (!authSignal.isCompleted) {
+                authSignal.completeExceptionally(
+                    IOException("Соединение с чатом Twitch закрыто ($code)"),
+                )
+            }
+        }
+
+        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+            if (!authSignal.isCompleted) {
+                authSignal.completeExceptionally(
+                    IOException("Соединение с чатом Twitch закрыто ($code)"),
+                )
+            }
+        }
+
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            if (!authSignal.isCompleted) {
+                authSignal.completeExceptionally(
+                    IOException("Ошибка подключения к чату Twitch: ${t.message ?: "WebSocket error"}", t),
+                )
+            }
+        }
     }
 
     private fun createIrcWebSocketListener(
@@ -179,6 +364,8 @@ internal class TwitchIrcChatClient(
         const val DEFAULT_IRC_WS_URL = "wss://irc-ws.chat.twitch.tv:443"
         val DEFAULT_RECONNECT_DELAYS_MS: List<Long> = listOf(2_000L, 5_000L, 10_000L)
         const val DEFAULT_MIN_HEALTHY_SESSION_MS: Long = 15_000L
+        const val DEFAULT_AUTH_TIMEOUT_MS: Long = 8_000L
+        const val DEFAULT_SEND_SETTLE_DELAY_MS: Long = 150L
 
         private const val MAX_SEEN_IDS = 500
         private const val LINE_BUFFER_CAPACITY = 256

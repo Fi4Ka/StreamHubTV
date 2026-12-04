@@ -24,6 +24,7 @@ import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.ChatMessage
 import tv.streamhub.core.domain.model.EmoteProvider
 import tv.streamhub.core.domain.model.Platform
+import tv.streamhub.core.domain.model.PlatformAuthToken
 import tv.streamhub.core.domain.model.StreamProtocol
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
@@ -194,6 +195,108 @@ class KickProviderTest {
             runCurrent()
             delay(1)
             assertTrue(socket.closed)
+        }
+
+    @Test
+    fun `sendChatMessage posts to official Kick API using externalUserId or channel lookup and maps 401 403 429`() =
+        runTest {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            var chatPostCode = 200
+            var detailLookups = 0
+            var capturedChatUrl = ""
+            var capturedAuth = ""
+            var capturedBody = ""
+
+            val client = OkHttpClient.Builder()
+                .addInterceptor(
+                    Interceptor { chain ->
+                        val req = chain.request()
+                        val url = req.url.toString()
+                        when {
+                            url == "https://api.kick.com/public/v1/chat" -> {
+                                capturedChatUrl = url
+                                capturedAuth = req.header("Authorization").orEmpty()
+                                capturedBody = okio.Buffer().also { req.body?.writeTo(it) }.readUtf8()
+                                Response.Builder()
+                                    .request(req)
+                                    .protocol(Protocol.HTTP_1_1)
+                                    .code(chatPostCode)
+                                    .message("Mock")
+                                    .body("""{"data":{"is_sent":true}}""".toResponseBody("application/json".toMediaType()))
+                                    .build()
+                            }
+                            url.endsWith("/api/v2/channels/ru_aimer") -> {
+                                detailLookups++
+                                Response.Builder()
+                                    .request(req)
+                                    .protocol(Protocol.HTTP_1_1)
+                                    .code(200)
+                                    .message("OK")
+                                    .body(loadFixture("kick_channel_detail.json").toResponseBody("application/json".toMediaType()))
+                                    .build()
+                            }
+                            else -> Response.Builder()
+                                .request(req)
+                                .protocol(Protocol.HTTP_1_1)
+                                .code(404)
+                                .message("Not Found")
+                                .body("{}".toResponseBody("application/json".toMediaType()))
+                                .build()
+                        }
+                    },
+                )
+                .build()
+
+            val provider = KickProvider(httpClient = client, ioDispatcher = dispatcher)
+            val token = PlatformAuthToken(platform = Platform.KICK, token = "kick_oauth_token_123")
+            val channelWithDirectId = Channel(
+                id = "ru_aimer",
+                platform = Platform.KICK,
+                slug = "ru_aimer",
+                displayName = "RuAimer",
+                externalUserId = "676",
+            )
+
+            // Validation failures
+            assertTrue(provider.sendChatMessage(channelWithDirectId, "  ", token).isFailure)
+            assertTrue(provider.sendChatMessage(channelWithDirectId, "k".repeat(501), token).isFailure)
+            assertTrue(
+                provider.sendChatMessage(
+                    channelWithDirectId,
+                    "GG",
+                    PlatformAuthToken(Platform.KICK, " "),
+                ).isFailure,
+            )
+
+            // Direct externalUserId path (0 channel detail lookups)
+            assertTrue(provider.sendChatMessage(channelWithDirectId, "  Привет Kick!  ", token).isSuccess)
+            assertEquals(0, detailLookups)
+            assertEquals("https://api.kick.com/public/v1/chat", capturedChatUrl)
+            assertEquals("Bearer kick_oauth_token_123", capturedAuth)
+            assertEquals("""{"broadcaster_user_id":676,"content":"Привет Kick!","type":"user"}""", capturedBody)
+
+            // Fallback lookup when externalUserId is null
+            val channelWithoutId = channelWithDirectId.copy(externalUserId = null)
+            assertTrue(provider.sendChatMessage(channelWithoutId, "KEKW", token).isSuccess)
+            assertEquals(1, detailLookups)
+            assertEquals("""{"broadcaster_user_id":676,"content":"KEKW","type":"user"}""", capturedBody)
+
+            // Error status mapping (401, 403, 429)
+            chatPostCode = 401
+            assertTrue(
+                provider.sendChatMessage(channelWithDirectId, "Hi", token)
+                    .exceptionOrNull()?.message.orEmpty().contains("401"),
+            )
+            chatPostCode = 403
+            assertTrue(
+                provider.sendChatMessage(channelWithDirectId, "Hi", token)
+                    .exceptionOrNull()?.message.orEmpty().contains("403"),
+            )
+            chatPostCode = 429
+            assertTrue(
+                provider.sendChatMessage(channelWithDirectId, "Hi", token)
+                    .exceptionOrNull()?.message.orEmpty().contains("429"),
+            )
         }
 
     private fun buildMockKickHttpClient(): OkHttpClient = OkHttpClient.Builder()

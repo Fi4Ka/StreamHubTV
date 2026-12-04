@@ -40,6 +40,8 @@ interface SettingsRepository {
 
     suspend fun setShowStatsForNerds(enabled: Boolean)
 
+    suspend fun setAutoFrameRateEnabled(enabled: Boolean) = Unit
+
     suspend fun updateSettings(settings: AppSettings) {
         setEmotePerformanceMode(settings.emotePerformanceMode)
         setBufferProfile(settings.bufferProfile)
@@ -47,6 +49,7 @@ interface SettingsRepository {
         setChatOverlayOpacity(settings.chatOverlayOpacity)
         setChatFontScale(settings.chatFontScale)
         setShowStatsForNerds(settings.showStatsForNerds)
+        setAutoFrameRateEnabled(settings.autoFrameRateEnabled)
     }
 }
 

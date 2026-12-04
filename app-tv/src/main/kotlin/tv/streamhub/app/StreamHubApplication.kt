@@ -55,6 +55,16 @@ class AppContainer(application: Application) {
             application.assets.open("companion/index.html").bufferedReader().use { it.readText() }
         },
     )
+
+    init {
+        companionController.setChatSender { channel, text, token ->
+            val provider = providers.firstOrNull { it.platform == channel.platform }
+                ?: return@setChatSender Result.failure(
+                    IllegalStateException("Провайдер для ${channel.platform.displayName} не найден"),
+                )
+            provider.sendChatMessage(channel, text, token)
+        }
+    }
 }
 
 class StreamHubApplication : Application(), ImageLoaderFactory {

@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
@@ -36,6 +37,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import tv.streamhub.core.domain.model.AppSettings
+import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.ChatDisplayMode
 import tv.streamhub.core.domain.model.EmotePerformanceMode
 import tv.streamhub.core.domain.model.FavoriteChannel
@@ -390,6 +392,202 @@ class CompanionRoutesTest {
     }
 
     @Test
+    fun `exposes activeChannel in state and enforces pin validation token and upstream mapping on chat send`() =
+        testApplication {
+            val harness = TestCompanionHarness(
+                allowedLanIp = "192.168.1.55",
+                serverPort = 8765,
+            )
+            application { harness.configure(this) }
+
+            // 1. Without PIN -> 401; untrusted Origin -> 403
+            assertEquals(
+                HttpStatusCode.Unauthorized,
+                client.post("/api/chat/send") {
+                    contentType(ContentType.Application.Json)
+                    setBody("""{"text":"hello"}""")
+                }.status,
+            )
+            assertEquals(
+                HttpStatusCode.Forbidden,
+                client.post("/api/chat/send") {
+                    header(HttpHeaders.Host, "192.168.1.55:8765")
+                    header(HttpHeaders.Origin, "https://evil.example")
+                    header("X-Companion-Pin", harness.pin)
+                    contentType(ContentType.Application.Json)
+                    setBody("""{"text":"hello"}""")
+                }.status,
+            )
+
+            // 2. GET /api/state has activeChannel == null when no stream is open, and chat/send returns 409
+            val initialStateObj = json.parseToJsonElement(
+                client.get("/api/state") { header("X-Companion-Pin", harness.pin) }.bodyAsText(),
+            ).jsonObject
+            assertEquals(JsonNull, initialStateObj["activeChannel"])
+
+            val noStreamRes = client.post("/api/chat/send") {
+                header("X-Companion-Pin", harness.pin)
+                contentType(ContentType.Application.Json)
+                setBody("""{"text":"Привет чат!"}""")
+            }
+            assertEquals(HttpStatusCode.Conflict, noStreamRes.status)
+            assertEquals(
+                "Откройте стрим на ТВ, чтобы писать в чат",
+                json.parseToJsonElement(noStreamRes.bodyAsText()).jsonObject.getValue("error").jsonPrimitive.content,
+            )
+
+            // 3. Activate Twitch channel on TV -> GET /api/state exposes activeChannel
+            val activeChannel = Channel(
+                id = "bratishkinoff",
+                platform = Platform.TWITCH,
+                slug = "bratishkinoff",
+                displayName = "Bratishkinoff",
+            )
+            harness.activeChannel = CompanionActiveChannel(
+                channel = activeChannel,
+                title = "Вечерний стрим",
+            )
+
+            val activeStateObj = json.parseToJsonElement(
+                client.get("/api/state") { header("X-Companion-Pin", harness.pin) }.bodyAsText(),
+            ).jsonObject.getValue("activeChannel").jsonObject
+            assertEquals("TWITCH", activeStateObj.getValue("platform").jsonPrimitive.content)
+            assertEquals("bratishkinoff", activeStateObj.getValue("slug").jsonPrimitive.content)
+            assertEquals("Bratishkinoff", activeStateObj.getValue("displayName").jsonPrimitive.content)
+            assertEquals("Вечерний стрим", activeStateObj.getValue("title").jsonPrimitive.content)
+
+            // 4. Blank text and >500 chars -> 400 Bad Request
+            assertEquals(
+                HttpStatusCode.BadRequest,
+                client.post("/api/chat/send") {
+                    header("X-Companion-Pin", harness.pin)
+                    contentType(ContentType.Application.Json)
+                    setBody("""{"text":"   "}""")
+                }.status,
+            )
+            assertEquals(
+                HttpStatusCode.BadRequest,
+                client.post("/api/chat/send") {
+                    header("X-Companion-Pin", harness.pin)
+                    contentType(ContentType.Application.Json)
+                    setBody("""{"text":"${"a".repeat(501)}"}""")
+                }.status,
+            )
+
+            // 5. Missing token -> 400 Bad Request with clear prompt
+            val missingTokenRes = client.post("/api/chat/send") {
+                header("X-Companion-Pin", harness.pin)
+                contentType(ContentType.Application.Json)
+                setBody("""{"text":"Kappa"}""")
+            }
+            assertEquals(HttpStatusCode.BadRequest, missingTokenRes.status)
+            assertTrue(
+                json.parseToJsonElement(missingTokenRes.bodyAsText())
+                    .jsonObject.getValue("error").jsonPrimitive.content.contains("Токены"),
+            )
+
+            // 6. Save token -> 200 {"sent": true} + event toast on TV
+            harness.tokenRepo.saveToken(
+                PlatformAuthToken(
+                    platform = Platform.TWITCH,
+                    token = "oauth:secret_ttv",
+                    username = "tv_fan",
+                ),
+            )
+            var capturedText = ""
+            harness.chatSender = { ch, msg, tok ->
+                assertEquals(activeChannel, ch)
+                assertEquals("oauth:secret_ttv", tok.token)
+                capturedText = msg
+                Result.success(Unit)
+            }
+
+            val okRes = client.post("/api/chat/send") {
+                header("X-Companion-Pin", harness.pin)
+                contentType(ContentType.Application.Json)
+                setBody("""{"text":"  PogChamp в чате!  "}""")
+            }
+            assertEquals(HttpStatusCode.OK, okRes.status)
+            assertTrue(json.parseToJsonElement(okRes.bodyAsText()).jsonObject.getValue("sent").jsonPrimitive.boolean)
+            assertEquals("PogChamp в чате!", capturedText)
+            assertEquals("Отправлено сообщение в чат", harness.lastEventMessage)
+
+            // 7. Upstream failure -> 502 Bad Gateway
+            harness.chatSender = { _, _, _ ->
+                Result.failure(java.io.IOException("Twitch IRC недоступен"))
+            }
+            val upstreamErrRes = client.post("/api/chat/send") {
+                header("X-Companion-Pin", harness.pin)
+                contentType(ContentType.Application.Json)
+                setBody("""{"text":"Ещё раз"}""")
+            }
+            assertEquals(HttpStatusCode.BadGateway, upstreamErrRes.status)
+            assertEquals(
+                "Twitch IRC недоступен",
+                json.parseToJsonElement(upstreamErrRes.bodyAsText())
+                    .jsonObject.getValue("error").jsonPrimitive.content,
+            )
+        }
+
+    @Test
+    fun `controller setActiveChannel broadcasts state_updated over live websocket and routes chat sender`() {
+        val port = ServerSocket(0).use { it.localPort }
+        val harness = TestCompanionHarness()
+        val controller = CompanionServerController(
+            favoritesRepository = harness.favoritesRepo,
+            settingsRepository = harness.settingsRepo,
+            authTokenRepository = harness.tokenRepo,
+            loadWebAssetHtml = { "<html></html>" },
+            resolveLocalIpAddress = { "192.168.1.55" },
+            port = port,
+        )
+        var sentPayload = ""
+        controller.setChatSender { channel, text, _ ->
+            sentPayload = "${channel.slug}:$text"
+            Result.success(Unit)
+        }
+        try {
+            controller.start()
+            val pin = controller.state.value.sessionPin
+            kotlinx.coroutines.runBlocking {
+                harness.tokenRepo.saveToken(PlatformAuthToken(Platform.KICK, "kick_tok"))
+            }
+            controller.setActiveChannel(
+                CompanionActiveChannel(
+                    channel = Channel(id = "xqc", platform = Platform.KICK, slug = "xqc", displayName = "xQc"),
+                    title = "Kick Live",
+                ),
+            )
+
+            val stateConn = (URL("http://127.0.0.1:$port/api/state").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                setRequestProperty("X-Companion-Pin", pin)
+            }
+            assertEquals(200, stateConn.responseCode)
+            val stateJson = stateConn.inputStream.bufferedReader().use { it.readText() }
+            stateConn.disconnect()
+            val activeObj = json.parseToJsonElement(stateJson).jsonObject.getValue("activeChannel").jsonObject
+            assertEquals("KICK", activeObj.getValue("platform").jsonPrimitive.content)
+            assertEquals("xqc", activeObj.getValue("slug").jsonPrimitive.content)
+
+            val conn = (URL("http://127.0.0.1:$port/api/chat/send").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("X-Companion-Pin", pin)
+                setRequestProperty("Content-Type", "application/json")
+            }
+            conn.outputStream.use { it.write("""{"text":"Hello from phone"}""".toByteArray(Charsets.UTF_8)) }
+            assertEquals(200, conn.responseCode)
+            conn.disconnect()
+
+            assertEquals("xqc:Hello from phone", sentPayload)
+            assertEquals("Отправлено сообщение в чат", controller.state.value.lastEventMessage)
+        } finally {
+            controller.stop()
+        }
+    }
+
+    @Test
     fun `controller refuses loopback fallback when LAN is offline`() {
         val harness = TestCompanionHarness()
         val offlineController = CompanionServerController(
@@ -486,8 +684,14 @@ private class TestCompanionHarness(
     val settingsRepo = FakeSettingsRepository()
     val tokenRepo = FakeAuthTokenRepository()
     val emittedCommands = mutableListOf<CompanionRemoteCommand>()
+    var activeChannel: CompanionActiveChannel? = null
+    var lastEventMessage: String? = null
+    var chatSender: suspend (Channel, String, PlatformAuthToken) -> Result<Unit> = { _, _, _ ->
+        Result.success(Unit)
+    }
 
     val connectedClientsFlow = MutableStateFlow(0)
+    val wsHub = CompanionWsHub { connectedClientsFlow.value = it }
 
     fun configure(app: io.ktor.server.application.Application) {
         val guard = PinGuard(
@@ -495,6 +699,7 @@ private class TestCompanionHarness(
             clockMs = clockMs,
             onRegeneratePin = { onRegeneratePin(pinFlow) },
         )
+        app.attributes.put(CompanionWsHubAttrKey, wsHub)
         app.configureCompanionRouting(
             favoritesRepository = favoritesRepo,
             settingsRepository = settingsRepo,
@@ -503,9 +708,12 @@ private class TestCompanionHarness(
             loadWebAssetHtml = { "<!doctype html><title>StreamHub Companion</title>" },
             onRemoteCommand = { emittedCommands.add(it) },
             onClientsCountChanged = { connectedClientsFlow.value = it },
+            onEventMessage = { lastEventMessage = it },
             pinGuard = guard,
             allowedLanIpProvider = { allowedLanIp },
             serverPort = serverPort,
+            activeChannelProvider = { activeChannel },
+            onSendChatMessage = { ch, msg, tok -> chatSender(ch, msg, tok) },
         )
     }
 }

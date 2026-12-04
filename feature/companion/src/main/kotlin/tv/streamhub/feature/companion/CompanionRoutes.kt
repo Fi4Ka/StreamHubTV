@@ -29,6 +29,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.FavoriteChannel
 import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.PlatformAuthToken
@@ -39,6 +40,7 @@ import tv.streamhub.core.domain.repository.SettingsRepository
 private const val HEADER_COMPANION_PIN = "X-Companion-Pin"
 private const val QUERY_PIN = "pin"
 private const val BACKUP_FILENAME = "streamhub-backup.json"
+private const val MAX_CHAT_SEND_CHARS = 500
 
 private val routeJson = Json {
     ignoreUnknownKeys = true
@@ -52,6 +54,10 @@ private class CompanionRouteContext(
     val wsHub: CompanionWsHub,
     val onRemoteCommand: suspend (CompanionRemoteCommand) -> Unit,
     val onEventMessage: (String) -> Unit,
+    val activeChannelProvider: () -> CompanionActiveChannel? = { null },
+    val onSendChatMessage: suspend (Channel, String, PlatformAuthToken) -> Result<Unit> = { channel, _, _ ->
+        Result.failure(UnsupportedOperationException("Отправка чата не настроена для ${channel.platform.displayName}"))
+    },
 )
 
 fun Application.configureCompanionRouting(
@@ -66,6 +72,10 @@ fun Application.configureCompanionRouting(
     pinGuard: PinGuard = PinGuard(sessionPinProvider = sessionPinProvider),
     allowedLanIpProvider: () -> String? = { null },
     serverPort: Int = CompanionServerState.DEFAULT_PORT,
+    activeChannelProvider: () -> CompanionActiveChannel? = { null },
+    onSendChatMessage: suspend (Channel, String, PlatformAuthToken) -> Result<Unit> = { channel, _, _ ->
+        Result.failure(UnsupportedOperationException("Отправка чата не настроена для ${channel.platform.displayName}"))
+    },
 ) {
     if (!attributes.contains(CompanionPinGuardAttrKey)) {
         attributes.put(CompanionPinGuardAttrKey, Unit)
@@ -84,9 +94,11 @@ fun Application.configureCompanionRouting(
         favoritesRepository = favoritesRepository,
         settingsRepository = settingsRepository,
         authTokenRepository = authTokenRepository,
-        wsHub = CompanionWsHub(onClientsCountChanged),
+        wsHub = attributes.getOrNull(CompanionWsHubAttrKey) ?: CompanionWsHub(onClientsCountChanged),
         onRemoteCommand = onRemoteCommand,
         onEventMessage = onEventMessage,
+        activeChannelProvider = activeChannelProvider,
+        onSendChatMessage = onSendChatMessage,
     )
     routing {
         get("/") {
@@ -114,6 +126,7 @@ fun Application.configureCompanionRouting(
 }
 
 private val CompanionPinGuardAttrKey = io.ktor.util.AttributeKey<Unit>("CompanionPinGuardInstalled")
+internal val CompanionWsHubAttrKey = io.ktor.util.AttributeKey<CompanionWsHub>("CompanionWsHub")
 
 private fun createSecurityGuardPlugin(
     pinGuard: PinGuard,
@@ -171,6 +184,7 @@ private fun Route.registerApiRoutes(ctx: CompanionRouteContext) {
     delete("/tokens/{platform}") { call.handleClearToken(ctx) }
     post("/remote/search") { call.handleRemoteSearch(ctx) }
     post("/remote/open") { call.handleRemoteOpen(ctx) }
+    post("/chat/send") { call.handleSendChat(ctx) }
 }
 
 private suspend fun ApplicationCall.handleGetState(ctx: CompanionRouteContext) {
@@ -186,14 +200,78 @@ private suspend fun ApplicationCall.handleGetState(ctx: CompanionRouteContext) {
             updatedAtEpochMs = if (isConfigured) token?.updatedAtEpochMs ?: 0L else 0L,
         )
     }
+    val activeDto = ctx.activeChannelProvider()?.let { active ->
+        CompanionActiveChannelDto(
+            platform = active.channel.platform.name,
+            slug = active.channel.slug.ifBlank { active.channel.id },
+            displayName = active.channel.displayName,
+            title = active.title,
+        )
+    }
     respondJson(
         status = HttpStatusCode.OK,
         body = CompanionStateResponse(
             favorites = favorites,
             settings = settings,
             tokens = maskedTokens,
+            activeChannel = activeDto,
         ),
     )
+}
+
+private suspend fun ApplicationCall.handleSendChat(ctx: CompanionRouteContext) {
+    val req = when (val outcome = receiveBoundedJson<SendChatRequest>()) {
+        is JsonBodyOutcome.Ok -> outcome.value
+        JsonBodyOutcome.InvalidJson -> null
+        JsonBodyOutcome.PayloadTooLargeResponded -> return
+    }
+    val sanitizedText = req?.text
+        ?.replace("\r", " ")
+        ?.replace("\n", " ")
+        ?.replace("\u0000", "")
+        ?.trim()
+        .orEmpty()
+    val active = ctx.activeChannelProvider()
+
+    when {
+        req == null || sanitizedText.isEmpty() || sanitizedText.length > MAX_CHAT_SEND_CHARS -> {
+            respondJson(
+                HttpStatusCode.BadRequest,
+                ErrorResponse("Текст сообщения должен содержать от 1 до $MAX_CHAT_SEND_CHARS символов"),
+            )
+        }
+        active == null -> {
+            respondJson(
+                HttpStatusCode.Conflict,
+                ErrorResponse("Откройте стрим на ТВ, чтобы писать в чат"),
+            )
+        }
+        else -> {
+            val platform = active.channel.platform
+            val token = ctx.authTokenRepository.observeTokens().first()[platform]
+            if (token == null || token.token.isBlank()) {
+                respondJson(
+                    HttpStatusCode.BadRequest,
+                    ErrorResponse("Сначала сохраните токен для ${platform.displayName} в разделе «Токены»"),
+                )
+            } else {
+                val sendResult = ctx.onSendChatMessage(active.channel, sanitizedText, token)
+                sendResult.fold(
+                    onSuccess = {
+                        ctx.onEventMessage("Отправлено сообщение в чат")
+                        respondJson(HttpStatusCode.OK, SendChatResponse(sent = true))
+                    },
+                    onFailure = { error ->
+                        if (error is CancellationException) throw error
+                        respondJson(
+                            HttpStatusCode.BadGateway,
+                            ErrorResponse(error.message ?: "Не удалось отправить сообщение в чат"),
+                        )
+                    },
+                )
+            }
+        }
+    }
 }
 
 private suspend fun ApplicationCall.handleAddFavorite(ctx: CompanionRouteContext) {

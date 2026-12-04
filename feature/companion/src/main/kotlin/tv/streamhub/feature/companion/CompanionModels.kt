@@ -1,6 +1,12 @@
 package tv.streamhub.feature.companion
 
+import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.Platform
+
+data class CompanionActiveChannel(
+    val channel: Channel,
+    val title: String,
+)
 
 /**
  * Pure boolean QR code matrix rendered directly on a Compose Canvas (no GMS, low RAM).

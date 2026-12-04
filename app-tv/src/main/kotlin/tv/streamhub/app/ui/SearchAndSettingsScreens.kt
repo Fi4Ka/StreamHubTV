@@ -282,6 +282,7 @@ internal data class SettingsCallbacks(
     val onCycleChatOpacity: () -> Unit,
     val onCycleChatFontScale: () -> Unit,
     val onToggleStatsForNerds: () -> Unit,
+    val onToggleAutoFrameRate: () -> Unit,
     val onToggleCompanionServer: () -> Unit,
 )
 
@@ -308,60 +309,78 @@ internal fun SettingsScreen(
                 onToggle = callbacks.onToggleCompanionServer,
             )
         }
-        item {
-            SettingActionCard(
-                title = "Режим смайлов 7TV / BTTV / FFZ",
-                value = when (settings.emotePerformanceMode) {
-                    EmotePerformanceMode.ANIMATED -> "Анимированные (до ${settings.maxEmoteFps} FPS)"
-                    EmotePerformanceMode.STATIC -> "Статичные (экономия ОЗУ/CPU)"
-                    EmotePerformanceMode.DISABLED -> "Отключены"
-                },
-                onClick = callbacks.onCycleEmoteMode,
-            )
-        }
-        item {
-            SettingActionCard(
-                title = "Профиль буфера ExoPlayer (Media3)",
-                value = when (settings.bufferProfile) {
-                    PlayerBufferProfile.LOW_RAM_1_5GB -> "Слабая приставка (1.5–2 ГБ ОЗУ)"
-                    PlayerBufferProfile.BALANCED -> "Сбалансированный"
-                    PlayerBufferProfile.LOW_LATENCY -> "Минимальная задержка"
-                },
-                onClick = callbacks.onCycleBufferProfile,
-            )
-        }
-        item {
-            SettingActionCard(
-                title = "Режим отображения чата",
-                value = when (settings.chatDisplayMode) {
-                    ChatDisplayMode.OVERLAY -> "Оверлей"
-                    ChatDisplayMode.SIDEBAR -> "Боковая панель"
-                    ChatDisplayMode.HIDDEN -> "Скрыт"
-                },
-                onClick = callbacks.onCycleChatDisplayMode,
-            )
-        }
-        item {
-            SettingActionCard(
-                title = "Прозрачность чата",
-                value = "${(settings.chatOverlayOpacity * 100).toInt()}%",
-                onClick = callbacks.onCycleChatOpacity,
-            )
-        }
-        item {
-            SettingActionCard(
-                title = "Размер шрифта чата",
-                value = "${(settings.chatFontScale * 100).toInt()}%",
-                onClick = callbacks.onCycleChatFontScale,
-            )
-        }
-        item {
-            SettingActionCard(
-                title = "Статистика кадров (Stats for Nerds)",
-                value = if (settings.showStatsForNerds) "Включена" else "Выключена",
-                onClick = callbacks.onToggleStatsForNerds,
-            )
-        }
+        settingsOptionItems(settings = settings, callbacks = callbacks)
+    }
+}
+
+private fun androidx.compose.foundation.lazy.LazyListScope.settingsOptionItems(
+    settings: AppSettings,
+    callbacks: SettingsCallbacks,
+) {
+    item {
+        SettingActionCard(
+            title = "Режим смайлов 7TV / BTTV / FFZ",
+            value = when (settings.emotePerformanceMode) {
+                EmotePerformanceMode.ANIMATED -> "Анимированные (до ${settings.maxEmoteFps} FPS)"
+                EmotePerformanceMode.STATIC -> "Статичные (экономия ОЗУ/CPU)"
+                EmotePerformanceMode.DISABLED -> "Отключены"
+            },
+            onClick = callbacks.onCycleEmoteMode,
+        )
+    }
+    item {
+        SettingActionCard(
+            title = "Профиль буфера ExoPlayer (Media3)",
+            value = when (settings.bufferProfile) {
+                PlayerBufferProfile.LOW_RAM_1_5GB -> "Слабая приставка (1.5–2 ГБ ОЗУ)"
+                PlayerBufferProfile.BALANCED -> "Сбалансированный"
+                PlayerBufferProfile.LOW_LATENCY -> "Минимальная задержка"
+            },
+            onClick = callbacks.onCycleBufferProfile,
+        )
+    }
+    item {
+        SettingActionCard(
+            title = "Режим отображения чата",
+            value = when (settings.chatDisplayMode) {
+                ChatDisplayMode.OVERLAY -> "Оверлей"
+                ChatDisplayMode.SIDEBAR -> "Боковая панель"
+                ChatDisplayMode.HIDDEN -> "Скрыт"
+            },
+            onClick = callbacks.onCycleChatDisplayMode,
+        )
+    }
+    item {
+        SettingActionCard(
+            title = "Прозрачность чата",
+            value = "${(settings.chatOverlayOpacity * 100).toInt()}%",
+            onClick = callbacks.onCycleChatOpacity,
+        )
+    }
+    item {
+        SettingActionCard(
+            title = "Размер шрифта чата",
+            value = "${(settings.chatFontScale * 100).toInt()}%",
+            onClick = callbacks.onCycleChatFontScale,
+        )
+    }
+    item {
+        SettingActionCard(
+            title = "Статистика кадров (Stats for Nerds)",
+            value = if (settings.showStatsForNerds) "Включена" else "Выключена",
+            onClick = callbacks.onToggleStatsForNerds,
+        )
+    }
+    item {
+        SettingActionCard(
+            title = "Автофреймрейт (AFR)",
+            value = if (settings.autoFrameRateEnabled) {
+                "Включён (подстройка Гц ТВ)"
+            } else {
+                "Выключен"
+            },
+            onClick = callbacks.onToggleAutoFrameRate,
+        )
     }
 }
 

@@ -25,6 +25,7 @@ data class VideoQualityOption(
 data class PlayerStatsSnapshot(
     val resolution: String = "—",
     val fps: String = "—",
+    val videoFrameRateRaw: Float = 0f,
     val videoBitrateKbps: Int = 0,
     val videoCodec: String = "—",
     val audioCodec: String = "—",

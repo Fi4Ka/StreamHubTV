@@ -19,11 +19,16 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import tv.streamhub.core.domain.model.Channel
+import tv.streamhub.core.domain.model.PlatformAuthToken
 import tv.streamhub.core.domain.repository.AuthTokenRepository
 import tv.streamhub.core.domain.repository.FavoritesRepository
 import tv.streamhub.core.domain.repository.SettingsRepository
+
+private typealias ChatSenderHandler = suspend (Channel, String, PlatformAuthToken) -> Result<Unit>
 
 /**
  * Local Wi-Fi Ktor CIO companion server controller for Android TV.
@@ -39,8 +44,16 @@ class CompanionServerController(
 ) {
     private val lock = Any()
     private val secureRandom = SecureRandom()
+    private val silentHandler = CoroutineExceptionHandler { _, _ -> }
+    private val controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + silentHandler)
     private val activePin = AtomicReference("")
     private val activeLanIp = AtomicReference<String?>(null)
+    private val activeChannelRef = AtomicReference<CompanionActiveChannel?>(null)
+    private val chatSenderRef = AtomicReference<ChatSenderHandler> { channel, _, _ ->
+        Result.failure(
+            UnsupportedOperationException("Отправка чата не настроена для ${channel.platform.displayName}"),
+        )
+    }
     private var server: EmbeddedServer<*, *>? = null
 
     private val mutableState = MutableStateFlow(CompanionServerState(port = port))
@@ -48,6 +61,25 @@ class CompanionServerController(
 
     private val mutableCommands = MutableSharedFlow<CompanionRemoteCommand>(extraBufferCapacity = 16)
     val commands: SharedFlow<CompanionRemoteCommand> = mutableCommands.asSharedFlow()
+
+    private val wsHub = CompanionWsHub { count ->
+        mutableState.update { current ->
+            if (current.isRunning) current.copy(connectedClients = count) else current
+        }
+    }
+
+    fun setActiveChannel(active: CompanionActiveChannel?) {
+        val previous = activeChannelRef.getAndSet(active)
+        if (previous != active) {
+            controllerScope.launch {
+                wsHub.broadcastStateUpdated()
+            }
+        }
+    }
+
+    fun setChatSender(sender: suspend (Channel, String, PlatformAuthToken) -> Result<Unit>) {
+        chatSenderRef.set(sender)
+    }
 
     fun start() {
         synchronized(lock) {
@@ -114,7 +146,6 @@ class CompanionServerController(
     }
 
     private fun createCioEngine(pinGuard: PinGuard): EmbeddedServer<*, *> {
-        val silentHandler = CoroutineExceptionHandler { _, _ -> }
         val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + silentHandler)
         return engineScope.embeddedServer(
             factory = CIO,
@@ -122,6 +153,7 @@ class CompanionServerController(
             host = BIND_ALL_INTERFACES,
             parentCoroutineContext = silentHandler,
         ) {
+            attributes.put(CompanionWsHubAttrKey, wsHub)
             configureCompanionRouting(
                 favoritesRepository = favoritesRepository,
                 settingsRepository = settingsRepository,
@@ -129,11 +161,6 @@ class CompanionServerController(
                 sessionPinProvider = activePin::get,
                 loadWebAssetHtml = loadWebAssetHtml,
                 onRemoteCommand = { command -> mutableCommands.emit(command) },
-                onClientsCountChanged = { count ->
-                    mutableState.update { current ->
-                        if (current.isRunning) current.copy(connectedClients = count) else current
-                    }
-                },
                 onEventMessage = { message ->
                     mutableState.update { current ->
                         if (current.isRunning) current.copy(lastEventMessage = message) else current
@@ -142,6 +169,10 @@ class CompanionServerController(
                 pinGuard = pinGuard,
                 allowedLanIpProvider = activeLanIp::get,
                 serverPort = port,
+                activeChannelProvider = activeChannelRef::get,
+                onSendChatMessage = { channel, text, token ->
+                    chatSenderRef.get().invoke(channel, text, token)
+                },
             )
         }
     }
@@ -152,6 +183,7 @@ class CompanionServerController(
             server = null
             activePin.set("")
             activeLanIp.set(null)
+            wsHub.clear()
             mutableState.value = CompanionServerState(isRunning = false, port = port)
             runCatching {
                 activeServer?.stop(STOP_GRACE_MS, STOP_TIMEOUT_MS)

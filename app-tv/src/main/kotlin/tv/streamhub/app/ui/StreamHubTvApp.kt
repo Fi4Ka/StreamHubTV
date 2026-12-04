@@ -151,6 +151,7 @@ private fun StreamHubDestinationContent(
                 onCycleChatOpacity = viewModel::cycleChatOpacity,
                 onCycleChatFontScale = viewModel::cycleChatFontScale,
                 onToggleStatsForNerds = viewModel::toggleStatsForNerds,
+                onToggleAutoFrameRate = viewModel::toggleAutoFrameRate,
                 onToggleCompanionServer = viewModel::toggleCompanionServer,
             ),
         )

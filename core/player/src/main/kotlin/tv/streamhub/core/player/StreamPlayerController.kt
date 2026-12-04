@@ -106,6 +106,14 @@ class StreamPlayerController(
         ) {
             totalDroppedFrames += droppedFrames
         }
+
+        override fun onVideoInputFormatChanged(
+            eventTime: AnalyticsListener.EventTime,
+            format: androidx.media3.common.Format,
+            decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?,
+        ) {
+            mutableUiState.update { it.copy(stats = buildStatsSnapshot()) }
+        }
     }
 
     init {
@@ -306,10 +314,12 @@ class StreamPlayerController(
     private fun buildStatsSnapshot(): PlayerStatsSnapshot {
         val video = exoPlayer.videoFormat
         val audio = exoPlayer.audioFormat
+        val rawFrameRate = (video?.frameRate ?: 0f).takeIf { it.isFinite() && it > 0f } ?: 0f
         val bufferedMs = (exoPlayer.bufferedPosition - exoPlayer.currentPosition).coerceAtLeast(0L)
         return PlayerStatsSnapshot(
             resolution = formatResolution(video?.width ?: 0, video?.height ?: 0),
-            fps = formatFps(video?.frameRate ?: -1f),
+            fps = formatFps(rawFrameRate),
+            videoFrameRateRaw = rawFrameRate,
             videoBitrateKbps = (video?.bitrate ?: 0).coerceAtLeast(0) / 1000,
             videoCodec = video?.codecs ?: video?.sampleMimeType ?: "—",
             audioCodec = audio?.codecs ?: audio?.sampleMimeType ?: "—",

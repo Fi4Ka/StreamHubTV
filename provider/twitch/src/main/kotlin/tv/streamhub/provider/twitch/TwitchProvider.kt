@@ -18,6 +18,7 @@ import okhttp3.WebSocket
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.ChatMessage
 import tv.streamhub.core.domain.model.Platform
+import tv.streamhub.core.domain.model.PlatformAuthToken
 import tv.streamhub.core.domain.model.PlaybackSource
 import tv.streamhub.core.domain.model.StreamInfo
 import tv.streamhub.core.domain.provider.StreamPlatformProvider
@@ -90,6 +91,16 @@ class TwitchProvider(
 
     override fun observeChat(channel: Channel): Flow<ChatMessage> =
         chatClient.observeChat(channel)
+
+    override suspend fun sendChatMessage(
+        channel: Channel,
+        text: String,
+        authToken: PlatformAuthToken,
+    ): Result<Unit> = chatClient.sendChatMessage(
+        channel = channel,
+        text = text,
+        authToken = authToken,
+    )
 
     private suspend fun fetchSingleChannelLiveStream(login: String): StreamInfo? =
         runCatching {

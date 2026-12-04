@@ -33,4 +33,5 @@ data class AppSettings(
     val chatOverlayOpacity: Float = 0.72f,
     val chatFontScale: Float = 1.0f,
     val showStatsForNerds: Boolean = false,
+    val autoFrameRateEnabled: Boolean = false,
 )

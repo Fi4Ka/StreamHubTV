@@ -33,6 +33,7 @@ import tv.streamhub.core.domain.repository.FavoritesRepository
 import tv.streamhub.core.domain.repository.SettingsRepository
 import tv.streamhub.core.emotes.EmoteRegistry
 import tv.streamhub.core.emotes.InMemoryEmoteRegistry
+import tv.streamhub.feature.companion.CompanionActiveChannel
 import tv.streamhub.feature.companion.CompanionRemoteCommand
 import tv.streamhub.feature.companion.CompanionServerController
 import tv.streamhub.feature.companion.CompanionServerState
@@ -198,6 +199,7 @@ class StreamHubViewModel(
     }
 
     override fun onCleared() {
+        companionController?.setActiveChannel(null)
         companionController?.stop()
         super.onCleared()
     }
@@ -299,6 +301,7 @@ class StreamHubViewModel(
             categoryName = categoryName,
             isLoading = true,
         )
+        companionController?.setActiveChannel(CompanionActiveChannel(channel, title))
 
         val provider = providers.firstOrNull { it.platform == channel.platform }
         if (provider == null) {
@@ -345,6 +348,7 @@ class StreamHubViewModel(
         chatJob?.cancel()
         chatJob = null
         activePlayback.value = null
+        companionController?.setActiveChannel(null)
     }
 
     fun toggleFavorite(channel: Channel) {
@@ -453,6 +457,13 @@ fun StreamHubViewModel.toggleChatOverlay() {
     val enabled = !uiState.value.settings.chatOverlayEnabled
     viewModelScope.launch {
         settingsRepository.setChatOverlayEnabled(enabled)
+    }
+}
+
+fun StreamHubViewModel.toggleAutoFrameRate() {
+    val enabled = !uiState.value.settings.autoFrameRateEnabled
+    viewModelScope.launch {
+        settingsRepository.setAutoFrameRateEnabled(enabled)
     }
 }
 

@@ -126,3 +126,10 @@ internal data class KickPusherSubscribeFrameDto(
     val event: String,
     val data: KickPusherSubscribeDataDto,
 )
+
+@Serializable
+internal data class KickSendChatRequestDto(
+    @SerialName("broadcaster_user_id") val broadcasterUserId: Long,
+    val content: String,
+    val type: String,
+)

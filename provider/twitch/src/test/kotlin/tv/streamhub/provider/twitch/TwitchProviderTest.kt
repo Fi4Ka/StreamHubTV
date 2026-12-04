@@ -26,6 +26,7 @@ import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.ChatMessage
 import tv.streamhub.core.domain.model.EmoteProvider
 import tv.streamhub.core.domain.model.Platform
+import tv.streamhub.core.domain.model.PlatformAuthToken
 import tv.streamhub.core.domain.model.StreamProtocol
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
@@ -264,6 +265,163 @@ class TwitchProviderTest {
             delay(1)
             assertTrue(activeSocket.closed)
         }
+
+    @Test
+    fun `TwitchIrcSendCodec strips CRLF injection, normalizes oauth prefix, and enforces limits`() {
+        val channel = Channel(
+            id = "bratishkinoff",
+            platform = Platform.TWITCH,
+            slug = "#Bratishkinoff\r\nJOIN #evil",
+            displayName = "Bratishkinoff",
+        )
+        val params = TwitchIrcSendCodec.validateParams(
+            channel = channel,
+            rawText = "  Привет чат!\r\nPRIVMSG #evil :pwned\u0000  ",
+            authToken = PlatformAuthToken(
+                platform = Platform.TWITCH,
+                token = "  oauth:abc123token\r\n  ",
+                username = "  My_Nick\r\n  ",
+            ),
+        )
+
+        assertEquals("bratishkinoffjoin#evil", params.login)
+        assertEquals("my_nick", params.nick)
+        assertEquals("abc123token", params.cleanToken)
+        assertEquals("Привет чат!PRIVMSG #evil :pwned", params.sanitizedText)
+        assertFalse(params.sanitizedText.contains('\r'))
+        assertFalse(params.sanitizedText.contains('\n'))
+
+        assertEquals("PASS oauth:abc123token", TwitchIrcSendCodec.buildPassFrame(params.cleanToken))
+        assertEquals("NICK my_nick", TwitchIrcSendCodec.buildNickFrame(params.nick))
+        assertEquals(
+            "PRIVMSG #bratishkinoff :Привет чат!PRIVMSG #evil :pwned",
+            TwitchIrcSendCodec.buildPrivMsgFrame("bratishkinoff", params.sanitizedText),
+        )
+
+        // Blank username falls back to streamhub_user
+        assertEquals("streamhub_user", TwitchIrcSendCodec.sanitizeIrcNick("   "))
+
+        // Reject blank, >500 chars, and blank/injected tokens
+        val validToken = PlatformAuthToken(platform = Platform.TWITCH, token = "tok123")
+        val cleanChannel = channel.copy(slug = "bratishkinoff")
+        assertTrue(runCatching { TwitchIrcSendCodec.validateParams(cleanChannel, " \r\n ", validToken) }.isFailure)
+        assertTrue(
+            runCatching {
+                TwitchIrcSendCodec.validateParams(cleanChannel, "a".repeat(501), validToken)
+            }.isFailure,
+        )
+        assertTrue(
+            runCatching {
+                TwitchIrcSendCodec.validateParams(
+                    cleanChannel,
+                    "hi",
+                    PlatformAuthToken(Platform.TWITCH, "oauth:   "),
+                )
+            }.isFailure,
+        )
+        assertTrue(
+            runCatching {
+                TwitchIrcSendCodec.validateParams(
+                    cleanChannel,
+                    "hi",
+                    PlatformAuthToken(Platform.TWITCH, "tok with space"),
+                )
+            }.isFailure,
+        )
+    }
+
+    @Test
+    fun `sendChatMessage authenticates over WS, waits for 001, sends sanitized PRIVMSG, and closes cleanly`() =
+        runTest {
+            val wsFactory = FakeWebSocketFactory { ws, listener, request ->
+                val openResponse = Response.Builder()
+                    .request(request)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(101)
+                    .message("Switching Protocols")
+                    .build()
+                listener.onOpen(ws, openResponse)
+                listener.onMessage(ws, "PING :tmi.twitch.tv\r\n")
+                listener.onMessage(ws, ":tmi.twitch.tv 001 streamhub_user :Welcome, GLHF!\r\n")
+            }
+            val client = TwitchIrcChatClient(
+                webSocketFactory = wsFactory,
+                sendSettleDelayMs = 10L,
+            )
+            val channel = Channel(
+                id = "bratishkinoff",
+                platform = Platform.TWITCH,
+                slug = "bratishkinoff",
+                displayName = "bratishkinoff",
+            )
+            val token = PlatformAuthToken(
+                platform = Platform.TWITCH,
+                token = "oauth:secret_token_777",
+                username = "",
+            )
+
+            val result = client.sendChatMessage(channel, "Kappa\r\nJOIN #hack", token)
+            assertTrue(result.isSuccess)
+
+            val socket = wsFactory.createdSockets.single()
+            assertEquals("PASS oauth:secret_token_777", socket.sentFrames[0])
+            assertEquals("NICK streamhub_user", socket.sentFrames[1])
+            assertEquals("PONG :tmi.twitch.tv", socket.sentFrames[2])
+            assertEquals("PRIVMSG #bratishkinoff :KappaJOIN #hack", socket.sentFrames[3])
+            assertTrue(socket.closed)
+        }
+
+    @Test
+    fun `sendChatMessage fails cleanly on auth failure NOTICE and on 8s timeout while closing WS`() = runTest {
+        val channel = Channel(
+            id = "bratishkinoff",
+            platform = Platform.TWITCH,
+            slug = "bratishkinoff",
+            displayName = "bratishkinoff",
+        )
+        val badToken = PlatformAuthToken(platform = Platform.TWITCH, token = "bad_oauth", username = "viewer")
+
+        // Case 1: Login authentication failed NOTICE
+        val authFailFactory = FakeWebSocketFactory { ws, listener, request ->
+            val openResponse = Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(101)
+                .message("Switching Protocols")
+                .build()
+            listener.onOpen(ws, openResponse)
+            listener.onMessage(ws, ":tmi.twitch.tv NOTICE * :Login authentication failed\r\n")
+        }
+        val authFailClient = TwitchIrcChatClient(webSocketFactory = authFailFactory, sendSettleDelayMs = 0L)
+        val authFailRes = authFailClient.sendChatMessage(channel, "Привет", badToken)
+        assertTrue(authFailRes.isFailure)
+        assertTrue(authFailRes.exceptionOrNull()?.message.orEmpty().contains("авторизации"))
+        assertTrue(authFailFactory.createdSockets.single().closed)
+
+        // Case 2: Server never sends 001 -> times out after 8_000ms and closes WS
+        val hangingFactory = FakeWebSocketFactory { ws, listener, request ->
+            val openResponse = Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(101)
+                .message("Switching Protocols")
+                .build()
+            listener.onOpen(ws, openResponse)
+        }
+        val provider = TwitchProvider(webSocketFactory = hangingFactory)
+        var timeoutResult: Result<Unit>? = null
+        val job = launch {
+            timeoutResult = provider.sendChatMessage(channel, "Привет", badToken)
+        }
+        advanceTimeBy(8_001L)
+        runCurrent()
+        job.join()
+
+        val resolvedTimeout = requireNotNull(timeoutResult)
+        assertTrue(resolvedTimeout.isFailure)
+        assertTrue(resolvedTimeout.exceptionOrNull()?.message.orEmpty().contains("время ожидания"))
+        assertTrue(hangingFactory.createdSockets.single().closed)
+    }
 
     private fun loadFixture(name: String): String =
         requireNotNull(javaClass.classLoader?.getResourceAsStream(name)) {

@@ -64,3 +64,8 @@
 - [x] `:provider:twitch`: HLS (GQL/Usher), поиск, проверка онлайна, анонимный IRCv3 WebSocket чат (`docs/references/twitch-gql-irc.md`)
 - [x] `:provider:kick`: каталог, поиск, HLS воспроизведение и Pusher WebSocket чат через публичные API (`docs/references/kick-api.md`)
 - [x] `:app-tv` + P1/P2: параллельный `supervisorScope` опрос площадок, объединённая лента с бейджами и фильтрами (VK / Twitch / Kick), батчинг чата 150ms, авто-Low-RAM Media3 (`12 МБ` буфер + `1080p60/30`), auto-hide HUD 5с, R8 `assembleRelease` + `lintDebug` в CI
+
+### Фаза 5. Отправка чата со смартфона + Автофреймрейт (AFR)
+- [x] `:provider:vkvideo`, `:provider:twitch`, `:provider:kick`: `sendChatMessage(...)` с защитой от CRLF/JSON-инъекций и маппингом ошибок
+- [x] `:feature:companion`: `activeChannel` в `/api/state`, `POST /api/chat/send` (PIN + Host/Origin + лимит 500 символов) и карточка «Написать в чат ТВ» в `assets/companion/index.html`
+- [x] `:core:player` + `:app-tv`: SmartTube-стиль **AFR** (`DisplayRefreshMatcher` + `AutoFrameRateApplier` без понижения разрешения, авто-восстановление при выходе из плеера, переключатель в Настройках и строка `AFR` в Stats for Nerds)

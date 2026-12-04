@@ -9,10 +9,19 @@ import tv.streamhub.core.domain.model.AppSettings
 import tv.streamhub.core.domain.model.FavoriteChannel
 
 @Serializable
+internal data class CompanionActiveChannelDto(
+    val platform: String,
+    val slug: String,
+    val displayName: String,
+    val title: String,
+)
+
+@Serializable
 internal data class CompanionStateResponse(
     val favorites: List<FavoriteChannel>,
     val settings: AppSettings,
     val tokens: Map<String, MaskedTokenStatusDto>,
+    val activeChannel: CompanionActiveChannelDto? = null,
 )
 
 @Serializable
@@ -57,6 +66,16 @@ internal data class RemoteOpenRequest(
 )
 
 @Serializable
+internal data class SendChatRequest(
+    val text: String = "",
+)
+
+@Serializable
+internal data class SendChatResponse(
+    val sent: Boolean = true,
+)
+
+@Serializable
 internal data class ImportBackupResponse(
     val importedFavorites: Int,
 )
@@ -85,6 +104,11 @@ internal class CompanionWsHub(
     fun unregister(session: WebSocketSession) {
         sessions.remove(session)
         onClientsCountChanged(sessions.size)
+    }
+
+    fun clear() {
+        sessions.clear()
+        onClientsCountChanged(0)
     }
 
     suspend fun broadcastStateUpdated() {

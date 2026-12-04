@@ -44,6 +44,7 @@ class DataStoreSettingsRepository(
                 chatOverlayOpacity = prefs[KEY_CHAT_OPACITY] ?: defaults.chatOverlayOpacity,
                 chatFontScale = prefs[KEY_CHAT_FONT_SCALE] ?: defaults.chatFontScale,
                 showStatsForNerds = prefs[KEY_STATS_FOR_NERDS] ?: defaults.showStatsForNerds,
+                autoFrameRateEnabled = prefs[KEY_AUTO_FRAME_RATE] ?: defaults.autoFrameRateEnabled,
             )
         }
 
@@ -78,6 +79,10 @@ class DataStoreSettingsRepository(
         context.streamHubSettingsDataStore.edit { it[KEY_STATS_FOR_NERDS] = enabled }
     }
 
+    override suspend fun setAutoFrameRateEnabled(enabled: Boolean) {
+        context.streamHubSettingsDataStore.edit { it[KEY_AUTO_FRAME_RATE] = enabled }
+    }
+
     override suspend fun updateSettings(settings: AppSettings) {
         context.streamHubSettingsDataStore.edit { prefs ->
             prefs[KEY_EMOTE_MODE] = settings.emotePerformanceMode.name
@@ -88,6 +93,7 @@ class DataStoreSettingsRepository(
             prefs[KEY_CHAT_OPACITY] = settings.chatOverlayOpacity.coerceIn(0.2f, 0.95f)
             prefs[KEY_CHAT_FONT_SCALE] = settings.chatFontScale.coerceIn(0.8f, 1.5f)
             prefs[KEY_STATS_FOR_NERDS] = settings.showStatsForNerds
+            prefs[KEY_AUTO_FRAME_RATE] = settings.autoFrameRateEnabled
         }
     }
 
@@ -119,5 +125,6 @@ class DataStoreSettingsRepository(
         val KEY_CHAT_OPACITY = floatPreferencesKey("chat_opacity")
         val KEY_CHAT_FONT_SCALE = floatPreferencesKey("chat_font_scale")
         val KEY_STATS_FOR_NERDS = booleanPreferencesKey("stats_for_nerds")
+        val KEY_AUTO_FRAME_RATE = booleanPreferencesKey("auto_frame_rate")
     }
 }

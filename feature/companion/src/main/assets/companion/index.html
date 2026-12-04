@@ -267,6 +267,30 @@
       color: var(--muted);
     }
 
+    .badge.warn {
+      border-color: var(--warning);
+      color: #e3b341;
+    }
+
+    .chat-active-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .chat-channel-name {
+      font-weight: 650;
+    }
+
+    .chat-stream-title {
+      font-size: 13px;
+      color: var(--muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
     .fav-actions {
       display: flex;
       gap: 6px;
@@ -364,6 +388,17 @@
       </div>
     </section>
 
+    <section id="chatCard" class="card">
+      <h2>Написать в чат ТВ</h2>
+      <div id="chatChannelInfo" class="col">
+        <p class="hint">Откройте любой стрим на ТВ, чтобы отправлять сообщения в чат.</p>
+      </div>
+      <form id="chatForm" class="row" style="display: none;">
+        <input id="chatInput" type="text" maxlength="500" placeholder="Сообщение в чат (до 500 символов)">
+        <button id="chatSendBtn" type="submit">Отправить</button>
+      </form>
+    </section>
+
     <section class="card">
       <h2>Поиск на ТВ с телефона</h2>
       <p class="hint">Открывает экран поиска на ТВ и сразу запускает запрос.</p>
@@ -416,14 +451,18 @@
   <script>
     (function () {
       const PLATFORMS = [
-        { id: "VK_VIDEO", label: "VK Видео Live" },
-        { id: "TWITCH", label: "Twitch" },
-        { id: "KICK", label: "Kick" }
+        { id: "VK_VIDEO", label: "VK Видео Live", shortBadge: "VK" },
+        { id: "TWITCH", label: "Twitch", shortBadge: "TTV" },
+        { id: "KICK", label: "Kick", shortBadge: "KICK" }
       ];
 
       const pinInput = document.getElementById("pinInput");
       const pinCard = document.getElementById("pinCard");
       const savePinBtn = document.getElementById("savePinBtn");
+      const chatChannelInfo = document.getElementById("chatChannelInfo");
+      const chatForm = document.getElementById("chatForm");
+      const chatInput = document.getElementById("chatInput");
+      const chatSendBtn = document.getElementById("chatSendBtn");
       const wsPill = document.getElementById("wsPill");
       const wsText = document.getElementById("wsText");
       const searchForm = document.getElementById("searchForm");
@@ -482,6 +521,11 @@
         return found ? found.label : platformId;
       }
 
+      function platformShortBadge(platformId) {
+        const found = PLATFORMS.find(function (p) { return p.id === platformId; });
+        return found ? found.shortBadge : platformId;
+      }
+
       async function apiFetch(path, options) {
         const opts = Object.assign({}, options || {});
         const headers = Object.assign({}, opts.headers || {});
@@ -503,6 +547,7 @@
 
       async function loadState() {
         if (!currentPin) {
+          renderChatCard(null, {});
           favoritesList.innerHTML = '<p class="hint">Введите PIN-код с экрана ТВ для загрузки.</p>';
           renderTokens({});
           return;
@@ -513,11 +558,38 @@
             throw new Error("Ошибка загрузки состояния (" + res.status + ")");
           }
           const data = await res.json();
+          const tokensMap = data.tokens || {};
+          renderChatCard(data.activeChannel || null, tokensMap);
           renderFavorites(data.favorites || []);
-          renderTokens(data.tokens || {});
+          renderTokens(tokensMap);
         } catch (err) {
           showToast(err.message || "Не удалось загрузить состояние ТВ", true);
         }
+      }
+
+      function renderChatCard(activeChannel, tokensMap) {
+        if (!activeChannel) {
+          chatChannelInfo.innerHTML = '<p class="hint">Откройте любой стрим на ТВ, чтобы отправлять сообщения в чат.</p>';
+          chatForm.style.display = "none";
+          return;
+        }
+        const badge = escapeHtml(platformShortBadge(activeChannel.platform));
+        const name = escapeHtml(activeChannel.displayName || activeChannel.slug || "");
+        const title = escapeHtml(activeChannel.title || "");
+        const tokenInfo = (tokensMap && tokensMap[activeChannel.platform]) || {};
+        const tokenReady = Boolean(tokenInfo.configured);
+        const tokenPill = tokenReady
+          ? '<span class="badge ok">Токен готов</span>'
+          : '<span class="badge warn">Нужен токен — настройте ниже</span>';
+
+        chatChannelInfo.innerHTML =
+          '<div class="chat-active-meta">' +
+            '<span class="badge">' + badge + '</span>' +
+            '<span class="chat-channel-name">' + name + '</span>' +
+            tokenPill +
+          '</div>' +
+          (title ? '<div class="chat-stream-title">' + title + '</div>' : '');
+        chatForm.style.display = "flex";
       }
 
       function renderFavorites(favorites) {
@@ -647,6 +719,41 @@
         loadState();
         connectWebSocket();
         showToast(currentPin ? "PIN обновлён" : "Введите PIN-код", !currentPin);
+      });
+
+      chatForm.addEventListener("submit", async function (e) {
+        e.preventDefault();
+        const msg = chatInput.value.trim();
+        if (!msg) {
+          showToast("Введите сообщение", true);
+          return;
+        }
+        chatSendBtn.disabled = true;
+        chatInput.disabled = true;
+        try {
+          const res = await apiFetch("/api/chat/send", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ text: msg })
+          });
+          if (!res.ok) {
+            const rawErr = await res.text();
+            let errMsg = rawErr;
+            try {
+              const parsed = JSON.parse(rawErr);
+              if (parsed && parsed.error) errMsg = parsed.error;
+            } catch (_) {}
+            throw new Error(errMsg || "Не удалось отправить сообщение (" + res.status + ")");
+          }
+          chatInput.value = "";
+          showToast("Сообщение отправлено в чат", false);
+        } catch (err) {
+          showToast(err.message || "Ошибка отправки сообщения", true);
+        } finally {
+          chatSendBtn.disabled = false;
+          chatInput.disabled = false;
+          chatInput.focus();
+        }
       });
 
       searchForm.addEventListener("submit", async function (e) {
