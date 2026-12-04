@@ -228,29 +228,29 @@ internal fun EmptyStateTvCard(
         onClick = onClick,
         modifier = Modifier
             .width(300.dp)
-            .height(156.dp),
+            .height(116.dp),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.surface)
-                .padding(16.dp),
+                .padding(12.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
             PlatformBadgeChip(text = badgeText, accentColor = badgeColor)
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     text = title,
                     color = MaterialTheme.colorScheme.onSurface,
-                    fontSize = 17.sp,
+                    fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                 )
                 Text(
                     text = description,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 13.sp,
-                    maxLines = 3,
+                    fontSize = 12.sp,
+                    maxLines = 2,
                 )
             }
         }

@@ -1,7 +1,8 @@
 # Keep rules for StreamHub TV (Release R8)
 
-# Kotlinx Serialization
--keepattributes *Annotation*, InnerClasses
+# Kotlinx Serialization & Generic Signatures (required by Ktor 3 TypeInfo/AttributeKey)
+-keepattributes Signature, InnerClasses, EnclosingMethod, *Annotation*
+-keep class kotlin.Metadata { *; }
 -dontnote kotlinx.serialization.AnnotationsKt
 -keepclassmembers class kotlinx.serialization.json.** {
     *** Companion;
@@ -17,8 +18,10 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 
-# Ktor CIO & Coroutines
+# Ktor CIO, EmbeddedServer reflection (KTOR-7298) & Coroutines
 -keep class io.ktor.** { *; }
+-keep class tv.streamhub.feature.companion.** { *; }
+-keep class kotlin.reflect.** { *; }
 -dontwarn io.ktor.**
 -dontwarn kotlinx.coroutines.**
 -keepnames class kotlinx.coroutines.internal.MainDispatcherFactory {}
