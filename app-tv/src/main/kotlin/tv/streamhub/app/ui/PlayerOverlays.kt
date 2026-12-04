@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -53,6 +52,10 @@ internal fun QuickReactionBar(
     val chips = remember(emoteCodes) {
         (DEFAULT_QUICK_REACTIONS + emoteCodes.take(8)).distinct()
     }
+    val initialFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        runCatching { initialFocus.requestFocus() }
+    }
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -67,13 +70,16 @@ internal fun QuickReactionBar(
             fontWeight = FontWeight.Medium,
         )
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(chips) { label ->
-                Button(onClick = { onSendReaction(label) }) {
+            items(chips.size) { index ->
+                val label = chips[index]
+                val btnModifier = if (index == 0) Modifier.focusRequester(initialFocus) else Modifier
+                Button(onClick = { onSendReaction(label) }, modifier = btnModifier) {
                     Text(text = label)
                 }
             }
             item {
-                Button(onClick = onDismiss) {
+                val dismissModifier = if (chips.isEmpty()) Modifier.focusRequester(initialFocus) else Modifier
+                Button(onClick = onDismiss, modifier = dismissModifier) {
                     Text(text = "Скрыть")
                 }
             }
@@ -89,6 +95,24 @@ internal fun nextSleepTimerSeconds(currentRemainingSec: Int): Int {
     }
     val nextMinutes = SLEEP_TIMER_PRESETS_MIN.firstOrNull { it > currentMinutes } ?: 0
     return nextMinutes * SECONDS_PER_MINUTE
+}
+
+internal fun computeSleepRemainingSeconds(
+    deadlineEpochMs: Long?,
+    nowEpochMs: Long = System.currentTimeMillis(),
+): Int {
+    val deadline = deadlineEpochMs ?: return 0
+    val remainingMs = (deadline - nowEpochMs).coerceAtLeast(0L)
+    return ((remainingMs + 999L) / 1_000L).toInt()
+}
+
+internal fun cycleSleepDeadlineEpochMs(
+    currentDeadlineEpochMs: Long?,
+    nowEpochMs: Long = System.currentTimeMillis(),
+): Long? {
+    val currentRemaining = computeSleepRemainingSeconds(currentDeadlineEpochMs, nowEpochMs)
+    val nextSec = nextSleepTimerSeconds(currentRemaining)
+    return if (nextSec <= 0) null else nowEpochMs + nextSec * 1_000L
 }
 
 internal fun formatSleepCountdown(remainingSec: Int): String {

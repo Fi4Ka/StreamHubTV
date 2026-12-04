@@ -1,5 +1,6 @@
 package tv.streamhub.app.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,7 +18,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -33,9 +37,13 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Tab
 import androidx.tv.material3.TabRow
 import androidx.tv.material3.Text
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import tv.streamhub.app.system.GitHubReleaseUpdater
 import tv.streamhub.core.chatui.ChatEmoteImageLoaders
+
+private const val EXIT_CONFIRM_TIMEOUT_MS = 2_500L
 
 @Composable
 fun StreamHubTvApp(
@@ -93,29 +101,94 @@ fun StreamHubTvApp(
         return
     }
 
+    StreamHubBrowseShell(
+        state = state,
+        viewModel = viewModel,
+        liveHubListState = liveHubListState,
+        tabFocusRequesters = tabFocusRequesters,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun StreamHubBrowseShell(
+    state: StreamHubUiState,
+    viewModel: StreamHubViewModel,
+    liveHubListState: LazyListState,
+    tabFocusRequesters: List<FocusRequester>,
+    modifier: Modifier = Modifier,
+) {
+    val coroutineScope = rememberCoroutineScope()
+    var exitConfirmArmed by remember { mutableStateOf(false) }
+
+    LaunchedEffect(exitConfirmArmed) {
+        if (exitConfirmArmed) {
+            delay(EXIT_CONFIRM_TIMEOUT_MS)
+            exitConfirmArmed = false
+        }
+    }
+    LaunchedEffect(state.selectedDestination) {
+        exitConfirmArmed = false
+    }
     LaunchedEffect(Unit) {
         runCatching { tabFocusRequesters[state.selectedDestination.ordinal].requestFocus() }
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .padding(horizontal = 40.dp, vertical = 28.dp),
-    ) {
-        TvTopNavigationBar(
-            selected = state.selectedDestination,
-            tabFocusRequesters = tabFocusRequesters,
-            onSelect = viewModel::selectDestination,
-        )
+    val interceptRootBack = state.selectedDestination != TvDestination.LIVE ||
+        liveHubListState.firstVisibleItemIndex > 0 ||
+        !exitConfirmArmed
 
-        Spacer(modifier = Modifier.height(24.dp))
+    BackHandler(enabled = interceptRootBack) {
+        when {
+            state.selectedDestination != TvDestination.LIVE -> {
+                viewModel.selectDestination(TvDestination.LIVE)
+                runCatching { tabFocusRequesters[TvDestination.LIVE.ordinal].requestFocus() }
+            }
+            liveHubListState.firstVisibleItemIndex > 0 -> {
+                coroutineScope.launch {
+                    liveHubListState.animateScrollToItem(0)
+                    runCatching { tabFocusRequesters[TvDestination.LIVE.ordinal].requestFocus() }
+                }
+            }
+            else -> exitConfirmArmed = true
+        }
+    }
 
-        StreamHubDestinationContent(
-            state = state,
-            viewModel = viewModel,
-            liveHubListState = liveHubListState,
-        )
+    Box(modifier = modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .padding(horizontal = 40.dp, vertical = 28.dp),
+        ) {
+            TvTopNavigationBar(
+                selected = state.selectedDestination,
+                tabFocusRequesters = tabFocusRequesters,
+                onSelect = viewModel::selectDestination,
+            )
+
+            Spacer(modifier = Modifier.height(24.dp))
+
+            StreamHubDestinationContent(
+                state = state,
+                viewModel = viewModel,
+                liveHubListState = liveHubListState,
+            )
+        }
+
+        if (exitConfirmArmed) {
+            val exitHint = if (state.companion.isRunning) {
+                "QR-Компаньон активен • нажмите «Назад» ещё раз для выхода"
+            } else {
+                "Нажмите «Назад» ещё раз для выхода из StreamHub TV"
+            }
+            PlayerStatusBadge(
+                text = exitHint,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 28.dp),
+            )
+        }
     }
 }
 
@@ -194,7 +267,7 @@ private fun SettingsDestinationHost(
         settings = state.settings,
         companion = state.companion,
         otaState = otaState,
-        currentVersionName = viewModel.otaUpdater?.currentVersionName ?: "0.9.0",
+        currentVersionName = viewModel.otaUpdater?.currentVersionName ?: "0.9.1",
         callbacks = SettingsCallbacks(
             onCycleEmoteMode = viewModel::cycleEmotePerformanceMode,
             onCycleBufferProfile = viewModel::cycleBufferProfile,

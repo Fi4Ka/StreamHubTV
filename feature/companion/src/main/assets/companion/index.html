@@ -535,8 +535,15 @@
       const tokensContainer = document.getElementById("tokensContainer");
       const toastEl = document.getElementById("toast");
 
+      const PIN_STORAGE_KEY = "streamhub_companion_pin";
       const urlParams = new URLSearchParams(location.search);
-      let currentPin = (urlParams.get("pin") || "").trim();
+      const urlPin = (urlParams.get("pin") || "").trim();
+      let storedPin = "";
+      try { storedPin = (sessionStorage.getItem(PIN_STORAGE_KEY) || "").trim(); } catch (_) {}
+      let currentPin = urlPin || storedPin;
+      if (currentPin) {
+        try { sessionStorage.setItem(PIN_STORAGE_KEY, currentPin); } catch (_) {}
+      }
       if (urlParams.has("pin") && window.history && typeof window.history.replaceState === "function") {
         window.history.replaceState(null, "", "/");
       }
@@ -701,30 +708,43 @@
       }
 
       function renderTokens(tokensMap) {
-        tokensContainer.innerHTML = PLATFORMS.map(function (p) {
+        const hasCards = tokensContainer.querySelectorAll(".token-card").length === PLATFORMS.length;
+        if (!hasCards) {
+          tokensContainer.innerHTML = PLATFORMS.map(function (p) {
+            return (
+              '<div class="token-card" data-platform="' + p.id + '">' +
+                '<div class="token-head">' +
+                  '<span class="token-title">' + escapeHtml(p.label) + '</span>' +
+                  '<span class="badge off">Не задан</span>' +
+                '</div>' +
+                '<input type="password" class="token-value" placeholder="Токен авторизации">' +
+                '<input type="text" class="token-user" value="" placeholder="Никнейм (необязательно)">' +
+                '<div class="row">' +
+                  '<button type="button" class="small success" data-token-action="save" data-platform="' + p.id + '">Сохранить</button>' +
+                  '<button type="button" class="small secondary" data-token-action="clear" data-platform="' + p.id + '">Очистить</button>' +
+                '</div>' +
+              '</div>'
+            );
+          }).join("");
+        }
+        PLATFORMS.forEach(function (p) {
+          const card = tokensContainer.querySelector('.token-card[data-platform="' + p.id + '"]');
+          if (!card) return;
           const info = tokensMap[p.id] || {};
           const configured = Boolean(info.configured);
-          const username = info.username ? escapeHtml(info.username) : "";
-          const badgeClass = configured ? "badge ok" : "badge off";
-          const statusText = configured
-            ? ("Сохранён" + (username ? " (" + username + ")" : ""))
-            : "Не задан";
-
-          return (
-            '<div class="token-card" data-platform="' + p.id + '">' +
-              '<div class="token-head">' +
-                '<span class="token-title">' + escapeHtml(p.label) + '</span>' +
-                '<span class="' + badgeClass + '">' + statusText + '</span>' +
-              '</div>' +
-              '<input type="password" class="token-value" placeholder="Токен авторизации">' +
-              '<input type="text" class="token-user" value="' + username + '" placeholder="Никнейм (необязательно)">' +
-              '<div class="row">' +
-                '<button type="button" class="small success" data-token-action="save" data-platform="' + p.id + '">Сохранить</button>' +
-                '<button type="button" class="small secondary" data-token-action="clear" data-platform="' + p.id + '">Очистить</button>' +
-              '</div>' +
-            '</div>'
-          );
-        }).join("");
+          const username = info.username || "";
+          const badge = card.querySelector(".token-head .badge");
+          if (badge) {
+            badge.className = configured ? "badge ok" : "badge off";
+            badge.textContent = configured
+              ? ("Сохранён" + (username ? " (" + username + ")" : ""))
+              : "Не задан";
+          }
+          const userInput = card.querySelector(".token-user");
+          if (userInput && document.activeElement !== userInput && !userInput.value) {
+            userInput.value = username;
+          }
+        });
       }
 
       function connectWebSocket() {
@@ -789,6 +809,10 @@
 
       savePinBtn.addEventListener("click", function () {
         currentPin = pinInput.value.trim();
+        try {
+          if (currentPin) sessionStorage.setItem(PIN_STORAGE_KEY, currentPin);
+          else sessionStorage.removeItem(PIN_STORAGE_KEY);
+        } catch (_) {}
         updatePinCardVisibility();
         loadState();
         connectWebSocket();

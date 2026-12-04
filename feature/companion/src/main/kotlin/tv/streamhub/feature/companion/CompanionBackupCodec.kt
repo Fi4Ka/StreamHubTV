@@ -69,7 +69,7 @@ object CompanionBackupCodec {
         if (validFavorites.isNotEmpty()) {
             favoritesRepository.addFavorites(validFavorites)
         }
-        settingsRepository.updateSettings(sanitizedSettings)
+        settingsRepository.updateSettings { sanitizedSettings }
         return backup.copy(
             favorites = validFavorites,
             settings = sanitizedSettings,

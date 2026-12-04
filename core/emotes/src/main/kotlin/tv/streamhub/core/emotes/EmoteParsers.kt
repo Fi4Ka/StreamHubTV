@@ -155,10 +155,13 @@ private fun mapSevenTvEmote(dto: SevenTvActiveEmoteDto): Emote? {
     if (code.isEmpty() || id.isEmpty()) return null
 
     val host = dto.data?.host
+    val files = host?.files.orEmpty()
     val baseHostUrl = normalizeHttpsUrl(host?.url.orEmpty()).trimEnd('/')
         .ifBlank { "https://cdn.7tv.app/emote/$id" }
-    val selectedFile = selectSevenTvFile(host?.files.orEmpty())
+    val selectedFile = selectSevenTvFile(files)
     val fileName = selectedFile?.name?.takeIf { it.isNotBlank() } ?: "2x.webp"
+    val staticFile = selectSevenTvStaticFile(files)
+    val staticUrl = staticFile?.name?.takeIf { it.isNotBlank() }?.let { "$baseHostUrl/$it" }
     val aspectRatio = computeAspectRatio(selectedFile?.width ?: 0, selectedFile?.height ?: 0)
     val isZeroWidth = (dto.flags and SEVENTV_ACTIVE_ZERO_WIDTH_FLAG) != 0 ||
         ((dto.data?.flags ?: 0) and SEVENTV_DATA_ZERO_WIDTH_FLAG) != 0
@@ -171,6 +174,7 @@ private fun mapSevenTvEmote(dto: SevenTvActiveEmoteDto): Emote? {
         isAnimated = dto.data?.animated == true,
         isZeroWidth = isZeroWidth,
         aspectRatio = aspectRatio,
+        staticImageUrl = staticUrl,
     )
 }
 
@@ -186,17 +190,28 @@ private fun selectSevenTvFile(files: List<SevenTvFileDto>): SevenTvFileDto? {
         ?: valid.firstOrNull()
 }
 
+private fun selectSevenTvStaticFile(files: List<SevenTvFileDto>): SevenTvFileDto? {
+    if (files.isEmpty()) return null
+    val valid = files.filter { it.name.isNotBlank() }
+    return valid.firstOrNull { it.name == "2x_static.webp" }
+        ?: valid.firstOrNull { it.name == "1x_static.webp" }
+        ?: valid.firstOrNull { it.name == "2x.png" }
+}
+
 private fun mapBttvEmote(dto: BttvEmoteDto): Emote? {
     val id = dto.id.trim()
     val code = dto.code.trim()
     if (id.isEmpty() || code.isEmpty()) return null
+    val animated = dto.animated || dto.imageType.equals("gif", ignoreCase = true)
+    val primaryUrl = "https://cdn.betterttv.net/emote/$id/2x.webp"
     return Emote(
         id = id,
         code = code,
         provider = EmoteProvider.BTTV,
-        imageUrl = "https://cdn.betterttv.net/emote/$id/2x.webp",
-        isAnimated = dto.animated || dto.imageType.equals("gif", ignoreCase = true),
+        imageUrl = primaryUrl,
+        isAnimated = animated,
         isZeroWidth = dto.modifier,
+        staticImageUrl = if (animated) "https://cdn.betterttv.net/emote/$id/static/2x.webp" else primaryUrl,
     )
 }
 
@@ -209,6 +224,9 @@ private fun mapFfzEmote(dto: FfzEmoticonDto): Emote? {
     val chosenRaw = animatedRaw?.takeIf { it.isNotBlank() } ?: staticRaw?.takeIf { it.isNotBlank() }
         ?: return null
     val safeUrl = normalizeHttpsUrl(chosenRaw).takeIf { it.isNotEmpty() } ?: return null
+    val safeStaticUrl = staticRaw?.takeIf { it.isNotBlank() }
+        ?.let(::normalizeHttpsUrl)
+        ?.takeIf { it.isNotEmpty() }
 
     return Emote(
         id = dto.id.toString(),
@@ -218,6 +236,7 @@ private fun mapFfzEmote(dto: FfzEmoticonDto): Emote? {
         isAnimated = !animatedRaw.isNullOrBlank(),
         isZeroWidth = dto.modifier,
         aspectRatio = computeAspectRatio(dto.width, dto.height),
+        staticImageUrl = safeStaticUrl,
     )
 }
 

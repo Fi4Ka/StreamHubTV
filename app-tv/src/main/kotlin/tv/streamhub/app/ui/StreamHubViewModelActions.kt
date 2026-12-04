@@ -15,42 +15,43 @@ import tv.streamhub.feature.companion.CompanionRemoteCommand
 
 fun StreamHubViewModel.toggleTunneledPlayback() {
     viewModelScope.launch {
-        val current = settingsRepository.observeSettings().first()
-        settingsRepository.updateSettings(
-            current.copy(tunneledPlaybackEnabled = !current.tunneledPlaybackEnabled),
-        )
+        settingsRepository.updateSettings { current ->
+            current.copy(tunneledPlaybackEnabled = !current.tunneledPlaybackEnabled)
+        }
     }
 }
 
 fun StreamHubViewModel.cycleAudioBoostDb() {
     val steps = listOf(0, 3, 6, 9, 12)
     viewModelScope.launch {
-        val current = settingsRepository.observeSettings().first()
-        val next = steps.firstOrNull { it > current.audioBoostDb } ?: 0
-        settingsRepository.updateSettings(current.copy(audioBoostDb = next))
+        settingsRepository.updateSettings { current ->
+            val next = steps.firstOrNull { it > current.audioBoostDb } ?: 0
+            current.copy(audioBoostDb = next)
+        }
     }
 }
 
 fun StreamHubViewModel.toggleClockOverlay() {
     viewModelScope.launch {
-        val current = settingsRepository.observeSettings().first()
-        settingsRepository.updateSettings(
-            current.copy(showClockOverlay = !current.showClockOverlay),
-        )
+        settingsRepository.updateSettings { current ->
+            current.copy(showClockOverlay = !current.showClockOverlay)
+        }
     }
 }
 
 fun StreamHubViewModel.toggleHideChatBots() {
     viewModelScope.launch {
-        val current = settingsRepository.observeSettings().first()
-        settingsRepository.updateSettings(current.copy(hideChatBots = !current.hideChatBots))
+        settingsRepository.updateSettings { current ->
+            current.copy(hideChatBots = !current.hideChatBots)
+        }
     }
 }
 
 fun StreamHubViewModel.toggleHideChatCommands() {
     viewModelScope.launch {
-        val current = settingsRepository.observeSettings().first()
-        settingsRepository.updateSettings(current.copy(hideChatCommands = !current.hideChatCommands))
+        settingsRepository.updateSettings { current ->
+            current.copy(hideChatCommands = !current.hideChatCommands)
+        }
     }
 }
 
@@ -65,9 +66,10 @@ fun StreamHubViewModel.selectHomeCategory(category: String?) {
 fun StreamHubViewModel.cycleDnsOverHttpsMode() {
     val modes = DnsOverHttpsMode.entries
     viewModelScope.launch {
-        val current = settingsRepository.observeSettings().first()
-        val next = modes[(current.dnsOverHttpsMode.ordinal + 1) % modes.size]
-        settingsRepository.updateSettings(current.copy(dnsOverHttpsMode = next))
+        settingsRepository.updateSettings { current ->
+            val next = modes[(current.dnsOverHttpsMode.ordinal + 1) % modes.size]
+            current.copy(dnsOverHttpsMode = next)
+        }
     }
 }
 

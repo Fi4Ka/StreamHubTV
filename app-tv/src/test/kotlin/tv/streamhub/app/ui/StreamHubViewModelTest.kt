@@ -677,8 +677,8 @@ class StreamHubViewModelTest {
             state.value = state.value.copy(autoFrameRateEnabled = enabled)
         }
 
-        override suspend fun updateSettings(settings: AppSettings) {
-            state.value = settings
+        override suspend fun updateSettings(transform: (AppSettings) -> AppSettings) {
+            state.value = transform(state.value)
         }
     }
 }

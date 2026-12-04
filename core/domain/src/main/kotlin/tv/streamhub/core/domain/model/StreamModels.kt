@@ -88,6 +88,7 @@ data class Emote(
     val isAnimated: Boolean = false,
     val isZeroWidth: Boolean = false,
     val aspectRatio: Float = 1f,
+    val staticImageUrl: String? = null,
 )
 
 @Serializable

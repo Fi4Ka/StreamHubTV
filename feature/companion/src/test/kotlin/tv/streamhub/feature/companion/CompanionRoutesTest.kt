@@ -788,9 +788,9 @@ private class FakeSettingsRepository : SettingsRepository {
         state.update { it.copy(showStatsForNerds = enabled) }
     }
 
-    override suspend fun updateSettings(settings: AppSettings) {
+    override suspend fun updateSettings(transform: (AppSettings) -> AppSettings) {
         updateSettingsCalls += 1
-        state.value = settings
+        state.value = transform(state.value)
     }
 }
 

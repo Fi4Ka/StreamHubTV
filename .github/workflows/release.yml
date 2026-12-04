@@ -34,18 +34,18 @@ jobs:
       - name: Ensure Gradle wrapper is executable
         run: chmod +x gradlew
 
-      - name: Decode release keystore (if configured)
+      - name: Decode release keystore (required)
         id: keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > "${RUNNER_TEMP}/release.jks"
-            echo "path=${RUNNER_TEMP}/release.jks" >> "$GITHUB_OUTPUT"
-            echo "signed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "signed=false" >> "$GITHUB_OUTPUT"
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::KEYSTORE_BASE64 secret is not configured. Refusing to publish a debug-signed release APK."
+            exit 1
           fi
+          echo "$KEYSTORE_BASE64" | base64 -d > "${RUNNER_TEMP}/release.jks"
+          echo "path=${RUNNER_TEMP}/release.jks" >> "$GITHUB_OUTPUT"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
 
       - name: Run Verification Gate
         run: |
@@ -53,11 +53,21 @@ jobs:
 
       - name: Assemble R8 Release APK
         env:
+          REQUIRE_RELEASE_SIGNING: "true"
           SIGNING_KEYSTORE_PATH: ${{ steps.keystore.outputs.path }}
           SIGNING_STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           SIGNING_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           SIGNING_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: ./gradlew :app-tv:assembleRelease --no-daemon
+
+      - name: Upload R8 ProGuard mapping
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r8-mapping-${{ github.ref_name }}
+          path: app-tv/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: ignore
+          retention-days: 90
 
       - name: Prepare release artifacts and checksums
         id: artifacts

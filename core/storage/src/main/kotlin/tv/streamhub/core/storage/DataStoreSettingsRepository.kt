@@ -3,14 +3,19 @@ package tv.streamhub.core.storage
 import android.app.ActivityManager
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import java.io.IOException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import tv.streamhub.core.domain.model.AppSettings
 import tv.streamhub.core.domain.model.ChatDisplayMode
@@ -20,16 +25,27 @@ import tv.streamhub.core.domain.repository.SettingsRepository
 
 private val Context.streamHubSettingsDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "streamhub_settings",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
 )
 
 class DataStoreSettingsRepository(
     private val context: Context,
 ) : SettingsRepository {
 
+    private val cachedDefaultSettings: AppSettings by lazy { computeDefaultSettings() }
+
     override fun observeSettings(): Flow<AppSettings> =
-        context.streamHubSettingsDataStore.data.map { prefs ->
-            mapPreferencesToSettings(prefs, defaultSettings())
-        }
+        context.streamHubSettingsDataStore.data
+            .catch { error ->
+                if (error is IOException) {
+                    emit(emptyPreferences())
+                } else {
+                    throw error
+                }
+            }
+            .map { prefs ->
+                mapPreferencesToSettings(prefs, cachedDefaultSettings)
+            }
 
     private fun mapPreferencesToSettings(prefs: Preferences, defaults: AppSettings): AppSettings = AppSettings(
         emotePerformanceMode = prefs.readEnumOrDefault(KEY_EMOTE_MODE, defaults.emotePerformanceMode),
@@ -89,27 +105,32 @@ class DataStoreSettingsRepository(
         context.streamHubSettingsDataStore.edit { it[KEY_AUTO_FRAME_RATE] = enabled }
     }
 
-    override suspend fun updateSettings(settings: AppSettings) {
+    override suspend fun updateSettings(transform: (AppSettings) -> AppSettings) {
         context.streamHubSettingsDataStore.edit { prefs ->
-            prefs[KEY_EMOTE_MODE] = settings.emotePerformanceMode.name
-            prefs[KEY_MAX_EMOTE_FPS] = settings.maxEmoteFps
-            prefs[KEY_BUFFER_PROFILE] = settings.bufferProfile.name
-            prefs[KEY_CHAT_DISPLAY_MODE] = settings.chatDisplayMode.name
-            prefs[KEY_CHAT_OVERLAY] = settings.chatDisplayMode != ChatDisplayMode.HIDDEN
-            prefs[KEY_CHAT_OPACITY] = settings.chatOverlayOpacity.coerceIn(0.2f, 0.95f)
-            prefs[KEY_CHAT_FONT_SCALE] = settings.chatFontScale.coerceIn(0.8f, 1.5f)
-            prefs[KEY_STATS_FOR_NERDS] = settings.showStatsForNerds
-            prefs[KEY_AUTO_FRAME_RATE] = settings.autoFrameRateEnabled
-            prefs[KEY_TUNNELED_PLAYBACK] = settings.tunneledPlaybackEnabled
-            prefs[KEY_AUDIO_BOOST_DB] = settings.audioBoostDb.coerceIn(0, MAX_AUDIO_BOOST_DB)
-            prefs[KEY_SHOW_CLOCK] = settings.showClockOverlay
-            prefs[KEY_HIDE_CHAT_BOTS] = settings.hideChatBots
-            prefs[KEY_HIDE_CHAT_COMMANDS] = settings.hideChatCommands
-            prefs[KEY_DOH_MODE] = settings.dnsOverHttpsMode.name
+            val current = mapPreferencesToSettings(prefs, cachedDefaultSettings)
+            writeSettingsToPreferences(prefs, transform(current))
         }
     }
 
-    private fun defaultSettings(): AppSettings {
+    private fun writeSettingsToPreferences(prefs: MutablePreferences, settings: AppSettings) {
+        prefs[KEY_EMOTE_MODE] = settings.emotePerformanceMode.name
+        prefs[KEY_MAX_EMOTE_FPS] = settings.maxEmoteFps
+        prefs[KEY_BUFFER_PROFILE] = settings.bufferProfile.name
+        prefs[KEY_CHAT_DISPLAY_MODE] = settings.chatDisplayMode.name
+        prefs[KEY_CHAT_OVERLAY] = settings.chatDisplayMode != ChatDisplayMode.HIDDEN
+        prefs[KEY_CHAT_OPACITY] = settings.chatOverlayOpacity.coerceIn(0.2f, 0.95f)
+        prefs[KEY_CHAT_FONT_SCALE] = settings.chatFontScale.coerceIn(0.8f, 1.5f)
+        prefs[KEY_STATS_FOR_NERDS] = settings.showStatsForNerds
+        prefs[KEY_AUTO_FRAME_RATE] = settings.autoFrameRateEnabled
+        prefs[KEY_TUNNELED_PLAYBACK] = settings.tunneledPlaybackEnabled
+        prefs[KEY_AUDIO_BOOST_DB] = settings.audioBoostDb.coerceIn(0, MAX_AUDIO_BOOST_DB)
+        prefs[KEY_SHOW_CLOCK] = settings.showClockOverlay
+        prefs[KEY_HIDE_CHAT_BOTS] = settings.hideChatBots
+        prefs[KEY_HIDE_CHAT_COMMANDS] = settings.hideChatCommands
+        prefs[KEY_DOH_MODE] = settings.dnsOverHttpsMode.name
+    }
+
+    private fun computeDefaultSettings(): AppSettings {
         val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         val isLowRam = if (activityManager != null) {
             val memInfo = ActivityManager.MemoryInfo()

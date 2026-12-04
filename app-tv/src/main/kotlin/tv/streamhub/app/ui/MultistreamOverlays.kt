@@ -11,21 +11,27 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
@@ -37,6 +43,7 @@ import tv.streamhub.core.domain.model.StreamInfo
 import tv.streamhub.core.player.StreamPlayerController
 
 private const val SECONDARY_MAX_VIDEO_HEIGHT_PX = 720
+private const val SECONDARY_MAX_VIDEO_FPS = 30
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -52,25 +59,26 @@ internal fun SecondaryPlayerPane(
             context = context,
             bufferProfile = PlayerBufferProfile.LOW_RAM_1_5GB,
             okHttpClient = httpClient,
+            handleAudioFocus = false,
+            enableMediaSession = false,
         ).apply {
-            setMaxVideoHeight(SECONDARY_MAX_VIDEO_HEIGHT_PX)
+            setMaxVideoCap(
+                maxHeightPx = SECONDARY_MAX_VIDEO_HEIGHT_PX,
+                maxFps = SECONDARY_MAX_VIDEO_FPS,
+            )
         }
     }
     val playerState by controller.uiState.collectAsStateWithLifecycle()
 
-    LaunchedEffect(secondary.sources) {
+    LaunchedEffect(controller, secondary.sources) {
         if (secondary.sources.isNotEmpty()) {
             controller.play(secondary.sources)
         }
     }
-
     LaunchedEffect(controller, isAudioFocused) {
         controller.setVolume(if (isAudioFocused) 1f else 0f)
     }
-
-    DisposableEffect(controller) {
-        onDispose { controller.release() }
-    }
+    BindSecondaryPlayerLifecycle(controller = controller)
 
     val borderColor = if (isAudioFocused) Color(0xFF53FC18) else Color(0x44FFFFFF)
     Box(
@@ -78,22 +86,7 @@ internal fun SecondaryPlayerPane(
             .background(Color.Black)
             .border(width = 2.dp, color = borderColor),
     ) {
-        AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    player = controller.exoPlayer
-                    useController = false
-                    keepScreenOn = true
-                }
-            },
-            update = { view ->
-                if (view.player != controller.exoPlayer) {
-                    view.player = controller.exoPlayer
-                }
-            },
-            modifier = Modifier.fillMaxSize(),
-        )
-
+        SecondaryPlayerSurface(controller = controller, keepScreenOn = playerState.isPlaying)
         SecondaryPaneHeader(
             secondary = secondary,
             isAudioFocused = isAudioFocused,
@@ -101,22 +94,82 @@ internal fun SecondaryPlayerPane(
                 .align(Alignment.TopStart)
                 .padding(12.dp),
         )
+        SecondaryPaneStatusOverlay(
+            secondary = secondary,
+            playerError = playerState.errorMessage,
+            isBuffering = playerState.isBuffering,
+            modifier = Modifier.align(Alignment.Center),
+        )
+    }
+}
 
-        val combinedErr = secondary.errorMessage ?: playerState.errorMessage
-        when {
-            secondary.isLoading -> PlayerStatusBadge(
-                text = "Загрузка 2-го окна...",
-                modifier = Modifier.align(Alignment.Center),
-            )
-            combinedErr != null -> PlayerStatusBadge(
-                text = combinedErr,
-                modifier = Modifier.align(Alignment.Center),
-            )
-            playerState.isBuffering -> PlayerStatusBadge(
-                text = "Буферизация...",
-                modifier = Modifier.align(Alignment.Center),
-            )
+@Composable
+private fun BindSecondaryPlayerLifecycle(controller: StreamPlayerController) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var pausedByLifecycle by remember(controller) { mutableStateOf(false) }
+
+    DisposableEffect(lifecycleOwner, controller) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    pausedByLifecycle = controller.exoPlayer.playWhenReady
+                    controller.pause()
+                }
+                Lifecycle.Event.ON_START -> {
+                    if (pausedByLifecycle) {
+                        pausedByLifecycle = false
+                        controller.resumeToLiveEdge()
+                    }
+                }
+                else -> Unit
+            }
         }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            controller.release()
+        }
+    }
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun SecondaryPlayerSurface(
+    controller: StreamPlayerController,
+    keepScreenOn: Boolean,
+) {
+    AndroidView(
+        factory = { ctx ->
+            PlayerView(ctx).apply {
+                player = controller.exoPlayer
+                useController = false
+                this.keepScreenOn = keepScreenOn
+            }
+        },
+        update = { view ->
+            if (view.player != controller.exoPlayer) {
+                view.player = controller.exoPlayer
+            }
+            if (view.keepScreenOn != keepScreenOn) {
+                view.keepScreenOn = keepScreenOn
+            }
+        },
+        modifier = Modifier.fillMaxSize(),
+    )
+}
+
+@Composable
+private fun SecondaryPaneStatusOverlay(
+    secondary: ActivePlaybackState,
+    playerError: String?,
+    isBuffering: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val combinedErr = secondary.errorMessage ?: playerError
+    when {
+        secondary.isLoading -> PlayerStatusBadge(text = "Загрузка 2-го окна...", modifier = modifier)
+        combinedErr != null -> PlayerStatusBadge(text = combinedErr, modifier = modifier)
+        isBuffering -> PlayerStatusBadge(text = "Буферизация...", modifier = modifier)
     }
 }
 
@@ -162,6 +215,10 @@ internal fun SecondaryStreamPickerBar(
     val options = remember(candidates, primaryCompositeKey) {
         candidates.filter { it.channel.compositeKey != primaryCompositeKey }.take(12)
     }
+    val initialFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        runCatching { initialFocus.requestFocus() }
+    }
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -176,13 +233,16 @@ internal fun SecondaryStreamPickerBar(
             fontWeight = FontWeight.Medium,
         )
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(options, key = { it.channel.compositeKey }) { stream ->
-                Button(onClick = { onPick(stream) }) {
+            items(options.size, key = { idx -> options[idx].channel.compositeKey }) { index ->
+                val stream = options[index]
+                val btnModifier = if (index == 0) Modifier.focusRequester(initialFocus) else Modifier
+                Button(onClick = { onPick(stream) }, modifier = btnModifier) {
                     Text(text = "[${stream.channel.platform.shortBadge}] ${stream.channel.displayName}")
                 }
             }
             item {
-                Button(onClick = onDismiss) {
+                val dismissModifier = if (options.isEmpty()) Modifier.focusRequester(initialFocus) else Modifier
+                Button(onClick = onDismiss, modifier = dismissModifier) {
                     Text(text = "Отмена")
                 }
             }

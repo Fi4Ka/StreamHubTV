@@ -97,7 +97,12 @@ fun Application.configureCompanionRouting(
         )
     }
     if (pluginOrNull(WebSockets) == null) {
-        install(WebSockets)
+        install(WebSockets) {
+            pingPeriodMillis = WS_PING_PERIOD_MS
+            timeoutMillis = WS_TIMEOUT_MS
+            maxFrameSize = WS_MAX_FRAME_BYTES
+            masking = false
+        }
     }
     val ctx = CompanionRouteContext(
         favoritesRepository = favoritesRepository,
@@ -140,6 +145,10 @@ fun Application.configureCompanionRouting(
         }
     }
 }
+
+private const val WS_PING_PERIOD_MS = 15_000L
+private const val WS_TIMEOUT_MS = 15_000L
+private const val WS_MAX_FRAME_BYTES = 4_096L
 
 private val CompanionPinGuardAttrKey = io.ktor.util.AttributeKey<Unit>("CompanionPinGuardInstalled")
 internal val CompanionWsHubAttrKey = io.ktor.util.AttributeKey<CompanionWsHub>("CompanionWsHub")

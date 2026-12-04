@@ -85,17 +85,19 @@ object StreamPlayerFactory {
     fun create(
         context: Context,
         profile: PlayerBufferProfile = PlayerBufferProfile.BALANCED,
+        handleAudioFocus: Boolean = true,
     ): ExoPlayer {
-        val renderersFactory = DefaultRenderersFactory(context.applicationContext)
+        val appContext = context.applicationContext
+        val renderersFactory = DefaultRenderersFactory(appContext)
             .setEnableDecoderFallback(true)
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
-        return ExoPlayer.Builder(context, renderersFactory)
+        return ExoPlayer.Builder(appContext, renderersFactory)
             .setLoadControl(PlayerBufferConfig.createLoadControl(profile))
-            .setAudioAttributes(audioAttributes, true)
-            .setHandleAudioBecomingNoisy(true)
+            .setAudioAttributes(audioAttributes, handleAudioFocus)
+            .setHandleAudioBecomingNoisy(handleAudioFocus)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
     }

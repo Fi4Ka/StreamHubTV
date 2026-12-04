@@ -11,7 +11,9 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -57,6 +59,8 @@ class CompanionServerController(
     private val channelEmotesRef = AtomicReference<() -> List<CompanionEmoteOption>> { emptyList() }
     private val diagnosticsRef = AtomicReference<() -> String> { "{}" }
     private var server: EmbeddedServer<*, *>? = null
+    private var engineJob: Job? = null
+    private var idleStopJob: Job? = null
 
     private val mutableState = MutableStateFlow(CompanionServerState(port = port))
     val state: StateFlow<CompanionServerState> = mutableState.asStateFlow()
@@ -68,14 +72,33 @@ class CompanionServerController(
         mutableState.update { current ->
             if (current.isRunning) current.copy(connectedClients = count) else current
         }
+        synchronized(lock) {
+            if (count > 0) {
+                idleStopJob?.cancel()
+                idleStopJob = null
+            } else if (mutableState.value.isRunning) {
+                scheduleIdleAutoStopLocked()
+            }
+        }
     }
 
     fun setActiveChannel(active: CompanionActiveChannel?) {
         val previous = activeChannelRef.getAndSet(active)
         if (previous != active) {
-            controllerScope.launch {
-                wsHub.broadcastStateUpdated()
-            }
+            notifyStateChanged()
+        }
+    }
+
+    fun notifyStateChanged() {
+        if (!mutableState.value.isRunning) return
+        controllerScope.launch {
+            wsHub.broadcastStateUpdated()
+        }
+    }
+
+    fun stopAsync() {
+        controllerScope.launch {
+            stop()
         }
     }
 
@@ -141,8 +164,11 @@ class CompanionServerController(
                     sessionPin = activePin.get(),
                     qrMatrix = qrMatrix,
                 )
+                scheduleIdleAutoStopLocked()
             }.onFailure { error ->
                 runCatching { createdEngine?.stop(STOP_GRACE_MS, STOP_TIMEOUT_MS) }
+                engineJob?.cancel()
+                engineJob = null
                 server = null
                 activePin.set("")
                 activeLanIp.set(null)
@@ -156,7 +182,9 @@ class CompanionServerController(
     }
 
     private fun createCioEngine(pinGuard: PinGuard): EmbeddedServer<*, *> {
-        val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + silentHandler)
+        val job = SupervisorJob()
+        engineJob = job
+        val engineScope = CoroutineScope(job + Dispatchers.IO + silentHandler)
         return engineScope.embeddedServer(
             factory = CIO,
             port = port,
@@ -191,8 +219,12 @@ class CompanionServerController(
 
     fun stop() {
         synchronized(lock) {
+            idleStopJob?.cancel()
+            idleStopJob = null
             val activeServer = server
+            val activeEngineJob = engineJob
             server = null
+            engineJob = null
             activePin.set("")
             activeLanIp.set(null)
             mutableState.value = CompanionServerState(isRunning = false, port = port)
@@ -201,6 +233,17 @@ class CompanionServerController(
             }
             runCatching {
                 activeServer?.stop(STOP_GRACE_MS, STOP_TIMEOUT_MS)
+            }
+            activeEngineJob?.cancel()
+        }
+    }
+
+    private fun scheduleIdleAutoStopLocked() {
+        idleStopJob?.cancel()
+        idleStopJob = controllerScope.launch {
+            delay(IDLE_AUTO_STOP_MS)
+            if (mutableState.value.isRunning && mutableState.value.connectedClients == 0) {
+                stop()
             }
         }
     }
@@ -249,6 +292,7 @@ class CompanionServerController(
         private const val BIND_TIMEOUT_MS = 3_000L
         private const val STOP_GRACE_MS = 300L
         private const val STOP_TIMEOUT_MS = 1_000L
+        private const val IDLE_AUTO_STOP_MS = 10 * 60_000L
     }
 }
 

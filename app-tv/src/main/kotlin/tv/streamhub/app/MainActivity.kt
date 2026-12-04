@@ -14,6 +14,13 @@ import tv.streamhub.app.ui.StreamHubViewModel
 import tv.streamhub.app.ui.theme.StreamHubTvTheme
 
 class MainActivity : ComponentActivity() {
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) {
+            (application as? StreamHubApplication)?.container?.companionController?.stopAsync()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val container = (application as StreamHubApplication).container
@@ -36,7 +43,11 @@ class MainActivity : ComponentActivity() {
                                     authTokenRepository = container.authTokenRepository,
                                     diagnostics = container.diagnostics,
                                     watchHistoryRepository = container.watchHistoryRepository,
-                                    onDnsModeChanged = container.dynamicDohDns::setMode,
+                                    onDnsModeChanged = { mode ->
+                                        if (container.dynamicDohDns.setMode(mode)) {
+                                            container.sharedHttpClient.connectionPool.evictAll()
+                                        }
+                                    },
                                 ) as T
                             }
                         },

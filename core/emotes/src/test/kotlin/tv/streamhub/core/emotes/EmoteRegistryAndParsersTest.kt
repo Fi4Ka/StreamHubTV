@@ -68,24 +68,37 @@ class EmoteRegistryAndParsersTest {
     }
 
     @Test
-    fun `imageUrlForMode selects animated, static, or disabled urls cleanly`() {
-        val sevenTvEmote = EmoteParsers.parseSevenTvGlobalSet(loadFixture("seventv_global.json"))
-            .first { it.code == "RainTime" }
+    fun `imageUrlForMode selects animated, static, or disabled urls cleanly without fabricating 404 urls`() {
+        val sevenTvEmotes = EmoteParsers.parseSevenTvGlobalSet(loadFixture("seventv_global.json"))
+        val rainTime = sevenTvEmotes.first { it.code == "RainTime" }
+        val gigachad = sevenTvEmotes.first { it.code == "GIGACHAD" }
         val bttvEmote = EmoteParsers.parseBttvGlobalEmotes(loadFixture("bttv_global.json"))
             .first { it.code == "catJAM" }
+        val animatedFfz = EmoteParsers.parseFfzGlobalEmotes(loadFixture("ffz_global.json"))
+            .first { it.code == "SharedPog" }
 
-        assertNull(sevenTvEmote.imageUrlForMode(EmotePerformanceMode.DISABLED))
+        assertNull(rainTime.imageUrlForMode(EmotePerformanceMode.DISABLED))
         assertEquals(
             "https://cdn.7tv.app/emote/01FCY771D800007PQ2DF3GDTN6/2x.webp",
-            sevenTvEmote.imageUrlForMode(EmotePerformanceMode.ANIMATED),
+            rainTime.imageUrlForMode(EmotePerformanceMode.ANIMATED),
         )
+        // 7TV RainTime declares 2x_static.webp in host.files -> uses it in STATIC mode
         assertEquals(
             "https://cdn.7tv.app/emote/01FCY771D800007PQ2DF3GDTN6/2x_static.webp",
-            sevenTvEmote.imageUrlForMode(EmotePerformanceMode.STATIC),
+            rainTime.imageUrlForMode(EmotePerformanceMode.STATIC),
+        )
+        // 7TV GIGACHAD has no 2x_static.webp in host.files -> keeps 2x.webp (no fabricated 404)
+        assertEquals(
+            "https://cdn.7tv.app/emote/01F6ME9NHG0005TFYTWP2H9R4G/2x.webp",
+            gigachad.imageUrlForMode(EmotePerformanceMode.STATIC),
         )
         assertEquals(
             "https://cdn.betterttv.net/emote/5f1b0186cf6d2144653d2970/static/2x.webp",
             bttvEmote.imageUrlForMode(EmotePerformanceMode.STATIC),
+        )
+        assertEquals(
+            "https://cdn.frankerfacez.com/emote/999999/2",
+            animatedFfz.imageUrlForMode(EmotePerformanceMode.STATIC),
         )
     }
 

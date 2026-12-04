@@ -7,6 +7,12 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import tv.streamhub.app.system.AppDiagnosticsCollector
 import tv.streamhub.app.system.GitHubReleaseUpdater
@@ -46,9 +52,11 @@ class AppContainer(application: Application) {
 
     val authTokenRepository: AuthTokenRepository = storage.authTokenRepository
 
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     private val currentVersionName: String = runCatching {
         application.packageManager.getPackageInfo(application.packageName, 0).versionName
-    }.getOrNull() ?: "0.9.0"
+    }.getOrNull() ?: "0.9.1"
 
     val diagnostics: AppDiagnosticsCollector = AppDiagnosticsCollector(currentVersionName)
 
@@ -74,6 +82,9 @@ class AppContainer(application: Application) {
         httpClient = sharedHttpClient,
         cacheDir = application.cacheDir,
         currentVersionName = currentVersionName,
+        apkSignatureVerifier = { apkFile ->
+            GitHubReleaseUpdater.verifyApkSignatureMatchesApp(application, apkFile)
+        },
     )
 
     val companionController: CompanionServerController = CompanionServerController(
@@ -87,6 +98,17 @@ class AppContainer(application: Application) {
 
     init {
         diagnostics.record("StreamHub TV v$currentVersionName started")
+        appScope.launch {
+            settingsRepository.observeSettings()
+                .map { it.dnsOverHttpsMode }
+                .distinctUntilChanged()
+                .collect { mode ->
+                    if (dynamicDohDns.setMode(mode)) {
+                        sharedHttpClient.connectionPool.evictAll()
+                        diagnostics.record("DoH mode switched to ${mode.name}")
+                    }
+                }
+        }
         companionController.setChatSender { channel, text, token ->
             val provider = providers.firstOrNull { it.platform == channel.platform }
                 ?: return@setChatSender Result.failure(

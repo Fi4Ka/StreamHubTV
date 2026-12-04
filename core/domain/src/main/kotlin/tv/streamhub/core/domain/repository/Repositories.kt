@@ -1,6 +1,7 @@
 package tv.streamhub.core.domain.repository
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import tv.streamhub.core.domain.model.AppSettings
 import tv.streamhub.core.domain.model.ChatDisplayMode
 import tv.streamhub.core.domain.model.EmotePerformanceMode
@@ -43,15 +44,20 @@ interface SettingsRepository {
 
     suspend fun setAutoFrameRateEnabled(enabled: Boolean) = Unit
 
-    suspend fun updateSettings(settings: AppSettings) {
-        setEmotePerformanceMode(settings.emotePerformanceMode)
-        setBufferProfile(settings.bufferProfile)
-        setChatDisplayMode(settings.chatDisplayMode)
-        setChatOverlayOpacity(settings.chatOverlayOpacity)
-        setChatFontScale(settings.chatFontScale)
-        setShowStatsForNerds(settings.showStatsForNerds)
-        setAutoFrameRateEnabled(settings.autoFrameRateEnabled)
+    suspend fun updateSettings(transform: (AppSettings) -> AppSettings) {
+        val next = transform(observeSettings().first())
+        setEmotePerformanceMode(next.emotePerformanceMode)
+        setBufferProfile(next.bufferProfile)
+        setChatDisplayMode(next.chatDisplayMode)
+        setChatOverlayOpacity(next.chatOverlayOpacity)
+        setChatFontScale(next.chatFontScale)
+        setShowStatsForNerds(next.showStatsForNerds)
+        setAutoFrameRateEnabled(next.autoFrameRateEnabled)
     }
+}
+
+suspend fun SettingsRepository.updateSettings(settings: AppSettings) {
+    updateSettings { settings }
 }
 
 interface AuthTokenRepository {

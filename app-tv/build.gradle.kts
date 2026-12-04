@@ -13,12 +13,19 @@ android {
         applicationId = "tv.streamhub.app"
         minSdk = 23
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.9.0"
+        versionCode = 10
+        versionName = "0.9.1"
     }
 
     val releaseKeystorePath = System.getenv("SIGNING_KEYSTORE_PATH")
     val hasReleaseSigning = !releaseKeystorePath.isNullOrBlank() && file(releaseKeystorePath).exists()
+    val requireReleaseSigning = System.getenv("REQUIRE_RELEASE_SIGNING") == "true"
+    if (requireReleaseSigning && !hasReleaseSigning) {
+        throw GradleException(
+            "Release signing keystore is required when REQUIRE_RELEASE_SIGNING=true " +
+                "(configure SIGNING_KEYSTORE_PATH / KEYSTORE_BASE64).",
+        )
+    }
 
     signingConfigs {
         if (hasReleaseSigning) {

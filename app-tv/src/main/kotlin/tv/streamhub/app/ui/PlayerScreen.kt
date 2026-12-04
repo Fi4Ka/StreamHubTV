@@ -65,6 +65,12 @@ import tv.streamhub.core.player.PlayerUiState
 import tv.streamhub.core.player.StreamPlayerController
 import tv.streamhub.feature.companion.CompanionPlayerAction
 
+private enum class PlayerSubBar {
+    NONE,
+    QUICK_REACTIONS,
+    SECONDARY_PICKER,
+}
+
 private data class PlayerControlsModel(
     val playback: ActivePlaybackState,
     val playerState: PlayerUiState,
@@ -84,6 +90,8 @@ private data class PlayerControlsModel(
     val primaryAudioFocused: Boolean,
     val multistreamCandidates: List<StreamInfo>,
     val httpClient: OkHttpClient?,
+    val activeSubBar: PlayerSubBar,
+    val onActiveSubBarChange: (PlayerSubBar) -> Unit,
     val onToggleAudioFocus: () -> Unit,
     val onCycleSleepTimer: () -> Unit,
 )
@@ -122,7 +130,9 @@ fun PlayerScreen(
         StreamPlayerController(context, settings.bufferProfile, hooks.httpClient)
     }
     val movableVideoSurface = remember(controller) {
-        movableContentOf { PlayerVideoSurface(controller = controller) }
+        movableContentOf<Boolean> { keepOn ->
+            PlayerVideoSurface(controller = controller, keepScreenOn = keepOn)
+        }
     }
     val playerState by controller.uiState.collectAsStateWithLifecycle()
     val emoteRevision by chat.emoteRegistry.revision.collectAsStateWithLifecycle()
@@ -131,44 +141,51 @@ fun PlayerScreen(
     }
     val toastMessage = hooks.toastMessageFlow?.collectAsStateWithLifecycle()?.value
     val secondaryPlayback = hooks.secondaryPlaybackFlow?.collectAsStateWithLifecycle()?.value
-    val activityWindow = remember(context) { context.findActivity()?.window }
-    val afrApplier = remember(activityWindow) { activityWindow?.let(::AutoFrameRateApplier) }
+    val afrApplier = remember(context) { context.findActivity()?.window?.let(::AutoFrameRateApplier) }
     var appliedDisplayHz by remember { mutableStateOf<Float?>(null) }
+    var sleepDeadlineEpochMs by remember { mutableStateOf<Long?>(null) }
     var sleepRemainingSec by remember { mutableIntStateOf(0) }
     var primaryAudioFocused by remember { mutableStateOf(true) }
     var controlsVisible by remember { mutableStateOf(true) }
+    var activeSubBar by remember { mutableStateOf(PlayerSubBar.NONE) }
     var lastInteractionNonce by remember { mutableIntStateOf(0) }
     val primaryControlFocus = remember { FocusRequester() }
+    val hasError = (playback.errorMessage ?: playerState.errorMessage) != null
     val controlsModel = PlayerControlsModel(
         playback, playerState, isFavorite, settings.showStatsForNerds,
         settings.chatDisplayMode, settings.autoFrameRateEnabled, appliedDisplayHz,
         settings.bufferProfile, controlsVisible, settings.audioBoostDb,
         settings.showClockOverlay, sleepRemainingSec, quickEmoteCodes, toastMessage,
         secondaryPlayback, primaryAudioFocused, hooks.multistreamCandidates, hooks.httpClient,
-        { primaryAudioFocused = !primaryAudioFocused },
-    ) { sleepRemainingSec = nextSleepTimerSeconds(sleepRemainingSec) }
-
-    LaunchedEffect(controller, secondaryPlayback, primaryAudioFocused) {
-        controller.setVolume(if (secondaryPlayback == null || primaryAudioFocused) 1f else 0f)
+        activeSubBar, { activeSubBar = it }, { primaryAudioFocused = !primaryAudioFocused },
+    ) {
+        sleepDeadlineEpochMs = cycleSleepDeadlineEpochMs(sleepDeadlineEpochMs)
+        sleepRemainingSec = computeSleepRemainingSeconds(sleepDeadlineEpochMs)
     }
+
+    BindMultistreamAudioAndFocus(
+        controller, secondaryPlayback, primaryAudioFocused, controlsVisible, primaryControlFocus,
+    )
     BindAutoFrameRate(afrApplier, settings.autoFrameRateEnabled, playerState.stats.videoFrameRateRaw) {
         appliedDisplayHz = it
     }
     BindPlayerHardwareAndSleep(
-        controller = controller,
-        settings = settings,
-        hasError = (playback.errorMessage ?: playerState.errorMessage) != null,
-        hooks = hooks,
-        sleepRemainingSec = sleepRemainingSec,
-        onSleepTick = { sleepRemainingSec = it },
-        callbacks = callbacks,
+        controller, settings, hasError, hooks, sleepDeadlineEpochMs,
+        { sleepRemainingSec = it }, callbacks,
     )
     BindPlayerLifecycle(
         controller, controlsModel, controlsVisible, lastInteractionNonce, primaryControlFocus,
-    ) { controlsVisible = false }
+    ) { activeSubBar = PlayerSubBar.NONE; controlsVisible = false }
 
     BackHandler {
-        if (controlsVisible && playerState.isPlaying) controlsVisible = false else callbacks.onClose()
+        if (activeSubBar != PlayerSubBar.NONE) {
+            activeSubBar = PlayerSubBar.NONE
+            runCatching { primaryControlFocus.requestFocus() }
+        } else if (controlsVisible && !hasError) {
+            controlsVisible = false
+        } else {
+            callbacks.onClose()
+        }
     }
 
     val rootModifier = modifier
@@ -186,14 +203,34 @@ fun PlayerScreen(
 
     PlayerScreenLayout(
         controller, movableVideoSurface, chat, controlsModel, primaryControlFocus, callbacks,
-        { controlsVisible = false }, rootModifier,
+        { activeSubBar = PlayerSubBar.NONE; controlsVisible = false }, rootModifier,
     )
+}
+
+@Composable
+private fun BindMultistreamAudioAndFocus(
+    controller: StreamPlayerController,
+    secondaryPlayback: ActivePlaybackState?,
+    primaryAudioFocused: Boolean,
+    controlsVisible: Boolean,
+    primaryControlFocus: FocusRequester,
+) {
+    var hadSecondary by remember { mutableStateOf(false) }
+    LaunchedEffect(controller, secondaryPlayback, primaryAudioFocused) {
+        controller.setVolume(if (secondaryPlayback == null || primaryAudioFocused) 1f else 0f)
+    }
+    LaunchedEffect(secondaryPlayback) {
+        if (hadSecondary && secondaryPlayback == null && controlsVisible) {
+            runCatching { primaryControlFocus.requestFocus() }
+        }
+        hadSecondary = secondaryPlayback != null
+    }
 }
 
 @Composable
 private fun PlayerScreenLayout(
     controller: StreamPlayerController,
-    videoSurface: @Composable () -> Unit,
+    videoSurface: @Composable (Boolean) -> Unit,
     chat: PlayerChatModel,
     controlsModel: PlayerControlsModel,
     primaryControlFocus: FocusRequester,
@@ -326,7 +363,7 @@ private fun BindPlayerHardwareAndSleep(
     settings: tv.streamhub.core.domain.model.AppSettings,
     hasError: Boolean,
     hooks: PlayerRuntimeHooks,
-    sleepRemainingSec: Int,
+    sleepDeadlineEpochMs: Long?,
     onSleepTick: (Int) -> Unit,
     callbacks: PlayerScreenCallbacks,
 ) {
@@ -348,14 +385,16 @@ private fun BindPlayerHardwareAndSleep(
             if (action == CompanionPlayerAction.PLAY_PAUSE) controller.togglePlayPause()
         }
     }
-    val isSleepActive = sleepRemainingSec > 0
-    LaunchedEffect(isSleepActive) {
-        if (!isSleepActive) return@LaunchedEffect
-        var left = sleepRemainingSec
-        while (left > 0) {
-            delay(1_000L)
-            left -= 1
+    LaunchedEffect(sleepDeadlineEpochMs) {
+        if (sleepDeadlineEpochMs == null) {
+            onSleepTick(0)
+            return@LaunchedEffect
+        }
+        while (true) {
+            val left = computeSleepRemainingSeconds(sleepDeadlineEpochMs)
             onSleepTick(left)
+            if (left <= 0) break
+            delay(1_000L)
         }
         controller.pause()
         callbacks.onClose()
@@ -365,7 +404,7 @@ private fun BindPlayerHardwareAndSleep(
 @Composable
 private fun PlayerVideoContainer(
     controller: StreamPlayerController,
-    videoSurface: @Composable () -> Unit,
+    videoSurface: @Composable (Boolean) -> Unit,
     controlsModel: PlayerControlsModel,
     primaryControlFocus: FocusRequester,
     callbacks: PlayerScreenCallbacks,
@@ -373,6 +412,7 @@ private fun PlayerVideoContainer(
     modifier: Modifier = Modifier,
 ) {
     val secondary = controlsModel.secondaryPlayback
+    val keepScreenOn = controlsModel.playerState.isPlaying
     Box(modifier = modifier) {
         if (secondary != null) {
             Row(modifier = Modifier.fillMaxSize()) {
@@ -383,7 +423,7 @@ private fun PlayerVideoContainer(
                         .fillMaxHeight()
                         .border(2.dp, primaryBorder),
                 ) {
-                    videoSurface()
+                    videoSurface(keepScreenOn)
                 }
                 SecondaryPlayerPane(
                     secondary = secondary,
@@ -395,7 +435,7 @@ private fun PlayerVideoContainer(
                 )
             }
         } else {
-            videoSurface()
+            videoSurface(keepScreenOn)
         }
 
         if (controlsModel.showStatsForNerds) {
@@ -465,7 +505,9 @@ private fun BindPlayerLifecycle(
     val hasError = (playback.errorMessage ?: controlsModel.playerState.errorMessage) != null
     val showStatsForNerds = controlsModel.showStatsForNerds
 
-    LaunchedEffect(playback.sources) {
+    var pausedByLifecycle by remember(controller) { mutableStateOf(false) }
+
+    LaunchedEffect(controller, playback.sources) {
         if (playback.sources.isNotEmpty()) {
             controller.play(playback.sources)
         }
@@ -479,8 +521,9 @@ private fun BindPlayerLifecycle(
         }
     }
 
-    LaunchedEffect(controlsVisible, isPlaying, hasError, lastInteractionNonce) {
-        if (controlsVisible && isPlaying && !hasError) {
+    val canAutoHideHud = controlsVisible && isPlaying && !hasError
+    LaunchedEffect(canAutoHideHud, lastInteractionNonce, controlsModel.activeSubBar) {
+        if (canAutoHideHud && controlsModel.activeSubBar == PlayerSubBar.NONE) {
             delay(HUD_AUTO_HIDE_MS)
             onAutoHideControls()
         }
@@ -494,8 +537,18 @@ private fun BindPlayerLifecycle(
 
     DisposableEffect(lifecycleOwner, controller) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
-                controller.pause()
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    pausedByLifecycle = controller.exoPlayer.playWhenReady
+                    controller.pause()
+                }
+                Lifecycle.Event.ON_START -> {
+                    if (pausedByLifecycle) {
+                        pausedByLifecycle = false
+                        controller.resumeToLiveEdge()
+                    }
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -542,18 +595,24 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 
 @OptIn(UnstableApi::class)
 @Composable
-private fun PlayerVideoSurface(controller: StreamPlayerController) {
+private fun PlayerVideoSurface(
+    controller: StreamPlayerController,
+    keepScreenOn: Boolean,
+) {
     AndroidView(
         factory = { ctx ->
             PlayerView(ctx).apply {
                 player = controller.exoPlayer
                 useController = false
-                keepScreenOn = true
+                this.keepScreenOn = keepScreenOn
             }
         },
         update = { view ->
             if (view.player != controller.exoPlayer) {
                 view.player = controller.exoPlayer
+            }
+            if (view.keepScreenOn != keepScreenOn) {
+                view.keepScreenOn = keepScreenOn
             }
         },
         modifier = Modifier.fillMaxSize(),
@@ -590,9 +649,6 @@ private fun PlayerControlsOverlay(
     onHideControls: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var showQuickReactions by remember { mutableStateOf(false) }
-    var showSecondaryPicker by remember { mutableStateOf(false) }
-
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -604,25 +660,33 @@ private fun PlayerControlsOverlay(
             .padding(horizontal = 36.dp, vertical = 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (showQuickReactions) {
+        if (model.activeSubBar == PlayerSubBar.QUICK_REACTIONS) {
             QuickReactionBar(
                 emoteCodes = model.quickReactionEmoteCodes,
                 onSendReaction = { reaction ->
                     callbacks.onSendQuickReaction(reaction)
-                    showQuickReactions = false
+                    model.onActiveSubBarChange(PlayerSubBar.NONE)
+                    runCatching { primaryControlFocus.requestFocus() }
                 },
-                onDismiss = { showQuickReactions = false },
+                onDismiss = {
+                    model.onActiveSubBarChange(PlayerSubBar.NONE)
+                    runCatching { primaryControlFocus.requestFocus() }
+                },
             )
         }
-        if (showSecondaryPicker) {
+        if (model.activeSubBar == PlayerSubBar.SECONDARY_PICKER) {
             SecondaryStreamPickerBar(
                 candidates = model.multistreamCandidates,
                 primaryCompositeKey = model.playback.channel.compositeKey,
                 onPick = { stream ->
                     callbacks.onOpenSecondaryStream(stream)
-                    showSecondaryPicker = false
+                    model.onActiveSubBarChange(PlayerSubBar.NONE)
+                    runCatching { primaryControlFocus.requestFocus() }
                 },
-                onDismiss = { showSecondaryPicker = false },
+                onDismiss = {
+                    model.onActiveSubBarChange(PlayerSubBar.NONE)
+                    runCatching { primaryControlFocus.requestFocus() }
+                },
             )
         }
         PlayerChannelHeader(playback = model.playback)
@@ -632,12 +696,22 @@ private fun PlayerControlsOverlay(
             controller = controller,
             callbacks = callbacks,
             onToggleQuickReactions = {
-                showSecondaryPicker = false
-                showQuickReactions = !showQuickReactions
+                model.onActiveSubBarChange(
+                    if (model.activeSubBar == PlayerSubBar.QUICK_REACTIONS) {
+                        PlayerSubBar.NONE
+                    } else {
+                        PlayerSubBar.QUICK_REACTIONS
+                    },
+                )
             },
             onToggleSecondaryPicker = {
-                showQuickReactions = false
-                showSecondaryPicker = !showSecondaryPicker
+                model.onActiveSubBarChange(
+                    if (model.activeSubBar == PlayerSubBar.SECONDARY_PICKER) {
+                        PlayerSubBar.NONE
+                    } else {
+                        PlayerSubBar.SECONDARY_PICKER
+                    },
+                )
             },
             onHideControls = onHideControls,
         )

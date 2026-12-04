@@ -47,13 +47,23 @@ class StreamPlayerController(
     context: Context,
     private val bufferProfile: PlayerBufferProfile = PlayerBufferProfile.BALANCED,
     private val okHttpClient: OkHttpClient? = null,
+    handleAudioFocus: Boolean = true,
+    enableMediaSession: Boolean = true,
 ) {
-    val exoPlayer: ExoPlayer = StreamPlayerFactory.create(context, bufferProfile)
-    private val mediaSession: MediaSession? = runCatching {
-        MediaSession.Builder(context.applicationContext, exoPlayer)
-            .setId("streamhub_tv_${System.nanoTime()}")
-            .build()
-    }.getOrNull()
+    val exoPlayer: ExoPlayer = StreamPlayerFactory.create(
+        context = context,
+        profile = bufferProfile,
+        handleAudioFocus = handleAudioFocus,
+    )
+    private val mediaSession: MediaSession? = if (enableMediaSession) {
+        runCatching {
+            MediaSession.Builder(context.applicationContext, exoPlayer)
+                .setId("streamhub_tv_${System.nanoTime()}")
+                .build()
+        }.getOrNull()
+    } else {
+        null
+    }
     private val audioBoostController = AudioBoostController()
 
     private val mutableUiState = MutableStateFlow(PlayerUiState())
@@ -62,6 +72,8 @@ class StreamPlayerController(
     private var sources: List<PlaybackSource> = emptyList()
     private var currentSourceIndex: Int = 0
     private var totalDroppedFrames: Int = 0
+    private var maxVideoHeightCap: Int? = null
+    private var maxVideoFpsCap: Int? = null
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -158,11 +170,10 @@ class StreamPlayerController(
         sources = playbackSources
         currentSourceIndex = 0
         totalDroppedFrames = 0
-        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+        val resetParams = exoPlayer.trackSelectionParameters.buildUpon()
             .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-            .clearVideoSizeConstraints()
-            .setMaxVideoFrameRate(Int.MAX_VALUE)
-            .build()
+        applyVideoCapConstraints(resetParams, maxVideoHeightCap, maxVideoFpsCap)
+        exoPlayer.trackSelectionParameters = resetParams.build()
         mutableUiState.update { it.copy(selectedQualityId = VideoQualityOption.AUTO_ID) }
         prepareCurrentSource()
     }
@@ -183,9 +194,7 @@ class StreamPlayerController(
             .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
 
         if (chosen.maxHeightPx == null) {
-            paramsBuilder
-                .clearVideoSizeConstraints()
-                .setMaxVideoFrameRate(Int.MAX_VALUE)
+            applyVideoCapConstraints(paramsBuilder, maxVideoHeightCap, maxVideoFpsCap)
         } else {
             val override = resolveTrackSelectionOverride(exoPlayer.currentTracks, chosen)
             if (override != null) {
@@ -221,10 +230,12 @@ class StreamPlayerController(
         exoPlayer.volume = volume.coerceIn(0f, 1f)
     }
 
-    fun setMaxVideoHeight(maxHeightPx: Int) {
-        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
-            .setMaxVideoSize(Int.MAX_VALUE, maxHeightPx)
-            .build()
+    fun setMaxVideoCap(maxHeightPx: Int?, maxFps: Int? = null) {
+        maxVideoHeightCap = maxHeightPx?.takeIf { it > 0 }
+        maxVideoFpsCap = maxFps?.takeIf { it > 0 }
+        val builder = exoPlayer.trackSelectionParameters.buildUpon()
+        applyVideoCapConstraints(builder, maxVideoHeightCap, maxVideoFpsCap)
+        exoPlayer.trackSelectionParameters = builder.build()
     }
 
     fun refreshStats() {
@@ -233,6 +244,17 @@ class StreamPlayerController(
 
     fun pause() {
         exoPlayer.pause()
+    }
+
+    fun resumeToLiveEdge() {
+        if (sources.isEmpty()) return
+        if (exoPlayer.isCurrentMediaItemLive) {
+            exoPlayer.seekToDefaultPosition()
+        }
+        exoPlayer.playWhenReady = true
+        if (exoPlayer.playbackState == Player.STATE_IDLE) {
+            exoPlayer.prepare()
+        }
     }
 
     fun release() {
@@ -467,6 +489,19 @@ class StreamPlayerController(
             return if (bitrateKbps > 0) "$base (${bitrateKbps} kbps)" else base
         }
     }
+}
+
+private fun applyVideoCapConstraints(
+    builder: androidx.media3.common.TrackSelectionParameters.Builder,
+    maxHeightCap: Int?,
+    maxFpsCap: Int?,
+) {
+    if (maxHeightCap != null) {
+        builder.setMaxVideoSize(Int.MAX_VALUE, maxHeightCap)
+    } else {
+        builder.clearVideoSizeConstraints()
+    }
+    builder.setMaxVideoFrameRate(maxFpsCap ?: Int.MAX_VALUE)
 }
 
 private fun formatVideoResolution(width: Int, height: Int): String =

@@ -259,6 +259,13 @@ class StreamHubViewModel(
                     handleCompanionCommand(command)
                 }
             }
+            viewModelScope.launch {
+                emoteRegistry.revision.collect { rev ->
+                    if (rev > 0 && activePlayback.value != null) {
+                        controller.notifyStateChanged()
+                    }
+                }
+            }
         }
     }
 

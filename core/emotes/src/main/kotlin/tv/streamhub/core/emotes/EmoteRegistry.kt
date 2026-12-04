@@ -38,11 +38,9 @@ fun Emote.imageUrlForMode(mode: EmotePerformanceMode): String? = when (mode) {
     EmotePerformanceMode.DISABLED -> null
     EmotePerformanceMode.ANIMATED -> imageUrl
     EmotePerformanceMode.STATIC -> when {
-        imageUrl.contains("cdn.7tv.app") && imageUrl.endsWith("/2x.webp") ->
-            imageUrl.replace("/2x.webp", "/2x_static.webp")
+        !isAnimated -> imageUrl
 
-        imageUrl.contains("cdn.betterttv.net/emote/") && !imageUrl.contains("/static/") ->
-            imageUrl.replace("/2x.", "/static/2x.")
+        !staticImageUrl.isNullOrBlank() -> staticImageUrl
 
         imageUrl.contains("cdn.frankerfacez.com/emote/") && imageUrl.contains("/animated/") ->
             imageUrl.replace("/animated/", "/")

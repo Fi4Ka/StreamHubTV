@@ -2,6 +2,11 @@ package tv.streamhub.app.system
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.core.content.FileProvider
 import java.io.File
 import java.io.IOException
@@ -105,6 +110,8 @@ class GitHubReleaseUpdater(
     val currentVersionName: String,
     private val latestReleaseApiUrl: String = DEFAULT_LATEST_RELEASE_API_URL,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val maxApkSizeBytes: Long = DEFAULT_MAX_APK_SIZE_BYTES,
+    private val apkSignatureVerifier: ((File) -> Boolean)? = null,
 ) {
     private val json = NetworkClientFactory.defaultJson
 
@@ -123,7 +130,7 @@ class GitHubReleaseUpdater(
             val sumsAsset = dto.assets.firstOrNull { asset ->
                 asset.name.equals("SHA256SUMS.txt", ignoreCase = true) &&
                     asset.browserDownloadUrl.startsWith("https://", ignoreCase = true)
-            }
+            } ?: throw IOException("В релизе ${dto.tagName} отсутствует SHA256SUMS.txt — обновление заблокировано")
 
             OtaReleaseInfo(
                 tagName = dto.tagName.trim(),
@@ -131,7 +138,7 @@ class GitHubReleaseUpdater(
                 apkName = apkAsset.name.trim(),
                 apkDownloadUrl = apkAsset.browserDownloadUrl.trim(),
                 apkSizeBytes = apkAsset.size,
-                sha256SumsUrl = sumsAsset?.browserDownloadUrl?.trim(),
+                sha256SumsUrl = sumsAsset.browserDownloadUrl.trim(),
             )
         }
     }.onFailure { if (it is CancellationException) throw it }
@@ -141,27 +148,46 @@ class GitHubReleaseUpdater(
         onProgress: (Int) -> Unit = {},
     ): Result<File> = runCatching {
         withContext(ioDispatcher) {
-            val expectedHash = release.sha256SumsUrl?.let { sumsUrl ->
-                val sumsText = executeGetText(sumsUrl)
-                Sha256Verifier.extractExpectedHash(sumsText, release.apkName)
+            if (!release.apkDownloadUrl.startsWith("https://", ignoreCase = true)) {
+                throw IOException("Небезопасный URL загрузки APK — требуется HTTPS")
             }
+            if (release.apkSizeBytes > maxApkSizeBytes) {
+                throw IOException("Размер APK превышает допустимый лимит безопасности")
+            }
+            val sumsUrl = release.sha256SumsUrl?.takeIf { it.startsWith("https://", ignoreCase = true) }
+                ?: throw IOException("Отсутствует SHA256SUMS.txt — установка без проверки целостности запрещена")
+            val sumsText = executeGetText(sumsUrl)
+            val expectedHash = Sha256Verifier.extractExpectedHash(sumsText, release.apkName)
+                ?: throw IOException("Хэш SHA-256 для ${release.apkName} не найден в SHA256SUMS.txt")
 
             val otaDir = File(cacheDir, OTA_SUBDIR).apply { mkdirs() }
+            val partApk = File(otaDir, "$OTA_APK_FILENAME.part")
             val targetApk = File(otaDir, OTA_APK_FILENAME)
-            if (targetApk.exists()) {
-                targetApk.delete()
-            }
+            partApk.delete()
 
-            val actualHash = downloadFileWithSha256(
-                url = release.apkDownloadUrl,
-                expectedBytes = release.apkSizeBytes,
-                destination = targetApk,
-                onProgress = onProgress,
-            )
+            val actualHash = runCatching {
+                downloadFileWithSha256(
+                    url = release.apkDownloadUrl,
+                    expectedBytes = release.apkSizeBytes,
+                    destination = partApk,
+                    onProgress = onProgress,
+                )
+            }.onFailure {
+                partApk.delete()
+            }.getOrThrow()
 
-            if (expectedHash != null && !actualHash.equals(expectedHash, ignoreCase = true)) {
-                targetApk.delete()
+            if (!actualHash.equals(expectedHash, ignoreCase = true)) {
+                partApk.delete()
                 throw IOException("Контрольная сумма SHA-256 APK не совпала — установка отменена")
+            }
+            if (apkSignatureVerifier != null && !apkSignatureVerifier.invoke(partApk)) {
+                partApk.delete()
+                throw IOException("Подпись APK не совпадает с установленным приложением — установка отменена")
+            }
+            targetApk.delete()
+            if (!partApk.renameTo(targetApk)) {
+                partApk.copyTo(targetApk, overwrite = true)
+                partApk.delete()
             }
             targetApk
         }
@@ -180,11 +206,7 @@ class GitHubReleaseUpdater(
             .build()
 
         httpClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-                throw IOException("Ошибка загрузки APK (HTTP ${response.code})")
-            }
-            val body = response.body ?: throw IOException("Пустой ответ при загрузке APK")
-            val totalBytes = body.contentLength().takeIf { it > 0L } ?: expectedBytes
+            val (body, totalBytes) = extractValidatedDownloadBody(response, expectedBytes)
             val digest = MessageDigest.getInstance("SHA-256")
             body.byteStream().use { input ->
                 destination.outputStream().use { output ->
@@ -194,6 +216,22 @@ class GitHubReleaseUpdater(
             onProgress(100)
             return Sha256Verifier.toHex(digest.digest())
         }
+    }
+
+    private fun extractValidatedDownloadBody(
+        response: okhttp3.Response,
+        expectedBytes: Long,
+    ): Pair<okhttp3.ResponseBody, Long> {
+        val body = response.body
+        val totalBytes = body?.contentLength()?.takeIf { it > 0L } ?: expectedBytes
+        val error = when {
+            !response.isSuccessful -> "Ошибка загрузки APK (HTTP ${response.code})"
+            body == null -> "Пустой ответ при загрузке APK"
+            totalBytes > maxApkSizeBytes -> "Размер загружаемого APK превышает допустимый лимит"
+            else -> null
+        }
+        if (error != null) throw IOException(error)
+        return requireNotNull(body) to totalBytes
     }
 
     private fun copyStreamWithSha256(
@@ -209,9 +247,12 @@ class GitHubReleaseUpdater(
         var read = input.read(buffer)
         while (read >= 0) {
             if (read > 0) {
+                downloaded += read
+                if (downloaded > maxApkSizeBytes) {
+                    throw IOException("Превышен максимальный размер APK во время загрузки")
+                }
                 output.write(buffer, 0, read)
                 digest.update(buffer, 0, read)
-                downloaded += read
                 lastReportedPercent = reportProgressIfChanged(
                     downloaded = downloaded,
                     totalBytes = totalBytes,
@@ -264,13 +305,34 @@ class GitHubReleaseUpdater(
     companion object {
         const val DEFAULT_LATEST_RELEASE_API_URL =
             "https://api.github.com/repos/Fi4Ka/StreamHubTV/releases/latest"
+        const val DEFAULT_MAX_APK_SIZE_BYTES = 100L * 1024L * 1024L
         private const val OTA_SUBDIR = "ota"
         private const val OTA_APK_FILENAME = "streamhub-update.apk"
         private const val DOWNLOAD_CHUNK_BYTES = 16 * 1024
         private const val MAX_RELEASE_NOTES_CHARS = 240
-        private const val UPDATER_USER_AGENT = "StreamHubTV-Updater/0.7"
+        private const val UPDATER_USER_AGENT = "StreamHubTV-Updater/0.9.1"
+
+        fun verifyApkSignatureMatchesApp(context: Context, apkFile: File): Boolean {
+            if (!apkFile.isFile) return false
+            val installedDigests = readPackageCertDigests(context.packageManager, context.packageName)
+            val archiveDigests = readArchiveCertDigests(context.packageManager, apkFile.absolutePath)
+            return installedDigests.isNotEmpty() && installedDigests == archiveDigests
+        }
 
         fun launchApkInstaller(context: Context, apkFile: File): Result<Unit> = runCatching {
+            if (!verifyApkSignatureMatchesApp(context, apkFile)) {
+                throw SecurityException("Подпись APK не совпадает с установленным приложением")
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                !context.packageManager.canRequestPackageInstalls()
+            ) {
+                val permIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}"),
+                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                context.startActivity(permIntent)
+                return@runCatching
+            }
             val uri = FileProvider.getUriForFile(
                 context,
                 "${context.packageName}.fileprovider",
@@ -282,6 +344,45 @@ class GitHubReleaseUpdater(
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
+        }
+
+        @Suppress("DEPRECATION")
+        private fun readPackageCertDigests(pm: PackageManager, packageName: String): Set<String> {
+            val info = runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    pm.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+                } else {
+                    pm.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
+                }
+            }.getOrNull() ?: return emptySet()
+            return extractCertDigests(info)
+        }
+
+        @Suppress("DEPRECATION")
+        private fun readArchiveCertDigests(pm: PackageManager, apkPath: String): Set<String> {
+            val info = runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    pm.getPackageArchiveInfo(apkPath, PackageManager.GET_SIGNING_CERTIFICATES)
+                } else {
+                    pm.getPackageArchiveInfo(apkPath, PackageManager.GET_SIGNATURES)
+                }
+            }.getOrNull() ?: return emptySet()
+            return extractCertDigests(info)
+        }
+
+        @Suppress("DEPRECATION")
+        private fun extractCertDigests(info: PackageInfo): Set<String> {
+            val sigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.signingInfo?.let { signing ->
+                    if (signing.hasMultipleSigners()) signing.apkContentsSigners else signing.signingCertificateHistory
+                }
+            } else {
+                info.signatures
+            }.orEmpty()
+            val digest = MessageDigest.getInstance("SHA-256")
+            return sigs.mapTo(mutableSetOf()) { sig ->
+                Sha256Verifier.toHex(digest.digest(sig.toByteArray()))
+            }
         }
     }
 }
