@@ -21,6 +21,11 @@ class AndroidKeyStoreTokenCipher(
     private val keyAlias: String = DEFAULT_KEY_ALIAS,
 ) : TokenCipher {
 
+    private val keyLock = Any()
+
+    @Volatile
+    private var cachedSecretKey: SecretKey? = null
+
     override fun encrypt(plainText: String): String {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
@@ -44,14 +49,24 @@ class AndroidKeyStoreTokenCipher(
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, getOrCreateSecretKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
             String(cipher.doFinal(encrypted), Charsets.UTF_8)
+        }.onFailure {
+            cachedSecretKey = null
         }.getOrNull()
     }
 
     private fun getOrCreateSecretKey(): SecretKey {
-        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        val existing = keyStore.getKey(keyAlias, null) as? SecretKey
-        if (existing != null) return existing
+        cachedSecretKey?.let { return it }
+        return synchronized(keyLock) {
+            cachedSecretKey?.let { return it }
+            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            val existing = keyStore.getKey(keyAlias, null) as? SecretKey
+            val resolved = existing ?: createSecretKey()
+            cachedSecretKey = resolved
+            resolved
+        }
+    }
 
+    private fun createSecretKey(): SecretKey {
         val spec = KeyGenParameterSpec.Builder(
             keyAlias,
             KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,

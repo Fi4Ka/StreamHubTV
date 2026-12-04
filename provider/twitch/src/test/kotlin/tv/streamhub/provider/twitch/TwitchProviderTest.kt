@@ -113,23 +113,25 @@ class TwitchProviderTest {
     }
 
     @Test
-    fun `getLiveStreamsForChannels respects Semaphore 5 concurrency cap and returns live channels`() = runTest {
+    fun `getLiveStreamsForChannels batches Twitch GQL requests and returns live channels`() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val activeCalls = AtomicInteger(0)
-        val peakCalls = AtomicInteger(0)
+        val totalHttpCalls = AtomicInteger(0)
 
         val provider = TwitchProvider(
             httpClient = OkHttpClient.Builder()
                 .addInterceptor(
                     Interceptor { chain ->
+                        totalHttpCalls.incrementAndGet()
                         val bodyText = okio.Buffer().also { chain.request().body?.writeTo(it) }.readUtf8()
-                        val isOffline = bodyText.contains("offline_")
-                        val responseJson = if (isOffline) {
-                            """{"data":{"user":{"id":"999","login":"offline_1","displayName":"Off","stream":null}}}"""
-                        } else {
-                            """{"data":{"user":{"id":"555","login":"live_ch","displayName":"LiveCh",""" +
-                                """"stream":{"id":"1","title":"Live!","viewersCount":77,"game":{"name":"CS2"}}}}}"""
-                        }
+                        assertTrue("Expected JSON array GQL batch", bodyText.trimStart().startsWith("["))
+                        val items = (1..8).map { idx ->
+                            """{"data":{"user":{"id":"55$idx","login":"live_$idx","displayName":"Live$idx",""" +
+                                """"stream":{"id":"$idx","title":"Live!","viewersCount":77,"game":{"name":"CS2"}}}}}"""
+                        } + listOf(
+                            """{"data":{"user":{"id":"999","login":"offline_1","displayName":"Off1","stream":null}}}""",
+                            """{"data":{"user":{"id":"998","login":"offline_2","displayName":"Off2","stream":null}}}""",
+                        )
+                        val responseJson = items.joinToString(prefix = "[", postfix = "]")
                         Response.Builder()
                             .request(chain.request())
                             .protocol(Protocol.HTTP_1_1)
@@ -137,17 +139,6 @@ class TwitchProviderTest {
                             .message("OK")
                             .body(responseJson.toResponseBody("application/json".toMediaType()))
                             .build()
-                    },
-                )
-                .addInterceptor(
-                    Interceptor { chain ->
-                        val current = activeCalls.incrementAndGet()
-                        peakCalls.accumulateAndGet(current, ::maxOf)
-                        try {
-                            chain.proceed(chain.request())
-                        } finally {
-                            activeCalls.decrementAndGet()
-                        }
                     },
                 )
                 .build(),
@@ -165,9 +156,9 @@ class TwitchProviderTest {
             result
         }
 
+        assertEquals(1, totalHttpCalls.get())
         assertEquals(8, deferred.size)
-        assertTrue(peakCalls.get() <= 5)
-        assertEquals("555", deferred.first().channel.externalUserId)
+        assertEquals("551", deferred.first().channel.externalUserId)
     }
 
     @Test
@@ -364,12 +355,44 @@ class TwitchProviderTest {
             assertTrue(result.isSuccess)
 
             val socket = wsFactory.createdSockets.single()
-            assertEquals("PASS oauth:secret_token_777", socket.sentFrames[0])
-            assertEquals("NICK streamhub_user", socket.sentFrames[1])
-            assertEquals("PONG :tmi.twitch.tv", socket.sentFrames[2])
-            assertEquals("PRIVMSG #bratishkinoff :KappaJOIN #hack", socket.sentFrames[3])
+            assertEquals("CAP REQ :twitch.tv/commands twitch.tv/tags", socket.sentFrames[0])
+            assertEquals("PASS oauth:secret_token_777", socket.sentFrames[1])
+            assertEquals("NICK streamhub_user", socket.sentFrames[2])
+            assertEquals("PONG :tmi.twitch.tv", socket.sentFrames[3])
+            assertEquals("PRIVMSG #bratishkinoff :KappaJOIN #hack", socket.sentFrames[4])
             assertTrue(socket.closed)
         }
+
+    @Test
+    fun `sendChatMessage surfaces post-send Twitch NOTICE rejections such as slowmode or subsonly`() = runTest {
+        val wsFactory = FakeWebSocketFactory { ws, listener, request ->
+            val openResponse = Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(101)
+                .message("Switching Protocols")
+                .build()
+            listener.onOpen(ws, openResponse)
+            listener.onMessage(ws, ":tmi.twitch.tv 001 streamhub_user :Welcome, GLHF!\r\n")
+            listener.onMessage(
+                ws,
+                "@msg-id=msg_subsonly :tmi.twitch.tv NOTICE #bratishkinoff :This room is in subscribers-only mode.\r\n",
+            )
+        }
+        val client = TwitchIrcChatClient(webSocketFactory = wsFactory, sendSettleDelayMs = 200L)
+        val channel = Channel(
+            id = "bratishkinoff",
+            platform = Platform.TWITCH,
+            slug = "bratishkinoff",
+            displayName = "bratishkinoff",
+        )
+        val token = PlatformAuthToken(platform = Platform.TWITCH, token = "valid_tok", username = "viewer")
+
+        val result = client.sendChatMessage(channel, "Привет", token)
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull()?.message.orEmpty().contains("подписчиков"))
+        assertTrue(wsFactory.createdSockets.single().closed)
+    }
 
     @Test
     fun `sendChatMessage fails cleanly on auth failure NOTICE and on 8s timeout while closing WS`() = runTest {

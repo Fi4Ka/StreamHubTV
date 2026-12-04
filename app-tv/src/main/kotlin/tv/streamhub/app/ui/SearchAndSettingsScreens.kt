@@ -321,7 +321,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.settingsOptionItems(
         SettingActionCard(
             title = "Режим смайлов 7TV / BTTV / FFZ",
             value = when (settings.emotePerformanceMode) {
-                EmotePerformanceMode.ANIMATED -> "Анимированные (до ${settings.maxEmoteFps} FPS)"
+                EmotePerformanceMode.ANIMATED -> "Анимированные (WebP / GIF)"
                 EmotePerformanceMode.STATIC -> "Статичные (экономия ОЗУ/CPU)"
                 EmotePerformanceMode.DISABLED -> "Отключены"
             },

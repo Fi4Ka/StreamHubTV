@@ -13,15 +13,47 @@ class InMemoryCookieJar : CookieJar {
 
     override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
         if (cookies.isEmpty()) return
-        val existing = store[url.host].orEmpty().associateBy { it.name }.toMutableMap()
-        cookies.forEach { existing[it.name] = it }
-        store[url.host] = existing.values.toList()
+        val now = System.currentTimeMillis()
+        store.compute(url.host) { _, previous ->
+            val active = previous.orEmpty()
+                .filter { it.expiresAt >= now }
+                .associateBy { cookieKey(it) }
+                .toMutableMap()
+            cookies.forEach { cookie ->
+                if (cookie.expiresAt < now) {
+                    active.remove(cookieKey(cookie))
+                } else {
+                    active[cookieKey(cookie)] = cookie
+                }
+            }
+            active.values.toList().takeIf { it.isNotEmpty() }
+        }
     }
 
     override fun loadForRequest(url: HttpUrl): List<Cookie> {
         val now = System.currentTimeMillis()
-        return store[url.host].orEmpty().filter { it.expiresAt >= now }
+        val matched = mutableListOf<Cookie>()
+        val expiredHosts = mutableListOf<String>()
+        for ((host, hostCookies) in store) {
+            val valid = hostCookies.filter { it.expiresAt >= now }
+            if (valid.isEmpty()) {
+                expiredHosts += host
+            } else {
+                updateHostStoreIfPruned(host, hostCookies, valid)
+                valid.filterTo(matched) { it.matches(url) }
+            }
+        }
+        expiredHosts.forEach { store.remove(it) }
+        return matched
     }
+
+    private fun updateHostStoreIfPruned(host: String, original: List<Cookie>, valid: List<Cookie>) {
+        if (valid.size != original.size) {
+            store[host] = valid
+        }
+    }
+
+    private fun cookieKey(cookie: Cookie): String = "${cookie.domain}|${cookie.path}|${cookie.name}"
 }
 
 object NetworkClientFactory {

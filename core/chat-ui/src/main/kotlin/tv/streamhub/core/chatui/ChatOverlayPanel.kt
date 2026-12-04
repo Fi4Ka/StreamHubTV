@@ -21,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
@@ -33,6 +34,8 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import coil.ImageLoader
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
 import tv.streamhub.core.domain.model.ChatBadge
 import tv.streamhub.core.domain.model.ChatDisplayMode
 import tv.streamhub.core.domain.model.ChatMessage
@@ -44,6 +47,10 @@ import tv.streamhub.core.emotes.imageUrlForMode
 private val ChatPanelBackground = Color(0xFF0E1117)
 private val ChatTextColor = Color(0xFFEDF2F7)
 private val ChatMutedColor = Color(0xFFA0AEC0)
+private const val BADGE_DECODE_PX = 36
+private const val EMOTE_DECODE_HEIGHT_PX = 64
+private const val MIN_EMOTE_WIDTH_FACTOR = 0.6f
+private const val MAX_EMOTE_WIDTH_FACTOR = 3.0f
 
 @Composable
 fun ChatOverlayPanel(
@@ -219,8 +226,16 @@ private fun AnnotatedString.Builder.appendBadges(
                 placeholderVerticalAlign = PlaceholderVerticalAlign.Center,
             ),
         ) {
+            val context = LocalContext.current
+            val request = remember(badge.imageUrl) {
+                ImageRequest.Builder(context)
+                    .data(badge.imageUrl)
+                    .size(BADGE_DECODE_PX, BADGE_DECODE_PX)
+                    .precision(Precision.INEXACT)
+                    .build()
+            }
             AsyncImage(
-                model = badge.imageUrl,
+                model = request,
                 imageLoader = imageLoader,
                 contentDescription = badge.title,
                 contentScale = ContentScale.Fit,
@@ -266,34 +281,53 @@ private fun createEmoteInlineContent(
     emoteMode: EmotePerformanceMode,
     emoteSize: androidx.compose.ui.unit.TextUnit,
     imageLoader: ImageLoader,
-): InlineTextContent = InlineTextContent(
-    placeholder = Placeholder(
-        width = emoteSize,
-        height = emoteSize,
-        placeholderVerticalAlign = PlaceholderVerticalAlign.Center,
-    ),
-) {
-    Box(
-        modifier = Modifier.fillMaxSize(),
-        contentAlignment = Alignment.Center,
+): InlineTextContent {
+    val widthFactor = token.emote.aspectRatio.coerceIn(MIN_EMOTE_WIDTH_FACTOR, MAX_EMOTE_WIDTH_FACTOR)
+    val decodeWidthPx = (EMOTE_DECODE_HEIGHT_PX * widthFactor).toInt().coerceAtLeast(32)
+    return InlineTextContent(
+        placeholder = Placeholder(
+            width = emoteSize * widthFactor,
+            height = emoteSize,
+            placeholderVerticalAlign = PlaceholderVerticalAlign.Center,
+        ),
     ) {
-        AsyncImage(
-            model = primaryUrl,
-            imageLoader = imageLoader,
-            contentDescription = token.emote.code,
-            contentScale = ContentScale.Fit,
+        val context = LocalContext.current
+        val primaryRequest = remember(primaryUrl, decodeWidthPx) {
+            ImageRequest.Builder(context)
+                .data(primaryUrl)
+                .size(decodeWidthPx, EMOTE_DECODE_HEIGHT_PX)
+                .precision(Precision.INEXACT)
+                .build()
+        }
+        Box(
             modifier = Modifier.fillMaxSize(),
-        )
-        token.overlays.forEach { overlay ->
-            val overlayUrl = overlay.imageUrlForMode(emoteMode)
-            if (overlayUrl != null) {
-                AsyncImage(
-                    model = overlayUrl,
-                    imageLoader = imageLoader,
-                    contentDescription = overlay.code,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize(),
-                )
+            contentAlignment = Alignment.Center,
+        ) {
+            AsyncImage(
+                model = primaryRequest,
+                imageLoader = imageLoader,
+                contentDescription = token.emote.code,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize(),
+            )
+            token.overlays.forEach { overlay ->
+                val overlayUrl = overlay.imageUrlForMode(emoteMode)
+                if (overlayUrl != null) {
+                    val overlayRequest = remember(overlayUrl, decodeWidthPx) {
+                        ImageRequest.Builder(context)
+                            .data(overlayUrl)
+                            .size(decodeWidthPx, EMOTE_DECODE_HEIGHT_PX)
+                            .precision(Precision.INEXACT)
+                            .build()
+                    }
+                    AsyncImage(
+                        model = overlayRequest,
+                        imageLoader = imageLoader,
+                        contentDescription = overlay.code,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
             }
         }
     }

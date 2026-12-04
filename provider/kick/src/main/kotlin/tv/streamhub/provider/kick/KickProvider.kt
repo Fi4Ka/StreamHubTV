@@ -277,7 +277,7 @@ class KickProvider(
         const val DEFAULT_BASE_URL = "https://kick.com"
         const val DEFAULT_OFFICIAL_API_BASE_URL = "https://api.kick.com"
         internal const val USER_AGENT =
-            "Mozilla/5.0 (Linux; Android 14; Android TV) StreamHubTV/0.4"
+            "Mozilla/5.0 (Linux; Android 14; Android TV) StreamHubTV/0.6"
 
         private const val UTF_8_NAME = "UTF-8"
         private const val MAX_CATALOG_LIMIT = 50

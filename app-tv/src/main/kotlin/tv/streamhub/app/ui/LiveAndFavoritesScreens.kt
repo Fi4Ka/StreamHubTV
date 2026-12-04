@@ -22,10 +22,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -35,6 +37,9 @@ import androidx.tv.material3.Card
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
+import java.util.Locale
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.FavoriteChannel
 import tv.streamhub.core.domain.model.Platform
@@ -313,36 +318,7 @@ internal fun LiveStreamTvCard(
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.surface),
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(136.dp)
-                    .background(Color(0xFF1F2733)),
-            ) {
-                if (!stream.thumbnailUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = stream.thumbnailUrl,
-                        contentDescription = stream.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    PlatformBadgeChip(
-                        text = stream.channel.platform.shortBadge,
-                        accentColor = Color(stream.channel.platform.accentColorHex),
-                    )
-                    PlatformBadgeChip(
-                        text = "LIVE • ${stream.viewerCount}",
-                        accentColor = Color(0xFFE53935),
-                    )
-                }
-            }
+            StreamCardThumbnail(stream = stream)
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -377,4 +353,57 @@ internal fun LiveStreamTvCard(
             }
         }
     }
+}
+
+@Composable
+private fun StreamCardThumbnail(stream: StreamInfo) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(136.dp)
+            .background(Color(0xFF1F2733)),
+    ) {
+        if (!stream.thumbnailUrl.isNullOrBlank()) {
+            val context = LocalContext.current
+            val thumbRequest = remember(stream.thumbnailUrl) {
+                ImageRequest.Builder(context)
+                    .data(stream.thumbnailUrl)
+                    .size(THUMBNAIL_DECODE_WIDTH_PX, THUMBNAIL_DECODE_HEIGHT_PX)
+                    .precision(Precision.INEXACT)
+                    .build()
+            }
+            AsyncImage(
+                model = thumbRequest,
+                contentDescription = stream.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            PlatformBadgeChip(
+                text = stream.channel.platform.shortBadge,
+                accentColor = Color(stream.channel.platform.accentColorHex),
+            )
+            PlatformBadgeChip(
+                text = "LIVE • ${formatViewerCount(stream.viewerCount)}",
+                accentColor = Color(0xFFE53935),
+            )
+        }
+    }
+}
+
+private const val THUMBNAIL_DECODE_WIDTH_PX = 640
+private const val THUMBNAIL_DECODE_HEIGHT_PX = 360
+private const val ONE_MILLION = 1_000_000
+private const val ONE_THOUSAND = 1_000
+
+internal fun formatViewerCount(count: Int): String = when {
+    count >= ONE_MILLION -> String.format(Locale.US, "%.1fM", count / 1_000_000f)
+    count >= ONE_THOUSAND -> String.format(Locale.US, "%.1fK", count / 1_000f)
+    else -> count.coerceAtLeast(0).toString()
 }

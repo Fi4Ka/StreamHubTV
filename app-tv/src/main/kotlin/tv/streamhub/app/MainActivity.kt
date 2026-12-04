@@ -38,6 +38,7 @@ class MainActivity : ComponentActivity() {
                     StreamHubTvApp(
                         viewModel = vm,
                         chatImageLoaders = container.chatEmoteImageLoaders,
+                        httpClient = container.sharedHttpClient,
                     )
                 }
             }

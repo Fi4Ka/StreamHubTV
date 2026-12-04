@@ -22,6 +22,8 @@ import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
 import io.ktor.server.websocket.WebSockets
 import io.ktor.server.websocket.webSocket
+import io.ktor.websocket.CloseReason
+import io.ktor.websocket.close
 import java.util.Locale
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.flow.first
@@ -41,6 +43,11 @@ private const val HEADER_COMPANION_PIN = "X-Companion-Pin"
 private const val QUERY_PIN = "pin"
 private const val BACKUP_FILENAME = "streamhub-backup.json"
 private const val MAX_CHAT_SEND_CHARS = 500
+private const val MAX_DISPLAY_NAME_CHARS = 80
+private const val MAX_SEARCH_QUERY_CHARS = 120
+private const val COMPANION_CSP =
+    "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
+        "connect-src 'self' ws: wss:; img-src 'self' data:; frame-ancestors 'none'"
 
 private val routeJson = Json {
     ignoreUnknownKeys = true
@@ -94,7 +101,8 @@ fun Application.configureCompanionRouting(
         favoritesRepository = favoritesRepository,
         settingsRepository = settingsRepository,
         authTokenRepository = authTokenRepository,
-        wsHub = attributes.getOrNull(CompanionWsHubAttrKey) ?: CompanionWsHub(onClientsCountChanged),
+        wsHub = attributes.getOrNull(CompanionWsHubAttrKey)
+            ?: CompanionWsHub(onClientsCountChanged = onClientsCountChanged),
         onRemoteCommand = onRemoteCommand,
         onEventMessage = onEventMessage,
         activeChannelProvider = activeChannelProvider,
@@ -102,6 +110,7 @@ fun Application.configureCompanionRouting(
     )
     routing {
         get("/") {
+            call.applyCompanionSecurityHeaders()
             call.respondText(
                 text = loadWebAssetHtml(),
                 contentType = ContentType.Text.Html.withCharset(Charsets.UTF_8),
@@ -112,7 +121,10 @@ fun Application.configureCompanionRouting(
             registerApiRoutes(ctx)
         }
         webSocket("/ws") {
-            ctx.wsHub.register(this)
+            if (!ctx.wsHub.register(this)) {
+                close(CloseReason(CloseReason.Codes.TRY_AGAIN_LATER, "Too many companion clients"))
+                return@webSocket
+            }
             try {
                 for (frame in incoming) {
                     // Keep connection open until client disconnects.
@@ -291,7 +303,10 @@ private suspend fun ApplicationCall.handleAddFavorite(ctx: CompanionRouteContext
         respondJson(HttpStatusCode.BadRequest, ErrorResponse("Invalid channel URL or nickname"))
         return
     }
-    val displayName = req.displayName?.trim()?.takeIf { it.isNotEmpty() } ?: parsed.displayName
+    val displayName = req.displayName?.trim()
+        ?.take(MAX_DISPLAY_NAME_CHARS)
+        ?.takeIf { it.isNotEmpty() }
+        ?: parsed.displayName.take(MAX_DISPLAY_NAME_CHARS)
     val favorite = FavoriteChannel(
         platform = parsed.platform,
         channelId = parsed.slug,
@@ -415,7 +430,7 @@ private suspend fun ApplicationCall.handleRemoteSearch(ctx: CompanionRouteContex
         JsonBodyOutcome.InvalidJson -> null
         JsonBodyOutcome.PayloadTooLargeResponded -> return
     }
-    val cleanQuery = req?.query?.trim().orEmpty()
+    val cleanQuery = req?.query?.trim()?.take(MAX_SEARCH_QUERY_CHARS).orEmpty()
     if (cleanQuery.isEmpty()) {
         respondJson(HttpStatusCode.BadRequest, ErrorResponse("Search query must not be blank"))
         return
@@ -440,9 +455,11 @@ private suspend fun ApplicationCall.handleRemoteOpen(ctx: CompanionRouteContext)
     val parsed = ChannelUrlParser.parse(rawSlug, platform)
     val resolvedPlatform = parsed?.platform ?: platform
     val resolvedSlug = parsed?.slug ?: rawSlug.lowercase(Locale.ROOT)
-    val resolvedName = req.displayName?.trim()?.takeIf { it.isNotEmpty() }
-        ?: parsed?.displayName
-        ?: resolvedSlug
+    val resolvedName = (
+        req.displayName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: parsed?.displayName
+            ?: resolvedSlug
+        ).take(MAX_DISPLAY_NAME_CHARS)
     ctx.onRemoteCommand(
         CompanionRemoteCommand.OpenChannel(
             platform = resolvedPlatform,
@@ -496,10 +513,20 @@ private suspend fun ApplicationCall.respondPayloadTooLarge() {
     )
 }
 
+private fun ApplicationCall.applyCompanionSecurityHeaders() {
+    response.header("Content-Security-Policy", COMPANION_CSP)
+    response.header("X-Frame-Options", "DENY")
+    response.header("X-Content-Type-Options", "nosniff")
+    response.header("Referrer-Policy", "no-referrer")
+    response.header(HttpHeaders.CacheControl, "no-store")
+}
+
 private suspend inline fun <reified T> ApplicationCall.respondJson(
     status: HttpStatusCode,
     body: T,
 ) {
+    response.header("X-Content-Type-Options", "nosniff")
+    response.header(HttpHeaders.CacheControl, "no-store")
     respondText(
         text = routeJson.encodeToString(body),
         contentType = ContentType.Application.Json.withCharset(Charsets.UTF_8),

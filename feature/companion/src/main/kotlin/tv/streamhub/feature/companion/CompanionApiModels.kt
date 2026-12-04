@@ -2,8 +2,11 @@ package tv.streamhub.feature.companion
 
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
+import io.ktor.websocket.CloseReason
 import io.ktor.websocket.Frame
 import io.ktor.websocket.WebSocketSession
+import io.ktor.websocket.close
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import tv.streamhub.core.domain.model.AppSettings
 import tv.streamhub.core.domain.model.FavoriteChannel
@@ -91,19 +94,37 @@ internal data class ErrorResponse(
 )
 
 internal class CompanionWsHub(
+    private val maxClients: Int = MAX_WS_CLIENTS,
     private val onClientsCountChanged: (Int) -> Unit,
 ) {
     private val sessions: MutableSet<WebSocketSession> =
         Collections.newSetFromMap(ConcurrentHashMap())
 
-    fun register(session: WebSocketSession) {
+    fun register(session: WebSocketSession): Boolean {
+        if (sessions.size >= maxClients) {
+            return false
+        }
         sessions.add(session)
         onClientsCountChanged(sessions.size)
+        return true
     }
 
     fun unregister(session: WebSocketSession) {
         sessions.remove(session)
         onClientsCountChanged(sessions.size)
+    }
+
+    suspend fun closeAll(reason: String) {
+        val snapshot = sessions.toList()
+        sessions.clear()
+        onClientsCountChanged(0)
+        snapshot.forEach { session ->
+            withTimeoutOrNull(SEND_TIMEOUT_MS) {
+                runCatching {
+                    session.close(CloseReason(CloseReason.Codes.NORMAL, reason))
+                }
+            }
+        }
     }
 
     fun clear() {
@@ -114,16 +135,25 @@ internal class CompanionWsHub(
     suspend fun broadcastStateUpdated() {
         val snapshot = sessions.toList()
         snapshot.forEach { session ->
-            val sent = runCatching {
-                session.send(Frame.Text(STATE_UPDATED_PAYLOAD))
-            }.isSuccess
+            val sent = withTimeoutOrNull(SEND_TIMEOUT_MS) {
+                runCatching {
+                    session.send(Frame.Text(STATE_UPDATED_PAYLOAD))
+                }.isSuccess
+            } == true
             if (!sent) {
                 unregister(session)
+                withTimeoutOrNull(SEND_TIMEOUT_MS) {
+                    runCatching {
+                        session.close(CloseReason(CloseReason.Codes.TRY_AGAIN_LATER, "Send timeout"))
+                    }
+                }
             }
         }
     }
 
     companion object {
+        const val MAX_WS_CLIENTS = 8
+        private const val SEND_TIMEOUT_MS = 2_000L
         private const val STATE_UPDATED_PAYLOAD = """{"type":"state_updated"}"""
     }
 }

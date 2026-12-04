@@ -61,6 +61,7 @@ object CompanionBackupCodec {
         val validFavorites = backup.favorites
             .mapNotNull(::normalizeValidFavorite)
             .distinctBy { it.compositeKey }
+            .take(MAX_IMPORTED_FAVORITES)
         require(backup.favorites.isEmpty() || validFavorites.isNotEmpty()) {
             "Backup contains no valid favorite channels"
         }
@@ -85,7 +86,9 @@ object CompanionBackupCodec {
             favorite.copy(
                 channelId = parsed.slug,
                 slug = parsed.slug,
-                displayName = favorite.displayName.trim().ifEmpty { parsed.displayName },
+                displayName = favorite.displayName.trim()
+                    .take(MAX_FAVORITE_DISPLAY_NAME_CHARS)
+                    .ifEmpty { parsed.displayName },
                 externalUserId = favorite.externalUserId?.trim()?.takeIf { it.isNotEmpty() },
             )
         }
@@ -102,6 +105,8 @@ object CompanionBackupCodec {
             ?: DEFAULT_FONT_SCALE,
     )
 
+    private const val MAX_IMPORTED_FAVORITES = 300
+    private const val MAX_FAVORITE_DISPLAY_NAME_CHARS = 80
     private const val MIN_CHAT_OPACITY = 0.2f
     private const val MAX_CHAT_OPACITY = 1.0f
     private const val DEFAULT_CHAT_OPACITY = 0.72f

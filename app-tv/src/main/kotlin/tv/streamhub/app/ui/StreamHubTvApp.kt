@@ -32,6 +32,7 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Tab
 import androidx.tv.material3.TabRow
 import androidx.tv.material3.Text
+import okhttp3.OkHttpClient
 import tv.streamhub.core.chatui.ChatEmoteImageLoaders
 
 @Composable
@@ -39,6 +40,7 @@ fun StreamHubTvApp(
     viewModel: StreamHubViewModel,
     modifier: Modifier = Modifier,
     chatImageLoaders: ChatEmoteImageLoaders? = null,
+    httpClient: OkHttpClient? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val activePlayback = state.activePlayback
@@ -49,7 +51,7 @@ fun StreamHubTvApp(
         PlayerScreen(
             playback = activePlayback,
             chat = PlayerChatModel(
-                messages = activePlayback.chatMessages,
+                messagesFlow = viewModel.activeChatMessages,
                 emoteRegistry = viewModel.emoteRegistry,
                 settings = state.settings,
                 imageLoader = chatImageLoaders?.forMode(state.settings.emotePerformanceMode),
@@ -68,6 +70,7 @@ fun StreamHubTvApp(
                 },
                 onClose = viewModel::closePlayer,
             ),
+            httpClient = httpClient,
             modifier = modifier,
         )
         return

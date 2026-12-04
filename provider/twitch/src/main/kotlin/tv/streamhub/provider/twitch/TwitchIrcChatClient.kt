@@ -117,6 +117,45 @@ internal object TwitchIrcSendCodec {
             line.contains("Login unsuccessful", ignoreCase = true)
 }
 
+private val TWITCH_REJECTION_MESSAGES: Map<String, String> = mapOf(
+    "msg_banned" to "Вы заблокированы в чате этого канала",
+    "msg_timedout" to "Вам выдан тайм-аут в чате этого канала",
+    "msg_slowmode" to "Включён медленный режим чата, подождите немного",
+    "msg_subsonly" to "Чат доступен только для подписчиков канала",
+    "msg_followersonly" to "Чат доступен только для фолловеров канала",
+    "msg_followersonly_followed" to "Чат доступен только для фолловеров канала",
+    "msg_followersonly_zero" to "Чат доступен только для фолловеров канала",
+    "msg_emoteonly" to "В чате разрешены только смайлы",
+    "msg_duplicate" to "Нельзя отправлять одинаковые сообщения подряд",
+    "msg_ratelimit" to "Слишком частая отправка сообщений в чат Twitch",
+    "msg_verified_email" to "Для общения в этом чате требуется подтверждённый email Twitch",
+    "msg_rejected" to "Сообщение отклонено модерацией (AutoMod)",
+    "msg_rejected_mandatory" to "Сообщение отклонено модерацией (AutoMod)",
+)
+
+internal fun extractTwitchChatRejectionOrNull(line: String): String? {
+    if (!line.contains(" NOTICE ")) return null
+    val msgId = extractIrcTagValue(line, "msg-id") ?: return null
+    val known = TWITCH_REJECTION_MESSAGES[msgId]
+    if (known != null) return known
+    return if (msgId.startsWith("msg_")) {
+        line.substringAfter(" NOTICE ", "").substringAfter(" :", "").trim()
+            .ifBlank { "Twitch отклонил сообщение ($msgId)" }
+    } else {
+        null
+    }
+}
+
+private fun extractIrcTagValue(line: String, key: String): String? {
+    if (!line.startsWith('@')) return null
+    val tagsPart = line.substring(1).substringBefore(' ')
+    return tagsPart.split(';')
+        .firstOrNull { it.startsWith("$key=") }
+        ?.substringAfter('=')
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+}
+
 internal class TwitchIrcChatClient(
     private val webSocketFactory: WebSocket.Factory,
     private val wsUrl: String = DEFAULT_IRC_WS_URL,
@@ -163,8 +202,9 @@ internal class TwitchIrcChatClient(
     ): Result<Unit> = runCatching {
         val params = TwitchIrcSendCodec.validateParams(channel, text, authToken)
         val authSignal = CompletableDeferred<Unit>()
+        val postSendRejection = CompletableDeferred<String>()
         val request = buildIrcRequest()
-        val listener = createSendWebSocketListener(params, authSignal)
+        val listener = createSendWebSocketListener(params, authSignal, postSendRejection)
         val webSocket = webSocketFactory.newWebSocket(request, listener)
 
         try {
@@ -181,7 +221,12 @@ internal class TwitchIrcChatClient(
                 throw IOException("Не удалось отправить сообщение в чат Twitch")
             }
             if (sendSettleDelayMs > 0L) {
-                delay(sendSettleDelayMs)
+                val rejection = kotlinx.coroutines.withTimeoutOrNull(sendSettleDelayMs) {
+                    postSendRejection.await()
+                }
+                if (rejection != null) {
+                    throw IOException(rejection)
+                }
             }
         } finally {
             runCatching { webSocket.close(NORMAL_CLOSURE_CODE, "Twitch chat message sent") }
@@ -244,8 +289,10 @@ internal class TwitchIrcChatClient(
     private fun createSendWebSocketListener(
         params: ValidatedIrcSendParams,
         authSignal: CompletableDeferred<Unit>,
+        postSendRejection: CompletableDeferred<String>,
     ): WebSocketListener = object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
+            webSocket.send("CAP REQ :twitch.tv/commands twitch.tv/tags")
             webSocket.send(TwitchIrcSendCodec.buildPassFrame(params.cleanToken))
             webSocket.send(TwitchIrcSendCodec.buildNickFrame(params.nick))
         }
@@ -262,6 +309,11 @@ internal class TwitchIrcChatClient(
                         )
                     }
                     TwitchIrcSendCodec.isIrcWelcome001(line) -> authSignal.complete(Unit)
+                    else -> {
+                        extractTwitchChatRejectionOrNull(line)?.let { reason ->
+                            postSendRejection.complete(reason)
+                        }
+                    }
                 }
             }
         }
@@ -365,7 +417,7 @@ internal class TwitchIrcChatClient(
         val DEFAULT_RECONNECT_DELAYS_MS: List<Long> = listOf(2_000L, 5_000L, 10_000L)
         const val DEFAULT_MIN_HEALTHY_SESSION_MS: Long = 15_000L
         const val DEFAULT_AUTH_TIMEOUT_MS: Long = 8_000L
-        const val DEFAULT_SEND_SETTLE_DELAY_MS: Long = 150L
+        const val DEFAULT_SEND_SETTLE_DELAY_MS: Long = 500L
 
         private const val MAX_SEEN_IDS = 500
         private const val LINE_BUFFER_CAPACITY = 256

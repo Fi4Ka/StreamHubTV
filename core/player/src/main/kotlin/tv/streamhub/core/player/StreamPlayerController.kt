@@ -9,7 +9,9 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.dash.DashMediaSource
@@ -19,6 +21,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import okhttp3.OkHttpClient
 import tv.streamhub.core.domain.model.PlaybackSource
 import tv.streamhub.core.domain.model.PlayerBufferProfile
 import tv.streamhub.core.domain.model.StreamProtocol
@@ -41,6 +44,7 @@ private data class QualityVariantKey(
 class StreamPlayerController(
     context: Context,
     bufferProfile: PlayerBufferProfile = PlayerBufferProfile.BALANCED,
+    private val okHttpClient: OkHttpClient? = null,
 ) {
     val exoPlayer: ExoPlayer = StreamPlayerFactory.create(context, bufferProfile)
 
@@ -82,7 +86,12 @@ class StreamPlayerController(
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            if (currentSourceIndex + 1 < sources.size) {
+            if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
+                mutableUiState.update { it.copy(isBuffering = true, errorMessage = null) }
+                exoPlayer.seekToDefaultPosition()
+                exoPlayer.prepare()
+                exoPlayer.playWhenReady = true
+            } else if (currentSourceIndex + 1 < sources.size) {
                 currentSourceIndex += 1
                 prepareCurrentSource()
             } else {
@@ -210,16 +219,26 @@ class StreamPlayerController(
     }
 
     private fun createMediaSource(source: PlaybackSource): MediaSource {
-        val dataSourceFactory = DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(20_000)
-            .setUserAgent(PLAYER_USER_AGENT)
-            .apply {
-                if (source.headers.isNotEmpty()) {
-                    setDefaultRequestProperties(source.headers)
+        val dataSourceFactory: DataSource.Factory = if (okHttpClient != null) {
+            OkHttpDataSource.Factory(okHttpClient)
+                .setUserAgent(PLAYER_USER_AGENT)
+                .apply {
+                    if (source.headers.isNotEmpty()) {
+                        setDefaultRequestProperties(source.headers)
+                    }
                 }
-            }
+        } else {
+            DefaultHttpDataSource.Factory()
+                .setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(15_000)
+                .setReadTimeoutMs(20_000)
+                .setUserAgent(PLAYER_USER_AGENT)
+                .apply {
+                    if (source.headers.isNotEmpty()) {
+                        setDefaultRequestProperties(source.headers)
+                    }
+                }
+        }
 
         val mediaItem = MediaItem.fromUri(source.url)
         return when (source.protocol) {
@@ -345,7 +364,7 @@ class StreamPlayerController(
 
     companion object {
         private const val PLAYER_USER_AGENT =
-            "Mozilla/5.0 (Linux; Android 14; Android TV) AppleWebKit/537.36 StreamHubTV/0.4"
+            "Mozilla/5.0 (Linux; Android 14; Android TV) AppleWebKit/537.36 StreamHubTV/0.6"
         private const val HIGH_FPS_THRESHOLD = 48f
         private const val FPS_BUCKET_HIGH = 60
         private const val FPS_BUCKET_STANDARD = 30

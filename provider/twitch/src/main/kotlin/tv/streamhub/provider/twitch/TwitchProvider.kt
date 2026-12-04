@@ -59,15 +59,16 @@ class TwitchProvider(
             .distinct()
         if (normalizedLogins.isEmpty()) return@runCatching emptyList()
 
+        val batches = normalizedLogins.chunked(GQL_BATCH_CHUNK_SIZE)
         val semaphore = Semaphore(MAX_CONCURRENT_CHANNEL_CHECKS)
         coroutineScope {
-            normalizedLogins.map { login ->
+            batches.map { batch ->
                 async(ioDispatcher) {
                     semaphore.withPermit {
-                        fetchSingleChannelLiveStream(login)
+                        fetchChannelLiveStreamsBatch(batch)
                     }
                 }
-            }.awaitAll().filterNotNull()
+            }.awaitAll().flatten()
         }
     }.onFailure { if (it is CancellationException) throw it }
 
@@ -102,11 +103,11 @@ class TwitchProvider(
         authToken = authToken,
     )
 
-    private suspend fun fetchSingleChannelLiveStream(login: String): StreamInfo? =
+    private suspend fun fetchChannelLiveStreamsBatch(logins: List<String>): List<StreamInfo> =
         runCatching {
-            val raw = executeGqlPost(TwitchQueries.buildUserStreamBody(login))
-            TwitchParsers.parseUserLiveStream(raw)
-        }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+            val raw = executeGqlPost(TwitchQueries.buildUserStreamBatchBody(logins))
+            TwitchParsers.parseUserLiveStreamsBatch(raw)
+        }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
 
     private suspend fun executeGqlPost(jsonBody: String): String = withContext(ioDispatcher) {
         val request = Request.Builder()
@@ -134,9 +135,10 @@ class TwitchProvider(
         const val DEFAULT_USHER_BASE_URL = "https://usher.ttvnw.net"
         const val PUBLIC_WEB_CLIENT_ID = "kimne78kx3ncx6brgo4mv6wki5h1ko"
         internal const val USER_AGENT =
-            "Mozilla/5.0 (Linux; Android 14; Android TV) AppleWebKit/537.36 StreamHubTV/0.4"
+            "Mozilla/5.0 (Linux; Android 14; Android TV) AppleWebKit/537.36 StreamHubTV/0.6"
 
         private const val MAX_GQL_LIMIT = 100
+        private const val GQL_BATCH_CHUNK_SIZE = 25
         private const val MAX_CONCURRENT_CHANNEL_CHECKS = 5
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     }

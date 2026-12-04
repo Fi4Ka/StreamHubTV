@@ -441,7 +441,7 @@
 
     <section class="card">
       <h2>Токены авторизации (для чата)</h2>
-      <p class="hint">Хранятся локально на ТВ. Значения токенов никогда не отображаются повторно.</p>
+      <p class="hint">Хранятся локально на ТВ (AES-GCM KeyStore) и никогда не отображаются повторно. Вводите токены только в доверенной домашней Wi-Fi сети.</p>
       <div id="tokensContainer" class="col"></div>
     </section>
   </div>
@@ -861,7 +861,7 @@
           return;
         }
         try {
-          const res = await apiFetch("/api/backup?pin=" + encodeURIComponent(currentPin));
+          const res = await apiFetch("/api/backup");
           if (!res.ok) {
             throw new Error("Не удалось скачать бэкап (" + res.status + ")");
           }

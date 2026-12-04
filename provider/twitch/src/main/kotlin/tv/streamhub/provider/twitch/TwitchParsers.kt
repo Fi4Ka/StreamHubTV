@@ -80,6 +80,15 @@ internal object TwitchQueries {
         ),
     )
 
+    fun buildUserStreamBatchBody(logins: List<String>): String = json.encodeToString(
+        logins.map { login ->
+            TwitchGqlRequest(
+                query = USER_LIVE_STREAM_GQL.trimIndent(),
+                variables = mapOf("login" to JsonPrimitive(login)),
+            )
+        },
+    )
+
     fun buildUserStreamBody(login: String): String = json.encodeToString(
         TwitchGqlRequest(
             query = USER_LIVE_STREAM_GQL.trimIndent(),
@@ -110,19 +119,19 @@ internal object TwitchParsers {
         return items.mapNotNull(::mapUserToChannel).take(limit.coerceAtLeast(1))
     }
 
+    fun parseUserLiveStreamsBatch(rawJson: String): List<StreamInfo> {
+        val trimmed = rawJson.trim()
+        return if (trimmed.startsWith("[")) {
+            json.decodeFromString<List<TwitchUserResponse>>(trimmed)
+                .mapNotNull(::mapTwitchUserResponseToLiveStream)
+        } else {
+            listOfNotNull(parseUserLiveStream(trimmed))
+        }
+    }
+
     fun parseUserLiveStream(rawJson: String): StreamInfo? {
         val response = json.decodeFromString<TwitchUserResponse>(rawJson)
-        val user = response.data?.user ?: return null
-        val stream = user.stream ?: return null
-        val channel = mapUserToChannel(user)?.copy(isLive = true) ?: return null
-        return StreamInfo(
-            channel = channel,
-            title = stream.title.ifBlank { channel.displayName },
-            categoryName = stream.game?.name.orEmpty(),
-            viewerCount = stream.viewersCount,
-            thumbnailUrl = stream.previewImageURL.takeIf { it.isNotBlank() },
-            startedAtEpochMs = parseIsoTimestampMs(stream.createdAt),
-        )
+        return mapTwitchUserResponseToLiveStream(response)
     }
 
     fun parsePlaybackAccessToken(rawJson: String): TwitchPlaybackAccessTokenDto? {
@@ -170,7 +179,7 @@ internal object TwitchParsers {
         )
     }
 
-    private fun mapUserToChannel(user: TwitchUserDto): Channel? {
+    internal fun mapUserToChannel(user: TwitchUserDto): Channel? {
         val login = user.login.trim().lowercase()
         if (login.isEmpty()) return null
         return Channel(
@@ -197,6 +206,20 @@ internal object TwitchParsers {
 
     private const val UTF_8_NAME = "UTF-8"
     private val FRACTIONAL_SECONDS_REGEX = Regex("\\.\\d+Z$")
+}
+
+private fun mapTwitchUserResponseToLiveStream(response: TwitchUserResponse): StreamInfo? {
+    val user = response.data?.user ?: return null
+    val stream = user.stream ?: return null
+    val channel = TwitchParsers.mapUserToChannel(user)?.copy(isLive = true) ?: return null
+    return StreamInfo(
+        channel = channel,
+        title = stream.title.ifBlank { channel.displayName },
+        categoryName = stream.game?.name.orEmpty(),
+        viewerCount = stream.viewersCount,
+        thumbnailUrl = stream.previewImageURL.takeIf { it.isNotBlank() },
+        startedAtEpochMs = TwitchParsers.parseIsoTimestampMs(stream.createdAt),
+    )
 }
 
 internal object TwitchIrcParser {

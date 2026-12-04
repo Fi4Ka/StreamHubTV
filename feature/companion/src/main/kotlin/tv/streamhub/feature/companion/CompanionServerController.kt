@@ -183,8 +183,10 @@ class CompanionServerController(
             server = null
             activePin.set("")
             activeLanIp.set(null)
-            wsHub.clear()
             mutableState.value = CompanionServerState(isRunning = false, port = port)
+            controllerScope.launch {
+                wsHub.closeAll("Companion server stopped")
+            }
             runCatching {
                 activeServer?.stop(STOP_GRACE_MS, STOP_TIMEOUT_MS)
             }
@@ -201,6 +203,9 @@ class CompanionServerController(
             val newPin = generateUniqueNextPin(current.sessionPin)
             val newQrMatrix = QrMatrixGenerator.generate(buildQrTargetUrl(ipAddress, port, newPin))
             activePin.set(newPin)
+            controllerScope.launch {
+                wsHub.closeAll("Session PIN rotated")
+            }
             mutableState.value = current.copy(
                 sessionPin = newPin,
                 qrMatrix = newQrMatrix,
@@ -235,6 +240,8 @@ class CompanionServerController(
     }
 }
 
+private val EXCLUDED_INTERFACE_PREFIXES = listOf("tun", "tap", "ppp", "wg", "utun", "tailscale", "docker", "veth")
+
 internal fun detectLocalIpv4Address(): String? {
     val interfaces = runCatching { NetworkInterface.getNetworkInterfaces() }
         .getOrNull()
@@ -243,7 +250,9 @@ internal fun detectLocalIpv4Address(): String? {
 
     val candidates = mutableListOf<Inet4Address>()
     for (networkInterface in interfaces) {
-        val isUsable = runCatching {
+        val ifaceName = networkInterface.name?.lowercase().orEmpty()
+        val isExcludedVirtual = EXCLUDED_INTERFACE_PREFIXES.any { ifaceName.startsWith(it) }
+        val isUsable = !isExcludedVirtual && runCatching {
             networkInterface.isUp && !networkInterface.isLoopback && !networkInterface.isVirtual
         }.getOrDefault(false)
         if (!isUsable) continue

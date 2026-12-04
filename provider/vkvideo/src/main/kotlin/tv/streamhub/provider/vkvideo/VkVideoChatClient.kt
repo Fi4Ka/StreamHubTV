@@ -22,6 +22,8 @@ import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.ChatMessage
 import tv.streamhub.core.network.NetworkClientFactory
 import java.io.IOException
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal class VkVideoChatClient(
@@ -85,7 +87,8 @@ internal class VkVideoChatClient(
         seenIds: BoundedIdSet,
         emitMessage: suspend (ChatMessage) -> Unit,
     ) {
-        val raw = executeGetSafe("$baseUrl/blog/$slug/public_video_stream/chat?limit=$limit") ?: return
+        val encodedSlug = encodeSlugPath(slug)
+        val raw = executeGetSafe("$baseUrl/blog/$encodedSlug/public_video_stream/chat?limit=$limit") ?: return
         val messages = runCatching { VkVideoChatParser.parseChatHistory(channelId, raw) }.getOrDefault(emptyList())
         messages.forEach { message ->
             if (seenIds.markSeen(message.id)) {
@@ -230,9 +233,13 @@ internal class VkVideoChatClient(
     }
 
     private suspend fun fetchWsChatChannel(slug: String): String? {
-        val raw = executeGetSafe("$baseUrl/blog/$slug/public_video_stream") ?: return null
+        val encodedSlug = encodeSlugPath(slug)
+        val raw = executeGetSafe("$baseUrl/blog/$encodedSlug/public_video_stream") ?: return null
         return VkVideoChatParser.parseWsChatChannel(raw)
     }
+
+    private fun encodeSlugPath(slug: String): String =
+        URLEncoder.encode(slug, StandardCharsets.UTF_8.name()).replace("+", "%20")
 
     private suspend fun fetchWsToken(): String? {
         val raw = executeGetSafe("$baseUrl/ws/connect") ?: return null
@@ -290,6 +297,6 @@ internal class VkVideoChatClient(
         private const val FALLBACK_RECONNECT_MS = 2_000L
         private const val ORIGIN_HEADER = "https://live.vkvideo.ru"
         private const val USER_AGENT =
-            "Mozilla/5.0 (Linux; Android 14; Android TV) AppleWebKit/537.36 StreamHubTV/0.1"
+            "Mozilla/5.0 (Linux; Android 14; Android TV) AppleWebKit/537.36 StreamHubTV/0.6"
     }
 }

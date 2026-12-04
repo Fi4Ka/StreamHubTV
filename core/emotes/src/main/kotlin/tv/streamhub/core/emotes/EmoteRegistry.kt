@@ -46,6 +46,9 @@ fun Emote.imageUrlForMode(mode: EmotePerformanceMode): String? = when (mode) {
         imageUrl.contains("cdn.frankerfacez.com/emote/") && imageUrl.contains("/animated/") ->
             imageUrl.replace("/animated/", "/")
 
+        imageUrl.contains("static-cdn.jtvnw.net/emoticons/v2/") && imageUrl.contains("/default/") ->
+            imageUrl.replace("/default/", "/static/")
+
         else -> imageUrl
     }
 }

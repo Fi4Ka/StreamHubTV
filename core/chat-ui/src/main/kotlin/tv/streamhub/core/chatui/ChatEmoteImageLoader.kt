@@ -28,11 +28,26 @@ class ChatEmoteImageLoaders(
 ) {
     private val appContext = context.applicationContext
 
+    private val sharedMemoryCache: MemoryCache by lazy {
+        MemoryCache.Builder(appContext)
+            .maxSizePercent(EMOTE_MEMORY_CACHE_PERCENT)
+            .build()
+    }
+
+    private val sharedDiskCache: DiskCache by lazy {
+        DiskCache.Builder()
+            .directory(appContext.cacheDir.resolve("emote_images"))
+            .maxSizeBytes(EMOTE_DISK_CACHE_BYTES)
+            .build()
+    }
+
     val animated: ImageLoader by lazy {
         createChatEmoteImageLoader(
             context = appContext,
             emoteMode = EmotePerformanceMode.ANIMATED,
             okHttpClient = okHttpClient,
+            sharedMemoryCache = sharedMemoryCache,
+            sharedDiskCache = sharedDiskCache,
         )
     }
 
@@ -41,6 +56,8 @@ class ChatEmoteImageLoaders(
             context = appContext,
             emoteMode = EmotePerformanceMode.STATIC,
             okHttpClient = okHttpClient,
+            sharedMemoryCache = sharedMemoryCache,
+            sharedDiskCache = sharedDiskCache,
         )
     }
 
@@ -49,6 +66,10 @@ class ChatEmoteImageLoaders(
         EmotePerformanceMode.STATIC,
         EmotePerformanceMode.DISABLED,
         -> static
+    }
+
+    fun clearMemoryCache() {
+        sharedMemoryCache.clear()
     }
 }
 
@@ -59,6 +80,8 @@ fun createChatEmoteImageLoader(
     context: Context,
     emoteMode: EmotePerformanceMode,
     okHttpClient: OkHttpClient? = null,
+    sharedMemoryCache: MemoryCache? = null,
+    sharedDiskCache: DiskCache? = null,
 ): ImageLoader {
     val appContext = context.applicationContext
     return ImageLoader.Builder(appContext)
@@ -79,12 +102,12 @@ fun createChatEmoteImageLoader(
             }
         }
         .memoryCache {
-            MemoryCache.Builder(appContext)
+            sharedMemoryCache ?: MemoryCache.Builder(appContext)
                 .maxSizePercent(EMOTE_MEMORY_CACHE_PERCENT)
                 .build()
         }
         .diskCache {
-            DiskCache.Builder()
+            sharedDiskCache ?: DiskCache.Builder()
                 .directory(appContext.cacheDir.resolve("emote_images"))
                 .maxSizeBytes(EMOTE_DISK_CACHE_BYTES)
                 .build()

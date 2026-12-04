@@ -23,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,7 +54,9 @@ import androidx.media3.ui.PlayerView
 import androidx.tv.material3.Button
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import java.util.Locale
 import kotlinx.coroutines.delay
+import okhttp3.OkHttpClient
 import tv.streamhub.core.chatui.ChatOverlayPanel
 import tv.streamhub.core.domain.model.ChatDisplayMode
 import tv.streamhub.core.domain.model.PlayerBufferProfile
@@ -70,6 +73,8 @@ private data class PlayerControlsModel(
     val chatDisplayMode: ChatDisplayMode,
     val autoFrameRateEnabled: Boolean,
     val appliedDisplayHz: Float?,
+    val bufferProfile: PlayerBufferProfile,
+    val controlsVisible: Boolean,
 )
 
 private val RevealControlsKeys = setOf(
@@ -89,11 +94,15 @@ fun PlayerScreen(
     isFavorite: Boolean,
     callbacks: PlayerScreenCallbacks,
     modifier: Modifier = Modifier,
+    httpClient: OkHttpClient? = null,
 ) {
     val context = LocalContext.current
     val settings = chat.settings
-    val controller = remember(settings.bufferProfile) {
-        StreamPlayerController(context, settings.bufferProfile)
+    val controller = remember(settings.bufferProfile, httpClient) {
+        StreamPlayerController(context, settings.bufferProfile, httpClient)
+    }
+    val movableVideoSurface = remember(controller) {
+        movableContentOf { PlayerVideoSurface(controller = controller) }
     }
     val playerState by controller.uiState.collectAsStateWithLifecycle()
     val activityWindow = remember(context) { context.findActivity()?.window }
@@ -111,6 +120,8 @@ fun PlayerScreen(
         chatDisplayMode = settings.chatDisplayMode,
         autoFrameRateEnabled = settings.autoFrameRateEnabled,
         appliedDisplayHz = appliedDisplayHz,
+        bufferProfile = settings.bufferProfile,
+        controlsVisible = controlsVisible,
     )
 
     BindAutoFrameRate(
@@ -155,9 +166,9 @@ fun PlayerScreen(
 
     PlayerScreenLayout(
         controller = controller,
+        videoSurface = movableVideoSurface,
         chat = chat,
         controlsModel = controlsModel,
-        controlsVisible = controlsVisible,
         primaryControlFocus = primaryControlFocus,
         callbacks = callbacks,
         onHideControls = { controlsVisible = false },
@@ -168,9 +179,9 @@ fun PlayerScreen(
 @Composable
 private fun PlayerScreenLayout(
     controller: StreamPlayerController,
+    videoSurface: @Composable () -> Unit,
     chat: PlayerChatModel,
     controlsModel: PlayerControlsModel,
-    controlsVisible: Boolean,
     primaryControlFocus: FocusRequester,
     callbacks: PlayerScreenCallbacks,
     onHideControls: () -> Unit,
@@ -181,9 +192,8 @@ private fun PlayerScreenLayout(
         Row(modifier = modifier) {
             PlayerVideoContainer(
                 controller = controller,
+                videoSurface = videoSurface,
                 controlsModel = controlsModel,
-                bufferProfile = settings.bufferProfile,
-                controlsVisible = controlsVisible,
                 primaryControlFocus = primaryControlFocus,
                 callbacks = callbacks,
                 onHideControls = onHideControls,
@@ -191,14 +201,9 @@ private fun PlayerScreenLayout(
                     .weight(1f)
                     .fillMaxHeight(),
             )
-            ChatOverlayPanel(
-                messages = chat.messages,
-                emoteRegistry = chat.emoteRegistry,
-                emoteMode = settings.emotePerformanceMode,
+            LiveChatPanelHost(
+                chat = chat,
                 displayMode = ChatDisplayMode.SIDEBAR,
-                opacity = settings.chatOverlayOpacity,
-                fontScale = settings.chatFontScale,
-                imageLoader = chat.imageLoader,
                 modifier = Modifier
                     .width(380.dp)
                     .fillMaxHeight(),
@@ -208,23 +213,17 @@ private fun PlayerScreenLayout(
         Box(modifier = modifier) {
             PlayerVideoContainer(
                 controller = controller,
+                videoSurface = videoSurface,
                 controlsModel = controlsModel,
-                bufferProfile = settings.bufferProfile,
-                controlsVisible = controlsVisible,
                 primaryControlFocus = primaryControlFocus,
                 callbacks = callbacks,
                 onHideControls = onHideControls,
                 modifier = Modifier.fillMaxSize(),
             )
             if (settings.chatDisplayMode == ChatDisplayMode.OVERLAY) {
-                ChatOverlayPanel(
-                    messages = chat.messages,
-                    emoteRegistry = chat.emoteRegistry,
-                    emoteMode = settings.emotePerformanceMode,
+                LiveChatPanelHost(
+                    chat = chat,
                     displayMode = ChatDisplayMode.OVERLAY,
-                    opacity = settings.chatOverlayOpacity,
-                    fontScale = settings.chatFontScale,
-                    imageLoader = chat.imageLoader,
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
                         .padding(end = 24.dp)
@@ -234,6 +233,26 @@ private fun PlayerScreenLayout(
             }
         }
     }
+}
+
+@Composable
+private fun LiveChatPanelHost(
+    chat: PlayerChatModel,
+    displayMode: ChatDisplayMode,
+    modifier: Modifier = Modifier,
+) {
+    val messages by chat.messagesFlow.collectAsStateWithLifecycle()
+    val settings = chat.settings
+    ChatOverlayPanel(
+        messages = messages,
+        emoteRegistry = chat.emoteRegistry,
+        emoteMode = settings.emotePerformanceMode,
+        displayMode = displayMode,
+        opacity = settings.chatOverlayOpacity,
+        fontScale = settings.chatFontScale,
+        imageLoader = chat.imageLoader,
+        modifier = modifier,
+    )
 }
 
 private fun handleHiddenHudKey(
@@ -261,21 +280,20 @@ private fun handleHiddenHudKey(
 @Composable
 private fun PlayerVideoContainer(
     controller: StreamPlayerController,
+    videoSurface: @Composable () -> Unit,
     controlsModel: PlayerControlsModel,
-    bufferProfile: PlayerBufferProfile,
-    controlsVisible: Boolean,
     primaryControlFocus: FocusRequester,
     callbacks: PlayerScreenCallbacks,
     onHideControls: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Box(modifier = modifier) {
-        PlayerVideoSurface(controller = controller)
+        videoSurface()
 
         if (controlsModel.showStatsForNerds) {
             StatsForNerdsOverlay(
                 stats = controlsModel.playerState.stats,
-                bufferProfile = bufferProfile,
+                bufferProfile = controlsModel.bufferProfile,
                 sourceLabel = controlsModel.playerState.activeSourceLabel,
                 autoFrameRateEnabled = controlsModel.autoFrameRateEnabled,
                 appliedDisplayHz = controlsModel.appliedDisplayHz,
@@ -292,7 +310,7 @@ private fun PlayerVideoContainer(
             modifier = Modifier.align(Alignment.Center),
         )
 
-        if (controlsVisible) {
+        if (controlsModel.controlsVisible) {
             PlayerControlsOverlay(
                 model = controlsModel,
                 primaryControlFocus = primaryControlFocus,
@@ -326,8 +344,8 @@ private fun BindPlayerLifecycle(
         }
     }
 
-    LaunchedEffect(controller, showStatsForNerds, controlsModel.autoFrameRateEnabled) {
-        if (!showStatsForNerds && !controlsModel.autoFrameRateEnabled) return@LaunchedEffect
+    LaunchedEffect(controller, showStatsForNerds) {
+        if (!showStatsForNerds) return@LaunchedEffect
         while (true) {
             controller.refreshStats()
             delay(1_000L)
@@ -554,7 +572,7 @@ private fun StatsForNerdsOverlay(
 ) {
     val afrText = when {
         !autoFrameRateEnabled -> "OFF"
-        appliedDisplayHz != null -> "$appliedDisplayHz Hz (AFR)"
+        appliedDisplayHz != null -> "${String.format(Locale.US, "%.2f", appliedDisplayHz)} Hz (AFR)"
         else -> "AUTO"
     }
     Column(

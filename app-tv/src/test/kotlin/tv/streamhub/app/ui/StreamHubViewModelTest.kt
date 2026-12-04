@@ -188,7 +188,7 @@ class StreamHubViewModelTest {
         }
         advanceUntilIdle()
 
-        val messages = viewModel.uiState.value.activePlayback?.chatMessages.orEmpty()
+        val messages = viewModel.activeChatMessages.value
         assertEquals(StreamHubViewModel.MAX_CHAT_MESSAGES, messages.size)
         assertEquals("msg-10", messages.first().id)
         assertEquals("msg-159", messages.last().id)
@@ -196,6 +196,7 @@ class StreamHubViewModelTest {
         viewModel.closePlayer()
         advanceUntilIdle()
         assertNull(viewModel.uiState.value.activePlayback)
+        assertTrue(viewModel.activeChatMessages.value.isEmpty())
         assertEquals(0, chatFlow.subscriptionCount.value)
 
         collectorJob.cancel()
@@ -325,8 +326,8 @@ class StreamHubViewModelTest {
         val observedBatchCounts = mutableListOf<Int>()
         val playbackWatchJob = backgroundScope.launch {
             var lastSize = 0
-            viewModel.uiState.collect { state ->
-                val size = state.activePlayback?.chatMessages?.size ?: 0
+            viewModel.activeChatMessages.collect { messages ->
+                val size = messages.size
                 if (size != lastSize && size > 0) {
                     observedBatchCounts += size
                     lastSize = size
@@ -376,6 +377,41 @@ class StreamHubViewModelTest {
         assertEquals(initial, viewModel.uiState.value.settings.autoFrameRateEnabled)
 
         collectorJob.cancel()
+    }
+
+    @Test
+    fun `toggleFavorite preserves externalUserId on saved FavoriteChannel`() = runTest {
+        val fakeFavorites = FakeFavoritesRepository()
+        val viewModel = StreamHubViewModel(
+            favoritesRepository = fakeFavorites,
+            settingsRepository = FakeSettingsRepository(),
+            providers = emptyList(),
+        )
+        val collectorJob = backgroundScope.launch { viewModel.uiState.collect() }
+        advanceUntilIdle()
+
+        val channel = Channel(
+            id = "bratishkinoff",
+            platform = Platform.TWITCH,
+            slug = "bratishkinoff",
+            displayName = "Bratishkinoff",
+            externalUserId = "132456789",
+        )
+        viewModel.toggleFavorite(channel)
+        advanceUntilIdle()
+
+        val saved = viewModel.uiState.value.favorites.single()
+        assertEquals("132456789", saved.externalUserId)
+        assertTrue(channel.compositeKey in viewModel.uiState.value.favoriteKeys)
+        collectorJob.cancel()
+    }
+
+    @Test
+    fun `formatViewerCount abbreviates thousands and millions`() {
+        assertEquals("72", formatViewerCount(72))
+        assertEquals("1.5K", formatViewerCount(1_500))
+        assertEquals("42.2K", formatViewerCount(42_150))
+        assertEquals("1.2M", formatViewerCount(1_230_000))
     }
 
     private fun sampleStream(platform: Platform, id: String, viewers: Int): StreamInfo = StreamInfo(

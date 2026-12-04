@@ -26,6 +26,8 @@ dependencies {
     api(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.exoplayer.hls)
     implementation(libs.androidx.media3.exoplayer.dash)
+    implementation(libs.androidx.media3.datasource.okhttp)
+    api(libs.okhttp)
     api(libs.androidx.media3.ui)
 
     testImplementation(libs.junit)

@@ -3,14 +3,17 @@ package tv.streamhub.app.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import coil.ImageLoader
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel as CoroutineChannel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -51,12 +54,11 @@ data class ActivePlaybackState(
     val categoryName: String = "",
     val isLoading: Boolean = true,
     val sources: List<PlaybackSource> = emptyList(),
-    val chatMessages: List<ChatMessage> = emptyList(),
     val errorMessage: String? = null,
 )
 
 data class PlayerChatModel(
-    val messages: List<ChatMessage>,
+    val messagesFlow: StateFlow<List<ChatMessage>>,
     val emoteRegistry: EmoteRegistry,
     val settings: AppSettings,
     val imageLoader: ImageLoader? = null,
@@ -84,16 +86,14 @@ data class StreamHubUiState(
     val liveStreams: List<StreamInfo> = emptyList(),
     val favoriteLiveStreams: List<StreamInfo> = emptyList(),
     val favorites: List<FavoriteChannel> = emptyList(),
+    val favoriteKeys: Set<String> = favorites.mapTo(HashSet(favorites.size)) { it.compositeKey },
     val search: SearchUiState = SearchUiState(),
     val settings: AppSettings = AppSettings(),
     val isRefreshing: Boolean = false,
     val catalogError: String? = null,
     val activePlayback: ActivePlaybackState? = null,
     val companion: CompanionServerState = CompanionServerState(),
-) {
-    val favoriteKeys: Set<String>
-        get() = favorites.mapTo(mutableSetOf()) { it.compositeKey }
-}
+)
 
 private data class CatalogState(
     val liveStreams: List<StreamInfo> = emptyList(),
@@ -111,6 +111,7 @@ class StreamHubViewModel(
 ) : ViewModel() {
 
     private var chatJob: Job? = null
+    private var resolveSourcesJob: Job? = null
     private var refreshJob: Job? = null
     private var searchJob: Job? = null
 
@@ -119,6 +120,8 @@ class StreamHubViewModel(
     private val catalogState = MutableStateFlow(CatalogState())
     private val searchState = MutableStateFlow(SearchUiState())
     private val activePlayback = MutableStateFlow<ActivePlaybackState?>(null)
+    private val mutableActiveChatMessages = MutableStateFlow<List<ChatMessage>>(emptyList())
+    val activeChatMessages: StateFlow<List<ChatMessage>> = mutableActiveChatMessages.asStateFlow()
 
     private val navAndCatalog = combine(
         selectedDestination,
@@ -191,10 +194,12 @@ class StreamHubViewModel(
 
     fun toggleCompanionServer() {
         val controller = companionController ?: return
-        if (controller.state.value.isRunning) {
-            controller.stop()
-        } else {
-            controller.start()
+        viewModelScope.launch(Dispatchers.IO) {
+            if (controller.state.value.isRunning) {
+                controller.stop()
+            } else {
+                controller.start()
+            }
         }
     }
 
@@ -295,6 +300,8 @@ class StreamHubViewModel(
         categoryName: String = "",
     ) {
         chatJob?.cancel()
+        resolveSourcesJob?.cancel()
+        mutableActiveChatMessages.value = emptyList()
         activePlayback.value = ActivePlaybackState(
             channel = channel,
             title = title,
@@ -314,23 +321,31 @@ class StreamHubViewModel(
             return
         }
 
-        viewModelScope.launch {
+        resolveSourcesJob = viewModelScope.launch {
             provider.resolvePlaybackSources(channel)
                 .onSuccess { sources ->
-                    activePlayback.update {
-                        it?.copy(
-                            isLoading = false,
-                            sources = sources,
-                            errorMessage = null,
-                        )
+                    activePlayback.update { current ->
+                        if (current == null || current.channel.compositeKey != channel.compositeKey) {
+                            current
+                        } else {
+                            current.copy(
+                                isLoading = false,
+                                sources = sources,
+                                errorMessage = null,
+                            )
+                        }
                     }
                 }
                 .onFailure { err ->
-                    activePlayback.update {
-                        it?.copy(
-                            isLoading = false,
-                            errorMessage = err.localizedMessage ?: "Не удалось получить поток трансляции",
-                        )
+                    activePlayback.update { current ->
+                        if (current == null || current.channel.compositeKey != channel.compositeKey) {
+                            current
+                        } else {
+                            current.copy(
+                                isLoading = false,
+                                errorMessage = err.localizedMessage ?: "Не удалось получить поток трансляции",
+                            )
+                        }
                     }
                 }
         }
@@ -341,12 +356,16 @@ class StreamHubViewModel(
             channel = channel,
             emoteRegistry = emoteRegistry,
             activePlayback = activePlayback,
+            activeChatMessages = mutableActiveChatMessages,
         )
     }
 
     fun closePlayer() {
         chatJob?.cancel()
         chatJob = null
+        resolveSourcesJob?.cancel()
+        resolveSourcesJob = null
+        mutableActiveChatMessages.value = emptyList()
         activePlayback.value = null
         companionController?.setActiveChannel(null)
     }
@@ -363,6 +382,7 @@ class StreamHubViewModel(
                         slug = channel.slug,
                         displayName = channel.displayName,
                         avatarUrl = channel.avatarUrl,
+                        externalUserId = channel.externalUserId,
                     ),
                 )
             }
@@ -467,22 +487,28 @@ fun StreamHubViewModel.toggleAutoFrameRate() {
     }
 }
 
+private const val INCOMING_CHAT_BUFFER_CAPACITY = 512
+
 private fun startChatCollection(
     scope: kotlinx.coroutines.CoroutineScope,
     provider: StreamPlatformProvider,
     channel: Channel,
     emoteRegistry: EmoteRegistry,
     activePlayback: MutableStateFlow<ActivePlaybackState?>,
+    activeChatMessages: MutableStateFlow<List<ChatMessage>>,
 ): Job = scope.launch {
     launch {
         runCatching { emoteRegistry.loadChannelEmotes(channel) }
     }
-    val incoming = CoroutineChannel<ChatMessage>(CoroutineChannel.UNLIMITED)
+    val incoming = CoroutineChannel<ChatMessage>(
+        capacity = INCOMING_CHAT_BUFFER_CAPACITY,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
     launch {
         try {
             provider.observeChat(channel)
                 .catch { /* Ignore transient chat stream errors so playback continues */ }
-                .collect { message -> incoming.send(message) }
+                .collect { message -> incoming.trySend(message) }
         } finally {
             incoming.close()
         }
@@ -495,13 +521,10 @@ private fun startChatCollection(
             val next = incoming.tryReceive().getOrNull() ?: break
             batch += next
         }
-        activePlayback.update { current ->
-            if (current == null || current.channel.compositeKey != channel.compositeKey) {
-                current
-            } else {
-                val updated = (current.chatMessages + batch)
-                    .takeLast(StreamHubViewModel.MAX_CHAT_MESSAGES)
-                current.copy(chatMessages = updated)
+        val currentPlayback = activePlayback.value
+        if (currentPlayback != null && currentPlayback.channel.compositeKey == channel.compositeKey) {
+            activeChatMessages.update { currentMessages ->
+                (currentMessages + batch).takeLast(StreamHubViewModel.MAX_CHAT_MESSAGES)
             }
         }
     }

@@ -46,6 +46,8 @@ internal data class SevenTvHostDto(
 internal data class SevenTvFileDto(
     val name: String = "",
     val format: String = "",
+    val width: Int = 0,
+    val height: Int = 0,
 )
 
 @Serializable
@@ -89,6 +91,8 @@ internal data class FfzEmoteSetDto(
 internal data class FfzEmoticonDto(
     val id: Long = 0L,
     val name: String = "",
+    val width: Int = 0,
+    val height: Int = 0,
     val modifier: Boolean = false,
     val urls: Map<String, String> = emptyMap(),
     val animated: Map<String, String> = emptyMap(),
@@ -142,6 +146,8 @@ object EmoteParsers {
 
 private const val SEVENTV_ACTIVE_ZERO_WIDTH_FLAG = 1
 private const val SEVENTV_DATA_ZERO_WIDTH_FLAG = 256
+private const val MIN_EMOTE_ASPECT_RATIO = 0.5f
+private const val MAX_EMOTE_ASPECT_RATIO = 3.5f
 
 private fun mapSevenTvEmote(dto: SevenTvActiveEmoteDto): Emote? {
     val code = dto.name.ifBlank { dto.data?.name.orEmpty() }.trim()
@@ -151,7 +157,9 @@ private fun mapSevenTvEmote(dto: SevenTvActiveEmoteDto): Emote? {
     val host = dto.data?.host
     val baseHostUrl = normalizeHttpsUrl(host?.url.orEmpty()).trimEnd('/')
         .ifBlank { "https://cdn.7tv.app/emote/$id" }
-    val fileName = selectSevenTvFileName(host?.files.orEmpty())
+    val selectedFile = selectSevenTvFile(host?.files.orEmpty())
+    val fileName = selectedFile?.name?.takeIf { it.isNotBlank() } ?: "2x.webp"
+    val aspectRatio = computeAspectRatio(selectedFile?.width ?: 0, selectedFile?.height ?: 0)
     val isZeroWidth = (dto.flags and SEVENTV_ACTIVE_ZERO_WIDTH_FLAG) != 0 ||
         ((dto.data?.flags ?: 0) and SEVENTV_DATA_ZERO_WIDTH_FLAG) != 0
 
@@ -162,20 +170,20 @@ private fun mapSevenTvEmote(dto: SevenTvActiveEmoteDto): Emote? {
         imageUrl = "$baseHostUrl/$fileName",
         isAnimated = dto.data?.animated == true,
         isZeroWidth = isZeroWidth,
+        aspectRatio = aspectRatio,
     )
 }
 
-private fun selectSevenTvFileName(files: List<SevenTvFileDto>): String {
-    if (files.isEmpty()) return "2x.webp"
-    val names = files.map { it.name }.filter { it.isNotBlank() }
-    return when {
-        "2x.webp" in names -> "2x.webp"
-        "1x.webp" in names -> "1x.webp"
-        else -> files.firstOrNull {
+private fun selectSevenTvFile(files: List<SevenTvFileDto>): SevenTvFileDto? {
+    if (files.isEmpty()) return null
+    val valid = files.filter { it.name.isNotBlank() }
+    return valid.firstOrNull { it.name == "2x.webp" }
+        ?: valid.firstOrNull { it.name == "1x.webp" }
+        ?: valid.firstOrNull {
             it.format.equals("WEBP", ignoreCase = true) ||
                 it.format.equals("PNG", ignoreCase = true)
-        }?.name?.takeIf { it.isNotBlank() } ?: names.firstOrNull() ?: "2x.webp"
-    }
+        }
+        ?: valid.firstOrNull()
 }
 
 private fun mapBttvEmote(dto: BttvEmoteDto): Emote? {
@@ -200,21 +208,31 @@ private fun mapFfzEmote(dto: FfzEmoticonDto): Emote? {
     val staticRaw = dto.urls["2"] ?: dto.urls["1"] ?: dto.urls["4"]
     val chosenRaw = animatedRaw?.takeIf { it.isNotBlank() } ?: staticRaw?.takeIf { it.isNotBlank() }
         ?: return null
+    val safeUrl = normalizeHttpsUrl(chosenRaw).takeIf { it.isNotEmpty() } ?: return null
 
     return Emote(
         id = dto.id.toString(),
         code = code,
         provider = EmoteProvider.FFZ,
-        imageUrl = normalizeHttpsUrl(chosenRaw),
+        imageUrl = safeUrl,
         isAnimated = !animatedRaw.isNullOrBlank(),
         isZeroWidth = dto.modifier,
+        aspectRatio = computeAspectRatio(dto.width, dto.height),
     )
 }
+
+private fun computeAspectRatio(width: Int, height: Int): Float =
+    if (width > 0 && height > 0) {
+        (width.toFloat() / height.toFloat()).coerceIn(MIN_EMOTE_ASPECT_RATIO, MAX_EMOTE_ASPECT_RATIO)
+    } else {
+        1f
+    }
 
 private fun normalizeHttpsUrl(raw: String): String {
     val trimmed = raw.trim()
     return when {
         trimmed.startsWith("//") -> "https:$trimmed"
-        else -> trimmed
+        trimmed.startsWith("https://", ignoreCase = true) -> trimmed
+        else -> ""
     }
 }
