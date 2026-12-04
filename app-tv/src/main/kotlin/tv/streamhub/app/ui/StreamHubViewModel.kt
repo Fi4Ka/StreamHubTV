@@ -33,16 +33,19 @@ import tv.streamhub.core.domain.model.AppSettings
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.ChatDisplayMode
 import tv.streamhub.core.domain.model.ChatMessage
+import tv.streamhub.core.domain.model.DnsOverHttpsMode
 import tv.streamhub.core.domain.model.EmotePerformanceMode
 import tv.streamhub.core.domain.model.FavoriteChannel
 import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.PlaybackSource
 import tv.streamhub.core.domain.model.PlayerBufferProfile
 import tv.streamhub.core.domain.model.StreamInfo
+import tv.streamhub.core.domain.model.WatchHistoryEntry
 import tv.streamhub.core.domain.provider.StreamPlatformProvider
 import tv.streamhub.core.domain.repository.AuthTokenRepository
 import tv.streamhub.core.domain.repository.FavoritesRepository
 import tv.streamhub.core.domain.repository.SettingsRepository
+import tv.streamhub.core.domain.repository.WatchHistoryRepository
 import tv.streamhub.core.emotes.EmoteRegistry
 import tv.streamhub.core.emotes.InMemoryEmoteRegistry
 import tv.streamhub.feature.companion.CompanionActiveChannel
@@ -82,6 +85,8 @@ data class PlayerScreenCallbacks(
     val onCycleAudioBoost: () -> Unit = {},
     val onZapChannel: (Int) -> Unit = {},
     val onSendQuickReaction: (String) -> Unit = {},
+    val onOpenSecondaryStream: (StreamInfo) -> Unit = {},
+    val onCloseSecondaryStream: () -> Unit = {},
     val onRetry: () -> Unit,
     val onClose: () -> Unit,
 )
@@ -126,10 +131,13 @@ class StreamHubViewModel(
     internal val otaUpdater: GitHubReleaseUpdater? = null,
     internal val authTokenRepository: AuthTokenRepository? = null,
     internal val diagnostics: AppDiagnosticsCollector? = null,
+    private val watchHistoryRepository: WatchHistoryRepository? = null,
+    private val onDnsModeChanged: (DnsOverHttpsMode) -> Unit = {},
 ) : ViewModel() {
 
     private var chatJob: Job? = null
     private var resolveSourcesJob: Job? = null
+    internal var secondaryResolveJob: Job? = null
     private var refreshJob: Job? = null
     private var searchJob: Job? = null
     internal var otaJob: Job? = null
@@ -137,11 +145,28 @@ class StreamHubViewModel(
 
     private val selectedDestination = MutableStateFlow(TvDestination.LIVE)
     private val selectedHomePlatform = MutableStateFlow<Platform?>(null)
+    internal val selectedHomeCategory = MutableStateFlow<String?>(null)
     private val catalogState = MutableStateFlow(CatalogState())
     private val searchState = MutableStateFlow(SearchUiState())
     private val activePlayback = MutableStateFlow<ActivePlaybackState?>(null)
+    internal val mutableSecondaryPlayback = MutableStateFlow<ActivePlaybackState?>(null)
+    val secondaryPlayback: StateFlow<ActivePlaybackState?> = mutableSecondaryPlayback.asStateFlow()
+
     private val mutableActiveChatMessages = MutableStateFlow<List<ChatMessage>>(emptyList())
     val activeChatMessages: StateFlow<List<ChatMessage>> = mutableActiveChatMessages.asStateFlow()
+
+    val watchHistory: StateFlow<List<WatchHistoryEntry>> =
+        (watchHistoryRepository?.observeHistory(limit = 12) ?: MutableStateFlow(emptyList()))
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(), emptyList())
+
+    val homeCategories: StateFlow<List<String>> = combine(
+        catalogState,
+        selectedHomePlatform,
+    ) { catalog, platform ->
+        extractTopCategories(catalog.liveStreams, platform)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(), emptyList())
+
+    val activeHomeCategory: StateFlow<String?> = selectedHomeCategory.asStateFlow()
 
     internal val mutableOtaState = MutableStateFlow<OtaUpdateUiState>(OtaUpdateUiState.Idle)
     val otaUpdateState: StateFlow<OtaUpdateUiState> = mutableOtaState.asStateFlow()
@@ -163,11 +188,11 @@ class StreamHubViewModel(
     private val navAndCatalog = combine(
         selectedDestination,
         selectedHomePlatform,
+        selectedHomeCategory,
         catalogState,
         searchState,
-        activePlayback,
-    ) { destination, homePlatform, catalog, search, playback ->
-        NavAndCatalogState(destination, homePlatform, catalog, search, playback)
+    ) { destination, homePlatform, homeCategory, catalog, search ->
+        NavAndCatalogState(destination, homePlatform, homeCategory, catalog, search)
     }
 
     private val companionState: StateFlow<CompanionServerState> =
@@ -175,21 +200,28 @@ class StreamHubViewModel(
 
     val uiState: StateFlow<StreamHubUiState> = combine(
         navAndCatalog,
+        activePlayback,
         favoritesRepository.observeFavorites(),
         settingsRepository.observeSettings(),
         companionState,
-    ) { state, favorites, settings, companion ->
+    ) { state, playback, favorites, settings, companion ->
+        onDnsModeChanged(settings.dnsOverHttpsMode)
+        val filtered = filterAndInterleaveStreams(
+            streams = state.catalog.liveStreams,
+            selectedPlatform = state.homePlatform,
+            selectedCategory = state.homeCategory,
+        )
         StreamHubUiState(
             selectedDestination = state.destination,
             selectedHomePlatform = state.homePlatform,
-            liveStreams = filterAndInterleaveStreams(state.catalog.liveStreams, state.homePlatform),
+            liveStreams = filtered,
             favoriteLiveStreams = state.catalog.favoriteLiveStreams,
             favorites = favorites,
             search = state.search,
             settings = settings,
             isRefreshing = state.catalog.isRefreshing,
             catalogError = state.catalog.errorMessage,
-            activePlayback = state.playback,
+            activePlayback = playback,
             companion = companion,
         )
     }.stateIn(
@@ -348,6 +380,25 @@ class StreamHubViewModel(
         )
         companionController?.setActiveChannel(CompanionActiveChannel(channel, title))
         diagnostics?.record("Open channel: ${channel.platform.shortBadge}/${channel.slug}")
+        watchHistoryRepository?.let { historyRepo ->
+            viewModelScope.launch {
+                runCatching {
+                    historyRepo.recordWatched(
+                        WatchHistoryEntry(
+                            platform = channel.platform,
+                            channelId = channel.id,
+                            slug = channel.slug,
+                            displayName = channel.displayName,
+                            title = title,
+                            categoryName = categoryName,
+                            avatarUrl = channel.avatarUrl,
+                            lastWatchedAtEpochMs = System.currentTimeMillis(),
+                            externalUserId = channel.externalUserId,
+                        ),
+                    )
+                }
+            }
+        }
 
         val provider = providers.firstOrNull { it.platform == channel.platform }
         if (provider == null) {
@@ -404,6 +455,9 @@ class StreamHubViewModel(
         chatJob = null
         resolveSourcesJob?.cancel()
         resolveSourcesJob = null
+        secondaryResolveJob?.cancel()
+        secondaryResolveJob = null
+        mutableSecondaryPlayback.value = null
         mutableActiveChatMessages.value = emptyList()
         activePlayback.value = null
         companionController?.setActiveChannel(null)
@@ -526,185 +580,6 @@ fun StreamHubViewModel.toggleAutoFrameRate() {
     }
 }
 
-fun StreamHubViewModel.toggleTunneledPlayback() {
-    viewModelScope.launch {
-        val current = settingsRepository.observeSettings().first()
-        settingsRepository.updateSettings(
-            current.copy(tunneledPlaybackEnabled = !current.tunneledPlaybackEnabled),
-        )
-    }
-}
-
-fun StreamHubViewModel.cycleAudioBoostDb() {
-    val steps = listOf(0, 3, 6, 9, 12)
-    viewModelScope.launch {
-        val current = settingsRepository.observeSettings().first()
-        val next = steps.firstOrNull { it > current.audioBoostDb } ?: 0
-        settingsRepository.updateSettings(current.copy(audioBoostDb = next))
-    }
-}
-
-fun StreamHubViewModel.toggleClockOverlay() {
-    viewModelScope.launch {
-        val current = settingsRepository.observeSettings().first()
-        settingsRepository.updateSettings(
-            current.copy(showClockOverlay = !current.showClockOverlay),
-        )
-    }
-}
-
-fun StreamHubViewModel.toggleHideChatBots() {
-    viewModelScope.launch {
-        val current = settingsRepository.observeSettings().first()
-        settingsRepository.updateSettings(current.copy(hideChatBots = !current.hideChatBots))
-    }
-}
-
-fun StreamHubViewModel.toggleHideChatCommands() {
-    viewModelScope.launch {
-        val current = settingsRepository.observeSettings().first()
-        settingsRepository.updateSettings(current.copy(hideChatCommands = !current.hideChatCommands))
-    }
-}
-
-internal fun StreamHubViewModel.handleCompanionCommand(command: CompanionRemoteCommand) {
-    when (command) {
-        is CompanionRemoteCommand.RunSearch -> {
-            selectDestination(TvDestination.SEARCH)
-            performSearch(command.query)
-        }
-        is CompanionRemoteCommand.OpenChannel -> openChannel(
-            Channel(
-                id = command.slug,
-                platform = command.platform,
-                slug = command.slug,
-                displayName = command.displayName,
-                isLive = true,
-            ),
-        )
-        is CompanionRemoteCommand.PlayerControl -> handleRemotePlayerControl(command.action)
-    }
-}
-
-private fun StreamHubViewModel.handleRemotePlayerControl(action: CompanionPlayerAction) {
-    diagnostics?.record("Remote control: ${action.name}")
-    when (action) {
-        CompanionPlayerAction.PLAY_PAUSE -> mutableRemotePlayerActions.tryEmit(action)
-        CompanionPlayerAction.CHAT_CYCLE -> cycleChatDisplayMode()
-        CompanionPlayerAction.ZAP_PREV -> zapChannel(-1)
-        CompanionPlayerAction.ZAP_NEXT -> zapChannel(1)
-        CompanionPlayerAction.STATS_TOGGLE -> toggleStatsForNerds()
-        CompanionPlayerAction.AUDIO_BOOST -> cycleAudioBoostDb()
-        CompanionPlayerAction.CLOSE_PLAYER -> closePlayer()
-    }
-}
-
-fun StreamHubViewModel.sendQuickChatReaction(text: String) {
-    val active = uiState.value.activePlayback ?: return
-    val cleanText = text.trim()
-    if (cleanText.isEmpty()) return
-    val tokenRepo = authTokenRepository
-    if (tokenRepo == null) {
-        showTransientPlayerToast("Хранилище токенов недоступно")
-        return
-    }
-    viewModelScope.launch {
-        val token = tokenRepo.observeTokens().first()[active.channel.platform]
-        if (token == null || token.token.isBlank()) {
-            showTransientPlayerToast("Сохраните токен ${active.channel.platform.displayName} в QR-компаньоне")
-            return@launch
-        }
-        val provider = providers.firstOrNull { it.platform == active.channel.platform }
-        if (provider == null) {
-            showTransientPlayerToast("Провайдер недоступен")
-            return@launch
-        }
-        provider.sendChatMessage(active.channel, cleanText, token).fold(
-            onSuccess = { showTransientPlayerToast("Отправлено: $cleanText") },
-            onFailure = { err -> showTransientPlayerToast(err.message ?: "Ошибка отправки") },
-        )
-    }
-}
-
-private fun StreamHubViewModel.showTransientPlayerToast(message: String) {
-    toastClearJob?.cancel()
-    mutablePlayerToast.value = message
-    toastClearJob = viewModelScope.launch {
-        delay(2_800L)
-        mutablePlayerToast.value = null
-    }
-}
-
-fun StreamHubViewModel.zapChannel(delta: Int): Boolean {
-    val current = uiState.value.activePlayback ?: return false
-    val favLive = uiState.value.favoriteLiveStreams
-    val pool = if (favLive.size >= 2 && favLive.any { it.channel.compositeKey == current.channel.compositeKey }) {
-        favLive
-    } else {
-        uiState.value.liveStreams.ifEmpty { favLive }
-    }
-    val next = resolveNextZappedStream(pool, current.channel.compositeKey, delta) ?: return false
-    openStream(next)
-    return true
-}
-
-internal fun resolveNextZappedStream(
-    streams: List<StreamInfo>,
-    currentCompositeKey: String,
-    delta: Int,
-): StreamInfo? {
-    if (streams.size < 2 || delta == 0) return null
-    val currentIdx = streams.indexOfFirst { it.channel.compositeKey == currentCompositeKey }
-    val targetIdx = if (currentIdx < 0) {
-        if (delta > 0) 0 else streams.lastIndex
-    } else {
-        (currentIdx + delta).mod(streams.size)
-    }
-    return streams.getOrNull(targetIdx)
-}
-
-fun StreamHubViewModel.checkForOtaUpdate() {
-    val updater = otaUpdater ?: return
-    otaJob?.cancel()
-    otaJob = viewModelScope.launch {
-        mutableOtaState.value = OtaUpdateUiState.Checking
-        updater.checkForUpdates().fold(
-            onSuccess = { release ->
-                mutableOtaState.value = if (release != null) {
-                    OtaUpdateUiState.Available(release)
-                } else {
-                    OtaUpdateUiState.UpToDate(updater.currentVersionName)
-                }
-            },
-            onFailure = { err ->
-                mutableOtaState.value = OtaUpdateUiState.Error(
-                    err.message ?: "Не удалось проверить обновления",
-                )
-            },
-        )
-    }
-}
-
-fun StreamHubViewModel.downloadOtaUpdate(release: OtaReleaseInfo) {
-    val updater = otaUpdater ?: return
-    otaJob?.cancel()
-    otaJob = viewModelScope.launch {
-        mutableOtaState.value = OtaUpdateUiState.Downloading(release, 0)
-        updater.downloadAndVerify(release) { percent ->
-            mutableOtaState.value = OtaUpdateUiState.Downloading(release, percent)
-        }.fold(
-            onSuccess = { apkFile ->
-                mutableOtaState.value = OtaUpdateUiState.ReadyToInstall(release, apkFile)
-            },
-            onFailure = { err ->
-                mutableOtaState.value = OtaUpdateUiState.Error(
-                    err.message ?: "Не удалось скачать обновление",
-                )
-            },
-        )
-    }
-}
-
 private const val INCOMING_CHAT_BUFFER_CAPACITY = 512
 
 private fun startChatCollection(
@@ -770,21 +645,27 @@ private suspend fun loadLiveFavorites(
 internal fun filterAndInterleaveStreams(
     streams: List<StreamInfo>,
     selectedPlatform: Platform?,
+    selectedCategory: String? = null,
 ): List<StreamInfo> {
+    val categoryFiltered = if (selectedCategory.isNullOrBlank()) {
+        streams
+    } else {
+        streams.filter { it.categoryName.equals(selectedCategory, ignoreCase = true) }
+    }
     if (selectedPlatform != null) {
-        return streams
+        return categoryFiltered
             .filter { it.channel.platform == selectedPlatform }
             .sortedByDescending { it.viewerCount }
     }
     val buckets = Platform.entries.mapNotNull { platform ->
-        val platformStreams = streams
+        val platformStreams = categoryFiltered
             .filter { it.channel.platform == platform }
             .sortedByDescending { it.viewerCount }
         platformStreams.takeIf { it.isNotEmpty() }
     }
     if (buckets.isEmpty()) return emptyList()
     val maxBucketSize = buckets.maxOf { it.size }
-    val interleaved = ArrayList<StreamInfo>(streams.size)
+    val interleaved = ArrayList<StreamInfo>(categoryFiltered.size)
     for (index in 0 until maxBucketSize) {
         for (bucket in buckets) {
             if (index < bucket.size) {
@@ -795,10 +676,29 @@ internal fun filterAndInterleaveStreams(
     return interleaved
 }
 
+internal fun extractTopCategories(
+    streams: List<StreamInfo>,
+    selectedPlatform: Platform? = null,
+    limit: Int = 10,
+): List<String> {
+    val scoped = if (selectedPlatform == null) {
+        streams
+    } else {
+        streams.filter { it.channel.platform == selectedPlatform }
+    }
+    return scoped
+        .filter { it.categoryName.isNotBlank() }
+        .groupBy { it.categoryName.trim() }
+        .entries
+        .sortedByDescending { (_, group) -> group.sumOf { it.viewerCount.toLong() } }
+        .take(limit)
+        .map { it.key }
+}
+
 private data class NavAndCatalogState(
     val destination: TvDestination,
     val homePlatform: Platform?,
+    val homeCategory: String?,
     val catalog: CatalogState,
     val search: SearchUiState,
-    val playback: ActivePlaybackState?,
 )

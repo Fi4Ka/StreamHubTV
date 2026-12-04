@@ -44,15 +44,23 @@ import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.FavoriteChannel
 import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.StreamInfo
+import tv.streamhub.core.domain.model.WatchHistoryEntry
+
+internal data class LiveHubData(
+    val favorites: List<FavoriteChannel>,
+    val favoriteLiveStreams: List<StreamInfo>,
+    val liveStreams: List<StreamInfo>,
+    val watchHistory: List<WatchHistoryEntry>,
+    val selectedHomePlatform: Platform?,
+    val categories: List<String>,
+    val selectedHomeCategory: String?,
+    val isRefreshing: Boolean,
+    val errorMessage: String?,
+)
 
 @Composable
 internal fun LiveHubScreen(
-    favorites: List<FavoriteChannel>,
-    favoriteLiveStreams: List<StreamInfo>,
-    liveStreams: List<StreamInfo>,
-    selectedHomePlatform: Platform?,
-    isRefreshing: Boolean,
-    errorMessage: String?,
+    data: LiveHubData,
     callbacks: LiveHubCallbacks,
     listState: LazyListState = rememberLazyListState(),
 ) {
@@ -71,19 +79,19 @@ internal fun LiveHubScreen(
                 SectionHeader(
                     title = "Мои каналы в эфире",
                     subtitle = when {
-                        favoriteLiveStreams.isNotEmpty() -> "Сейчас онлайн: ${favoriteLiveStreams.size}"
-                        favorites.isNotEmpty() -> "Избранных каналов: ${favorites.size} (сейчас офлайн)"
+                        data.favoriteLiveStreams.isNotEmpty() -> "Сейчас онлайн: ${data.favoriteLiveStreams.size}"
+                        data.favorites.isNotEmpty() -> "Избранных каналов: ${data.favorites.size} (сейчас офлайн)"
                         else -> "Добавьте стримеров в «Избранное» через «Поиск» без авторизации"
                     },
                 )
                 Button(onClick = callbacks.onRefresh) {
-                    Text(text = if (isRefreshing) "Обновление..." else "Обновить")
+                    Text(text = if (data.isRefreshing) "Обновление..." else "Обновить")
                 }
             }
             Spacer(modifier = Modifier.height(12.dp))
             FavoritesLiveRow(
-                favorites = favorites,
-                favoriteLiveStreams = favoriteLiveStreams,
+                favorites = data.favorites,
+                favoriteLiveStreams = data.favoriteLiveStreams,
                 onOpenStream = callbacks.onOpenStream,
                 onRefresh = callbacks.onRefresh,
             )
@@ -92,7 +100,7 @@ internal fun LiveHubScreen(
         item {
             SectionHeader(
                 title = "Популярные трансляции • VK / Twitch / Kick",
-                subtitle = errorMessage ?: if (liveStreams.isNotEmpty()) {
+                subtitle = data.errorMessage ?: if (data.liveStreams.isNotEmpty()) {
                     "Нажмите OK на карточке, чтобы открыть Media3 плеер"
                 } else {
                     "Загрузка каталога VK / Twitch / Kick..."
@@ -100,26 +108,95 @@ internal fun LiveHubScreen(
             )
             Spacer(modifier = Modifier.height(10.dp))
             HomePlatformFilterRow(
-                selectedPlatform = selectedHomePlatform,
+                selectedPlatform = data.selectedHomePlatform,
                 onSelectPlatform = callbacks.onSelectHomePlatform,
             )
+            if (data.categories.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                HomeCategoryFilterRow(
+                    categories = data.categories,
+                    selectedCategory = data.selectedHomeCategory,
+                    onSelectCategory = callbacks.onSelectHomeCategory,
+                )
+            }
             Spacer(modifier = Modifier.height(12.dp))
             PopularStreamsRow(
-                liveStreams = liveStreams,
-                selectedPlatform = selectedHomePlatform,
-                isRefreshing = isRefreshing,
+                liveStreams = data.liveStreams,
+                selectedPlatform = data.selectedHomePlatform,
+                isRefreshing = data.isRefreshing,
                 onOpenStream = callbacks.onOpenStream,
                 onRefresh = callbacks.onRefresh,
             )
+        }
+
+        if (data.watchHistory.isNotEmpty()) {
+            item {
+                SectionHeader(
+                    title = "Недавно смотрели",
+                    subtitle = "Быстрый возврат к последним каналам (Room DB)",
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                RecentlyWatchedRow(
+                    entries = data.watchHistory,
+                    onOpenHistoryEntry = callbacks.onOpenHistoryEntry,
+                )
+            }
         }
     }
 }
 
 internal data class LiveHubCallbacks(
     val onSelectHomePlatform: (Platform?) -> Unit,
+    val onSelectHomeCategory: (String?) -> Unit,
     val onOpenStream: (StreamInfo) -> Unit,
+    val onOpenHistoryEntry: (WatchHistoryEntry) -> Unit,
     val onRefresh: () -> Unit,
 )
+
+@Composable
+private fun HomeCategoryFilterRow(
+    categories: List<String>,
+    selectedCategory: String?,
+    onSelectCategory: (String?) -> Unit,
+) {
+    LazyRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(vertical = 2.dp),
+    ) {
+        item {
+            Button(onClick = { onSelectCategory(null) }) {
+                Text(text = if (selectedCategory == null) "• Все игры" else "Все игры")
+            }
+        }
+        items(categories, key = { it }) { category ->
+            val selected = selectedCategory.equals(category, ignoreCase = true)
+            Button(onClick = { onSelectCategory(category) }) {
+                Text(text = if (selected) "• $category" else category)
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecentlyWatchedRow(
+    entries: List<WatchHistoryEntry>,
+    onOpenHistoryEntry: (WatchHistoryEntry) -> Unit,
+) {
+    LazyRow(
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        contentPadding = PaddingValues(vertical = 4.dp),
+    ) {
+        items(entries, key = { "hist_${it.compositeKey}" }) { entry ->
+            EmptyStateTvCard(
+                title = entry.displayName,
+                description = entry.categoryName.ifBlank { entry.title.ifBlank { "Открыть канал" } },
+                badgeText = entry.platform.shortBadge,
+                badgeColor = Color(entry.platform.accentColorHex),
+                onClick = { onOpenHistoryEntry(entry) },
+            )
+        }
+    }
+}
 
 @Composable
 private fun HomePlatformFilterRow(

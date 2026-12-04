@@ -68,6 +68,8 @@ fun StreamHubTvApp(
                 onCycleAudioBoost = viewModel::cycleAudioBoostDb,
                 onZapChannel = { delta -> viewModel.zapChannel(delta) },
                 onSendQuickReaction = viewModel::sendQuickChatReaction,
+                onOpenSecondaryStream = viewModel::openSecondaryStream,
+                onCloseSecondaryStream = viewModel::closeSecondaryStream,
                 onRetry = {
                     viewModel.openChannel(
                         channel = activePlayback.channel,
@@ -82,6 +84,9 @@ fun StreamHubTvApp(
                 networkReconnectEvents = viewModel.networkReconnectEvents,
                 remotePlayerActions = viewModel.remotePlayerActions,
                 toastMessageFlow = viewModel.playerToastMessage,
+                secondaryPlaybackFlow = viewModel.secondaryPlayback,
+                multistreamCandidates = (state.favoriteLiveStreams + state.liveStreams)
+                    .distinctBy { it.channel.compositeKey },
             ),
             modifier = modifier,
         )
@@ -121,20 +126,38 @@ private fun StreamHubDestinationContent(
     liveHubListState: LazyListState,
 ) {
     when (state.selectedDestination) {
-        TvDestination.LIVE -> LiveHubScreen(
-            favorites = state.favorites,
-            favoriteLiveStreams = state.favoriteLiveStreams,
-            liveStreams = state.liveStreams,
-            selectedHomePlatform = state.selectedHomePlatform,
-            isRefreshing = state.isRefreshing,
-            errorMessage = state.catalogError,
-            callbacks = LiveHubCallbacks(
-                onSelectHomePlatform = viewModel::selectHomePlatform,
-                onOpenStream = { viewModel.openStream(it) },
-                onRefresh = viewModel::refreshCatalog,
-            ),
-            listState = liveHubListState,
-        )
+        TvDestination.LIVE -> {
+            val watchHistory by viewModel.watchHistory.collectAsStateWithLifecycle()
+            val categories by viewModel.homeCategories.collectAsStateWithLifecycle()
+            val selectedCategory by viewModel.activeHomeCategory.collectAsStateWithLifecycle()
+            LiveHubScreen(
+                data = LiveHubData(
+                    favorites = state.favorites,
+                    favoriteLiveStreams = state.favoriteLiveStreams,
+                    liveStreams = state.liveStreams,
+                    watchHistory = watchHistory,
+                    selectedHomePlatform = state.selectedHomePlatform,
+                    categories = categories,
+                    selectedHomeCategory = selectedCategory,
+                    isRefreshing = state.isRefreshing,
+                    errorMessage = state.catalogError,
+                ),
+                callbacks = LiveHubCallbacks(
+                    onSelectHomePlatform = viewModel::selectHomePlatform,
+                    onSelectHomeCategory = viewModel::selectHomeCategory,
+                    onOpenStream = { viewModel.openStream(it) },
+                    onOpenHistoryEntry = { entry ->
+                        viewModel.openChannel(
+                            channel = entry.toChannel(),
+                            title = entry.title.ifBlank { entry.displayName },
+                            categoryName = entry.categoryName,
+                        )
+                    },
+                    onRefresh = viewModel::refreshCatalog,
+                ),
+                listState = liveHubListState,
+            )
+        }
 
         TvDestination.FAVORITES -> FavoritesScreen(
             favorites = state.favorites,
@@ -156,35 +179,42 @@ private fun StreamHubDestinationContent(
             ),
         )
 
-        TvDestination.SETTINGS -> {
-            val context = LocalContext.current
-            val otaState by viewModel.otaUpdateState.collectAsStateWithLifecycle()
-            SettingsScreen(
-                settings = state.settings,
-                companion = state.companion,
-                otaState = otaState,
-                currentVersionName = viewModel.otaUpdater?.currentVersionName ?: "0.8.0",
-                callbacks = SettingsCallbacks(
-                    onCycleEmoteMode = viewModel::cycleEmotePerformanceMode,
-                    onCycleBufferProfile = viewModel::cycleBufferProfile,
-                    onCycleChatDisplayMode = viewModel::cycleChatDisplayMode,
-                    onCycleChatOpacity = viewModel::cycleChatOpacity,
-                    onCycleChatFontScale = viewModel::cycleChatFontScale,
-                    onToggleStatsForNerds = viewModel::toggleStatsForNerds,
-                    onToggleAutoFrameRate = viewModel::toggleAutoFrameRate,
-                    onToggleTunneledPlayback = viewModel::toggleTunneledPlayback,
-                    onCycleAudioBoost = viewModel::cycleAudioBoostDb,
-                    onToggleClockOverlay = viewModel::toggleClockOverlay,
-                    onToggleHideChatBots = viewModel::toggleHideChatBots,
-                    onToggleHideChatCommands = viewModel::toggleHideChatCommands,
-                    onToggleCompanionServer = viewModel::toggleCompanionServer,
-                    onCheckOtaUpdate = viewModel::checkForOtaUpdate,
-                    onDownloadOtaUpdate = viewModel::downloadOtaUpdate,
-                    onInstallOtaApk = { apk -> GitHubReleaseUpdater.launchApkInstaller(context, apk) },
-                ),
-            )
-        }
+        TvDestination.SETTINGS -> SettingsDestinationHost(state = state, viewModel = viewModel)
     }
+}
+
+@Composable
+private fun SettingsDestinationHost(
+    state: StreamHubUiState,
+    viewModel: StreamHubViewModel,
+) {
+    val context = LocalContext.current
+    val otaState by viewModel.otaUpdateState.collectAsStateWithLifecycle()
+    SettingsScreen(
+        settings = state.settings,
+        companion = state.companion,
+        otaState = otaState,
+        currentVersionName = viewModel.otaUpdater?.currentVersionName ?: "0.9.0",
+        callbacks = SettingsCallbacks(
+            onCycleEmoteMode = viewModel::cycleEmotePerformanceMode,
+            onCycleBufferProfile = viewModel::cycleBufferProfile,
+            onCycleChatDisplayMode = viewModel::cycleChatDisplayMode,
+            onCycleChatOpacity = viewModel::cycleChatOpacity,
+            onCycleChatFontScale = viewModel::cycleChatFontScale,
+            onToggleStatsForNerds = viewModel::toggleStatsForNerds,
+            onToggleAutoFrameRate = viewModel::toggleAutoFrameRate,
+            onToggleTunneledPlayback = viewModel::toggleTunneledPlayback,
+            onCycleAudioBoost = viewModel::cycleAudioBoostDb,
+            onToggleClockOverlay = viewModel::toggleClockOverlay,
+            onToggleHideChatBots = viewModel::toggleHideChatBots,
+            onToggleHideChatCommands = viewModel::toggleHideChatCommands,
+            onCycleDnsMode = viewModel::cycleDnsOverHttpsMode,
+            onToggleCompanionServer = viewModel::toggleCompanionServer,
+            onCheckOtaUpdate = viewModel::checkForOtaUpdate,
+            onDownloadOtaUpdate = viewModel::downloadOtaUpdate,
+            onInstallOtaApk = { apk -> GitHubReleaseUpdater.launchApkInstaller(context, apk) },
+        ),
+    )
 }
 
 @Composable

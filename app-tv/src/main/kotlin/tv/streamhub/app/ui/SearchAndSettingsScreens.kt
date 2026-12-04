@@ -48,6 +48,7 @@ import tv.streamhub.app.system.OtaUpdateUiState
 import tv.streamhub.core.domain.model.AppSettings
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.ChatDisplayMode
+import tv.streamhub.core.domain.model.DnsOverHttpsMode
 import tv.streamhub.core.domain.model.EmotePerformanceMode
 import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.PlayerBufferProfile
@@ -291,6 +292,7 @@ internal data class SettingsCallbacks(
     val onToggleClockOverlay: () -> Unit,
     val onToggleHideChatBots: () -> Unit,
     val onToggleHideChatCommands: () -> Unit,
+    val onCycleDnsMode: () -> Unit,
     val onToggleCompanionServer: () -> Unit,
     val onCheckOtaUpdate: () -> Unit,
     val onDownloadOtaUpdate: (OtaReleaseInfo) -> Unit,
@@ -447,6 +449,17 @@ private fun androidx.compose.foundation.lazy.LazyListScope.playerAndSystemSettin
             title = "Часы поверх видеоплеера",
             value = if (settings.showClockOverlay) "Включены" else "Выключены",
             onClick = callbacks.onToggleClockOverlay,
+        )
+    }
+    item {
+        SettingActionCard(
+            title = "DNS-over-HTTPS (DoH)",
+            value = when (settings.dnsOverHttpsMode) {
+                DnsOverHttpsMode.SYSTEM -> "Системный DNS"
+                DnsOverHttpsMode.CLOUDFLARE -> "Cloudflare (1.1.1.1)"
+                DnsOverHttpsMode.GOOGLE -> "Google (8.8.8.8)"
+            },
+            onClick = callbacks.onCycleDnsMode,
         )
     }
 }

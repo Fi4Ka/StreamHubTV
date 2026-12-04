@@ -31,6 +31,7 @@ import tv.streamhub.core.domain.model.AppSettings
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.ChatDisplayMode
 import tv.streamhub.core.domain.model.ChatMessage
+import tv.streamhub.core.domain.model.DnsOverHttpsMode
 import tv.streamhub.core.domain.model.Emote
 import tv.streamhub.core.domain.model.EmotePerformanceMode
 import tv.streamhub.core.domain.model.FavoriteChannel
@@ -456,6 +457,72 @@ class StreamHubViewModelTest {
         assertTrue(viewModel.uiState.value.settings.tunneledPlaybackEnabled)
         assertEquals(3, viewModel.uiState.value.settings.audioBoostDb)
         assertTrue(viewModel.uiState.value.settings.showClockOverlay)
+
+        collectorJob.cancel()
+    }
+
+    @Test
+    fun `extractTopCategories ranks by total viewers and filters home streams by category`() {
+        val streams = listOf(
+            sampleStream(Platform.TWITCH, "t1", 5_000).copy(categoryName = "Dota 2"),
+            sampleStream(Platform.VK_VIDEO, "v1", 2_000).copy(categoryName = "Dota 2"),
+            sampleStream(Platform.KICK, "k1", 3_000).copy(categoryName = "CS2"),
+            sampleStream(Platform.TWITCH, "t2", 1_000).copy(categoryName = "Just Chatting"),
+        )
+        assertEquals(listOf("Dota 2", "CS2", "Just Chatting"), extractTopCategories(streams))
+        val dotaOnly = filterAndInterleaveStreams(streams, selectedPlatform = null, selectedCategory = "Dota 2")
+        assertEquals(listOf("v1", "t1"), dotaOnly.map { it.channel.id })
+    }
+
+    @Test
+    fun `cycleDnsOverHttpsMode cycles SYSTEM to CLOUDFLARE to GOOGLE and notifies callback`() = runTest {
+        val observedModes = mutableListOf<DnsOverHttpsMode>()
+        val viewModel = StreamHubViewModel(
+            favoritesRepository = FakeFavoritesRepository(),
+            settingsRepository = FakeSettingsRepository(),
+            providers = emptyList(),
+            onDnsModeChanged = { observedModes += it },
+        )
+        val collectorJob = backgroundScope.launch { viewModel.uiState.collect() }
+        advanceUntilIdle()
+
+        viewModel.cycleDnsOverHttpsMode()
+        advanceUntilIdle()
+        assertEquals(DnsOverHttpsMode.CLOUDFLARE, viewModel.uiState.value.settings.dnsOverHttpsMode)
+
+        viewModel.cycleDnsOverHttpsMode()
+        advanceUntilIdle()
+        assertEquals(DnsOverHttpsMode.GOOGLE, viewModel.uiState.value.settings.dnsOverHttpsMode)
+        assertTrue(DnsOverHttpsMode.CLOUDFLARE in observedModes)
+        assertTrue(DnsOverHttpsMode.GOOGLE in observedModes)
+
+        collectorJob.cancel()
+    }
+
+    @Test
+    fun `cross-platform multistream opens and closes secondary playback independently`() = runTest {
+        val fakeProvider = FakeVkProvider()
+        val viewModel = StreamHubViewModel(
+            favoritesRepository = FakeFavoritesRepository(),
+            settingsRepository = FakeSettingsRepository(),
+            providers = listOf(fakeProvider),
+        )
+        val collectorJob = backgroundScope.launch { viewModel.uiState.collect() }
+        advanceUntilIdle()
+
+        val primary = viewModel.uiState.value.liveStreams.first()
+        viewModel.openStream(primary)
+        viewModel.openSecondaryStream(primary)
+        advanceUntilIdle()
+
+        val secondary = viewModel.secondaryPlayback.value
+        assertNotNull(secondary)
+        assertFalse(secondary!!.isLoading)
+        assertEquals(1, secondary.sources.size)
+
+        viewModel.closeSecondaryStream()
+        assertNull(viewModel.secondaryPlayback.value)
+        assertNotNull(viewModel.uiState.value.activePlayback)
 
         collectorJob.cancel()
     }

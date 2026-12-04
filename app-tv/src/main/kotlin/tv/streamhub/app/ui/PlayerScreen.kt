@@ -6,6 +6,7 @@ import android.content.ContextWrapper
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -58,6 +59,7 @@ import tv.streamhub.core.chatui.ChatOverlayPanel
 import tv.streamhub.core.chatui.ChatPanelOptions
 import tv.streamhub.core.domain.model.ChatDisplayMode
 import tv.streamhub.core.domain.model.PlayerBufferProfile
+import tv.streamhub.core.domain.model.StreamInfo
 import tv.streamhub.core.player.AutoFrameRateApplier
 import tv.streamhub.core.player.PlayerUiState
 import tv.streamhub.core.player.StreamPlayerController
@@ -78,6 +80,11 @@ private data class PlayerControlsModel(
     val sleepTimerRemainingSec: Int,
     val quickReactionEmoteCodes: List<String>,
     val toastMessage: String?,
+    val secondaryPlayback: ActivePlaybackState?,
+    val primaryAudioFocused: Boolean,
+    val multistreamCandidates: List<StreamInfo>,
+    val httpClient: OkHttpClient?,
+    val onToggleAudioFocus: () -> Unit,
     val onCycleSleepTimer: () -> Unit,
 )
 
@@ -95,6 +102,8 @@ data class PlayerRuntimeHooks(
     val networkReconnectEvents: SharedFlow<Unit>? = null,
     val remotePlayerActions: SharedFlow<CompanionPlayerAction>? = null,
     val toastMessageFlow: StateFlow<String?>? = null,
+    val secondaryPlaybackFlow: StateFlow<ActivePlaybackState?>? = null,
+    val multistreamCandidates: List<StreamInfo> = emptyList(),
 )
 
 @OptIn(UnstableApi::class)
@@ -121,10 +130,12 @@ fun PlayerScreen(
         chat.emoteRegistry.listAvailableEmotes(limit = 10).map { it.code }
     }
     val toastMessage = hooks.toastMessageFlow?.collectAsStateWithLifecycle()?.value
+    val secondaryPlayback = hooks.secondaryPlaybackFlow?.collectAsStateWithLifecycle()?.value
     val activityWindow = remember(context) { context.findActivity()?.window }
     val afrApplier = remember(activityWindow) { activityWindow?.let(::AutoFrameRateApplier) }
     var appliedDisplayHz by remember { mutableStateOf<Float?>(null) }
     var sleepRemainingSec by remember { mutableIntStateOf(0) }
+    var primaryAudioFocused by remember { mutableStateOf(true) }
     var controlsVisible by remember { mutableStateOf(true) }
     var lastInteractionNonce by remember { mutableIntStateOf(0) }
     val primaryControlFocus = remember { FocusRequester() }
@@ -133,8 +144,13 @@ fun PlayerScreen(
         settings.chatDisplayMode, settings.autoFrameRateEnabled, appliedDisplayHz,
         settings.bufferProfile, controlsVisible, settings.audioBoostDb,
         settings.showClockOverlay, sleepRemainingSec, quickEmoteCodes, toastMessage,
+        secondaryPlayback, primaryAudioFocused, hooks.multistreamCandidates, hooks.httpClient,
+        { primaryAudioFocused = !primaryAudioFocused },
     ) { sleepRemainingSec = nextSleepTimerSeconds(sleepRemainingSec) }
 
+    LaunchedEffect(controller, secondaryPlayback, primaryAudioFocused) {
+        controller.setVolume(if (secondaryPlayback == null || primaryAudioFocused) 1f else 0f)
+    }
     BindAutoFrameRate(afrApplier, settings.autoFrameRateEnabled, playerState.stats.videoFrameRateRaw) {
         appliedDisplayHz = it
     }
@@ -162,7 +178,9 @@ fun PlayerScreen(
         .onPreviewKeyEvent { keyEvent ->
             if (keyEvent.type == KeyEventType.KeyDown) lastInteractionNonce++
             handlePlayerKeyEvent(
-                controlsVisible, keyEvent, { controlsVisible = true }, controller::togglePlayPause, callbacks,
+                controlsVisible, keyEvent, { controlsVisible = true }, controller::togglePlayPause,
+                { if (secondaryPlayback != null) primaryAudioFocused = !primaryAudioFocused },
+                callbacks,
             )
         }
 
@@ -261,6 +279,7 @@ private fun handlePlayerKeyEvent(
     keyEvent: androidx.compose.ui.input.key.KeyEvent,
     onRevealControls: () -> Unit,
     onTogglePlayPause: () -> Unit,
+    onToggleMultistreamAudio: () -> Unit,
     callbacks: PlayerScreenCallbacks,
 ): Boolean {
     if (keyEvent.type != KeyEventType.KeyDown) return false
@@ -284,13 +303,17 @@ private fun handlePlayerKeyEvent(
         else -> false
     }
     if (globalHandled || controlsVisible) return globalHandled
-    return when {
-        keyEvent.key in RevealControlsKeys -> {
+    return when (keyEvent.key) {
+        in RevealControlsKeys -> {
             onRevealControls()
             true
         }
-        keyEvent.key == Key.DirectionRight -> {
+        Key.DirectionRight -> {
             callbacks.onCycleChatDisplayMode()
+            true
+        }
+        Key.DirectionLeft -> {
+            onToggleMultistreamAudio()
             true
         }
         else -> false
@@ -349,8 +372,31 @@ private fun PlayerVideoContainer(
     onHideControls: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val secondary = controlsModel.secondaryPlayback
     Box(modifier = modifier) {
-        videoSurface()
+        if (secondary != null) {
+            Row(modifier = Modifier.fillMaxSize()) {
+                val primaryBorder = if (controlsModel.primaryAudioFocused) Color(0xFF53FC18) else Color(0x44FFFFFF)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .border(2.dp, primaryBorder),
+                ) {
+                    videoSurface()
+                }
+                SecondaryPlayerPane(
+                    secondary = secondary,
+                    isAudioFocused = !controlsModel.primaryAudioFocused,
+                    httpClient = controlsModel.httpClient,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                )
+            }
+        } else {
+            videoSurface()
+        }
 
         if (controlsModel.showStatsForNerds) {
             StatsForNerdsOverlay(
@@ -545,6 +591,7 @@ private fun PlayerControlsOverlay(
     modifier: Modifier = Modifier,
 ) {
     var showQuickReactions by remember { mutableStateOf(false) }
+    var showSecondaryPicker by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -567,13 +614,31 @@ private fun PlayerControlsOverlay(
                 onDismiss = { showQuickReactions = false },
             )
         }
+        if (showSecondaryPicker) {
+            SecondaryStreamPickerBar(
+                candidates = model.multistreamCandidates,
+                primaryCompositeKey = model.playback.channel.compositeKey,
+                onPick = { stream ->
+                    callbacks.onOpenSecondaryStream(stream)
+                    showSecondaryPicker = false
+                },
+                onDismiss = { showSecondaryPicker = false },
+            )
+        }
         PlayerChannelHeader(playback = model.playback)
         PlayerHudButtonsRow(
             model = model,
             primaryControlFocus = primaryControlFocus,
             controller = controller,
             callbacks = callbacks,
-            onToggleQuickReactions = { showQuickReactions = !showQuickReactions },
+            onToggleQuickReactions = {
+                showSecondaryPicker = false
+                showQuickReactions = !showQuickReactions
+            },
+            onToggleSecondaryPicker = {
+                showQuickReactions = false
+                showSecondaryPicker = !showSecondaryPicker
+            },
             onHideControls = onHideControls,
         )
     }
@@ -586,6 +651,7 @@ private fun PlayerHudButtonsRow(
     controller: StreamPlayerController,
     callbacks: PlayerScreenCallbacks,
     onToggleQuickReactions: () -> Unit,
+    onToggleSecondaryPicker: () -> Unit,
     onHideControls: () -> Unit,
 ) {
     val playerState = model.playerState
@@ -629,8 +695,16 @@ private fun PlayerHudButtonsRow(
                 Text(text = "Чат: $chatModeLabel")
             }
         }
-        item {
-            Button(onClick = onToggleQuickReactions) { Text(text = "Реакция") }
+        item { Button(onClick = onToggleQuickReactions) { Text(text = "Реакция") } }
+        if (model.secondaryPlayback == null) {
+            item { Button(onClick = onToggleSecondaryPicker) { Text(text = "2 окна") } }
+        } else {
+            item {
+                Button(onClick = model.onToggleAudioFocus) {
+                    Text(text = if (model.primaryAudioFocused) "Звук: Левый" else "Звук: Правый")
+                }
+            }
+            item { Button(onClick = callbacks.onCloseSecondaryStream) { Text(text = "Закрыть 2-е") } }
         }
         item {
             Button(onClick = callbacks.onCycleAudioBoost) {

@@ -139,3 +139,32 @@ data class FavoriteChannel(
         externalUserId = externalUserId,
     )
 }
+
+@Serializable
+data class WatchHistoryEntry(
+    val platform: Platform,
+    val channelId: String,
+    val slug: String,
+    val displayName: String,
+    val title: String = "",
+    val categoryName: String = "",
+    val avatarUrl: String? = null,
+    val lastWatchedAtEpochMs: Long = 0L,
+    val externalUserId: String? = null,
+) {
+    val canonicalId: String
+        get() = slug.ifBlank { channelId }.trim().lowercase()
+
+    val compositeKey: String
+        get() = canonicalChannelKey(platform, canonicalId)
+
+    fun toChannel(): Channel = Channel(
+        id = canonicalId,
+        platform = platform,
+        slug = slug.ifBlank { channelId }.trim(),
+        displayName = displayName,
+        avatarUrl = avatarUrl,
+        isLive = true,
+        externalUserId = externalUserId,
+    )
+}

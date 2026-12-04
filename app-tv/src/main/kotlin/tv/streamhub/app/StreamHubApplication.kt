@@ -16,8 +16,10 @@ import tv.streamhub.core.domain.provider.StreamPlatformProvider
 import tv.streamhub.core.domain.repository.AuthTokenRepository
 import tv.streamhub.core.domain.repository.FavoritesRepository
 import tv.streamhub.core.domain.repository.SettingsRepository
+import tv.streamhub.core.domain.repository.WatchHistoryRepository
 import tv.streamhub.core.emotes.DefaultEmoteRegistry
 import tv.streamhub.core.emotes.EmoteRegistry
+import tv.streamhub.core.network.DynamicDohDns
 import tv.streamhub.core.network.NetworkClientFactory
 import tv.streamhub.core.storage.StreamHubStorage
 import tv.streamhub.feature.companion.CompanionEmoteOption
@@ -32,9 +34,13 @@ private const val COIL_DISK_CACHE_BYTES = 32L * 1024L * 1024L
 class AppContainer(application: Application) {
     private val storage: StreamHubStorage = StreamHubStorage(application)
 
-    val sharedHttpClient: OkHttpClient = NetworkClientFactory.createOkHttpClient()
+    val dynamicDohDns: DynamicDohDns = DynamicDohDns()
+
+    val sharedHttpClient: OkHttpClient = NetworkClientFactory.createOkHttpClient(dns = dynamicDohDns)
 
     val favoritesRepository: FavoritesRepository = storage.favoritesRepository
+
+    val watchHistoryRepository: WatchHistoryRepository = storage.watchHistoryRepository
 
     val settingsRepository: SettingsRepository = storage.settingsRepository
 
@@ -42,7 +48,7 @@ class AppContainer(application: Application) {
 
     private val currentVersionName: String = runCatching {
         application.packageManager.getPackageInfo(application.packageName, 0).versionName
-    }.getOrNull() ?: "0.8.0"
+    }.getOrNull() ?: "0.9.0"
 
     val diagnostics: AppDiagnosticsCollector = AppDiagnosticsCollector(currentVersionName)
 

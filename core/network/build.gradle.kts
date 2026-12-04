@@ -25,6 +25,7 @@ android {
 dependencies {
     api(project(":core:domain"))
     api(libs.okhttp)
+    implementation(libs.okhttp.dnsoverhttps)
     implementation(libs.okhttp.logging)
     api(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)

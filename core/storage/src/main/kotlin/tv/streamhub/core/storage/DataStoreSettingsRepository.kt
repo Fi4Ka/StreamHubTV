@@ -46,6 +46,7 @@ class DataStoreSettingsRepository(
         showClockOverlay = prefs[KEY_SHOW_CLOCK] ?: defaults.showClockOverlay,
         hideChatBots = prefs[KEY_HIDE_CHAT_BOTS] ?: defaults.hideChatBots,
         hideChatCommands = prefs[KEY_HIDE_CHAT_COMMANDS] ?: defaults.hideChatCommands,
+        dnsOverHttpsMode = prefs.readEnumOrDefault(KEY_DOH_MODE, defaults.dnsOverHttpsMode),
     )
 
     private inline fun <reified T : Enum<T>> Preferences.readEnumOrDefault(
@@ -104,6 +105,7 @@ class DataStoreSettingsRepository(
             prefs[KEY_SHOW_CLOCK] = settings.showClockOverlay
             prefs[KEY_HIDE_CHAT_BOTS] = settings.hideChatBots
             prefs[KEY_HIDE_CHAT_COMMANDS] = settings.hideChatCommands
+            prefs[KEY_DOH_MODE] = settings.dnsOverHttpsMode.name
         }
     }
 
@@ -142,5 +144,6 @@ class DataStoreSettingsRepository(
         val KEY_SHOW_CLOCK = booleanPreferencesKey("show_clock_overlay")
         val KEY_HIDE_CHAT_BOTS = booleanPreferencesKey("hide_chat_bots")
         val KEY_HIDE_CHAT_COMMANDS = booleanPreferencesKey("hide_chat_commands")
+        val KEY_DOH_MODE = stringPreferencesKey("doh_mode")
     }
 }

@@ -3,6 +3,7 @@ package tv.streamhub.core.network
 import kotlinx.serialization.json.Json
 import okhttp3.Cookie
 import okhttp3.CookieJar
+import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import java.util.concurrent.ConcurrentHashMap
@@ -67,8 +68,10 @@ object NetworkClientFactory {
         cookieJar: CookieJar = InMemoryCookieJar(),
         connectTimeoutSeconds: Long = 15,
         readTimeoutSeconds: Long = 20,
+        dns: Dns = Dns.SYSTEM,
     ): OkHttpClient = OkHttpClient.Builder()
         .cookieJar(cookieJar)
+        .dns(dns)
         .connectTimeout(connectTimeoutSeconds, TimeUnit.SECONDS)
         .readTimeout(readTimeoutSeconds, TimeUnit.SECONDS)
         .pingInterval(25, TimeUnit.SECONDS)

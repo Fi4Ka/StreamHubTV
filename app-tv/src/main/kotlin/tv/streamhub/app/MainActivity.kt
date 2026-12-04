@@ -35,6 +35,8 @@ class MainActivity : ComponentActivity() {
                                     otaUpdater = container.otaUpdater,
                                     authTokenRepository = container.authTokenRepository,
                                     diagnostics = container.diagnostics,
+                                    watchHistoryRepository = container.watchHistoryRepository,
+                                    onDnsModeChanged = container.dynamicDohDns::setMode,
                                 ) as T
                             }
                         },

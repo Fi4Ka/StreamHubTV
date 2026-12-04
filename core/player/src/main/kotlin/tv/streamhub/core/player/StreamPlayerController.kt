@@ -217,6 +217,16 @@ class StreamPlayerController(
         audioBoostController.setBoostDb(exoPlayer.audioSessionId, boostDb)
     }
 
+    fun setVolume(volume: Float) {
+        exoPlayer.volume = volume.coerceIn(0f, 1f)
+    }
+
+    fun setMaxVideoHeight(maxHeightPx: Int) {
+        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+            .setMaxVideoSize(Int.MAX_VALUE, maxHeightPx)
+            .build()
+    }
+
     fun refreshStats() {
         mutableUiState.update { it.copy(stats = buildStatsSnapshot()) }
     }
@@ -382,8 +392,8 @@ class StreamPlayerController(
         val bufferedMs = (exoPlayer.bufferedPosition - exoPlayer.currentPosition).coerceAtLeast(0L)
         val liveLatencyMs = exoPlayer.currentLiveOffset.takeIf { it != C.TIME_UNSET && it >= 0L }
         return PlayerStatsSnapshot(
-            resolution = formatResolution(video?.width ?: 0, video?.height ?: 0),
-            fps = formatFps(rawFrameRate),
+            resolution = formatVideoResolution(video?.width ?: 0, video?.height ?: 0),
+            fps = formatVideoFps(rawFrameRate),
             videoFrameRateRaw = rawFrameRate,
             videoBitrateKbps = (video?.bitrate ?: 0).coerceAtLeast(0) / 1000,
             videoCodec = video?.codecs ?: video?.sampleMimeType ?: "—",
@@ -391,22 +401,8 @@ class StreamPlayerController(
             droppedFrames = totalDroppedFrames,
             bufferedMs = bufferedMs,
             liveLatencyMs = liveLatencyMs,
-            playbackStateLabel = playbackStateLabel(exoPlayer.playbackState, exoPlayer.isPlaying),
+            playbackStateLabel = mapPlaybackStateLabel(exoPlayer.playbackState, exoPlayer.isPlaying),
         )
-    }
-
-    private fun formatResolution(width: Int, height: Int): String =
-        if (width > 0 && height > 0) "${width}x${height}" else "—"
-
-    private fun formatFps(frameRate: Float): String =
-        if (frameRate > 0f) "${frameRate.roundToInt()} fps" else "—"
-
-    private fun playbackStateLabel(state: Int, isPlaying: Boolean): String = when (state) {
-        Player.STATE_IDLE -> "IDLE"
-        Player.STATE_BUFFERING -> "BUFFERING"
-        Player.STATE_READY -> if (isPlaying) "PLAYING" else "PAUSED"
-        Player.STATE_ENDED -> "ENDED"
-        else -> "UNKNOWN"
     }
 
     companion object {
@@ -471,4 +467,18 @@ class StreamPlayerController(
             return if (bitrateKbps > 0) "$base (${bitrateKbps} kbps)" else base
         }
     }
+}
+
+private fun formatVideoResolution(width: Int, height: Int): String =
+    if (width > 0 && height > 0) "${width}x${height}" else "—"
+
+private fun formatVideoFps(frameRate: Float): String =
+    if (frameRate > 0f) "${frameRate.roundToInt()} fps" else "—"
+
+private fun mapPlaybackStateLabel(state: Int, isPlaying: Boolean): String = when (state) {
+    Player.STATE_IDLE -> "IDLE"
+    Player.STATE_BUFFERING -> "BUFFERING"
+    Player.STATE_READY -> if (isPlaying) "PLAYING" else "PAUSED"
+    Player.STATE_ENDED -> "ENDED"
+    else -> "UNKNOWN"
 }

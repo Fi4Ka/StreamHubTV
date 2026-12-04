@@ -8,6 +8,7 @@ import tv.streamhub.core.domain.model.FavoriteChannel
 import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.PlatformAuthToken
 import tv.streamhub.core.domain.model.PlayerBufferProfile
+import tv.streamhub.core.domain.model.WatchHistoryEntry
 
 interface FavoritesRepository {
     fun observeFavorites(): Flow<List<FavoriteChannel>>
@@ -59,4 +60,12 @@ interface AuthTokenRepository {
     suspend fun saveToken(token: PlatformAuthToken)
 
     suspend fun clearToken(platform: Platform)
+}
+
+interface WatchHistoryRepository {
+    fun observeHistory(limit: Int = 12): Flow<List<WatchHistoryEntry>>
+
+    suspend fun recordWatched(entry: WatchHistoryEntry)
+
+    suspend fun clearHistory()
 }

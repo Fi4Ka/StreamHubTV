@@ -24,6 +24,13 @@ enum class ChatDisplayMode {
 }
 
 @Serializable
+enum class DnsOverHttpsMode {
+    SYSTEM,
+    CLOUDFLARE,
+    GOOGLE,
+}
+
+@Serializable
 data class AppSettings(
     val emotePerformanceMode: EmotePerformanceMode = EmotePerformanceMode.ANIMATED,
     val maxEmoteFps: Int = 24,
@@ -39,4 +46,5 @@ data class AppSettings(
     val showClockOverlay: Boolean = false,
     val hideChatBots: Boolean = true,
     val hideChatCommands: Boolean = false,
+    val dnsOverHttpsMode: DnsOverHttpsMode = DnsOverHttpsMode.SYSTEM,
 )
