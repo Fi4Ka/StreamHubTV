@@ -20,11 +20,18 @@ internal data class CompanionActiveChannelDto(
 )
 
 @Serializable
+internal data class CompanionEmoteDto(
+    val code: String,
+    val imageUrl: String,
+)
+
+@Serializable
 internal data class CompanionStateResponse(
     val favorites: List<FavoriteChannel>,
     val settings: AppSettings,
     val tokens: Map<String, MaskedTokenStatusDto>,
     val activeChannel: CompanionActiveChannelDto? = null,
+    val channelEmotes: List<CompanionEmoteDto> = emptyList(),
 )
 
 @Serializable
@@ -66,6 +73,11 @@ internal data class RemoteOpenRequest(
     val platform: String = "",
     val slug: String = "",
     val displayName: String? = null,
+)
+
+@Serializable
+internal data class RemoteControlRequest(
+    val action: String = "",
 )
 
 @Serializable

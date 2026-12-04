@@ -8,16 +8,19 @@ import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import okhttp3.OkHttpClient
+import tv.streamhub.app.system.AppDiagnosticsCollector
 import tv.streamhub.app.system.GitHubReleaseUpdater
 import tv.streamhub.app.system.NetworkConnectivityMonitor
 import tv.streamhub.core.chatui.ChatEmoteImageLoaders
 import tv.streamhub.core.domain.provider.StreamPlatformProvider
+import tv.streamhub.core.domain.repository.AuthTokenRepository
 import tv.streamhub.core.domain.repository.FavoritesRepository
 import tv.streamhub.core.domain.repository.SettingsRepository
 import tv.streamhub.core.emotes.DefaultEmoteRegistry
 import tv.streamhub.core.emotes.EmoteRegistry
 import tv.streamhub.core.network.NetworkClientFactory
 import tv.streamhub.core.storage.StreamHubStorage
+import tv.streamhub.feature.companion.CompanionEmoteOption
 import tv.streamhub.feature.companion.CompanionServerController
 import tv.streamhub.provider.kick.KickProvider
 import tv.streamhub.provider.twitch.TwitchProvider
@@ -34,6 +37,14 @@ class AppContainer(application: Application) {
     val favoritesRepository: FavoritesRepository = storage.favoritesRepository
 
     val settingsRepository: SettingsRepository = storage.settingsRepository
+
+    val authTokenRepository: AuthTokenRepository = storage.authTokenRepository
+
+    private val currentVersionName: String = runCatching {
+        application.packageManager.getPackageInfo(application.packageName, 0).versionName
+    }.getOrNull() ?: "0.8.0"
+
+    val diagnostics: AppDiagnosticsCollector = AppDiagnosticsCollector(currentVersionName)
 
     val emoteRegistry: EmoteRegistry = DefaultEmoteRegistry(
         httpClient = sharedHttpClient,
@@ -56,9 +67,7 @@ class AppContainer(application: Application) {
     val otaUpdater: GitHubReleaseUpdater = GitHubReleaseUpdater(
         httpClient = sharedHttpClient,
         cacheDir = application.cacheDir,
-        currentVersionName = runCatching {
-            application.packageManager.getPackageInfo(application.packageName, 0).versionName
-        }.getOrNull() ?: "0.7.0",
+        currentVersionName = currentVersionName,
     )
 
     val companionController: CompanionServerController = CompanionServerController(
@@ -71,12 +80,21 @@ class AppContainer(application: Application) {
     )
 
     init {
+        diagnostics.record("StreamHub TV v$currentVersionName started")
         companionController.setChatSender { channel, text, token ->
             val provider = providers.firstOrNull { it.platform == channel.platform }
                 ?: return@setChatSender Result.failure(
                     IllegalStateException("Провайдер для ${channel.platform.displayName} не найден"),
                 )
             provider.sendChatMessage(channel, text, token)
+        }
+        companionController.setChannelEmotesProvider {
+            emoteRegistry.listAvailableEmotes(limit = 48).map { emote ->
+                CompanionEmoteOption(code = emote.code, imageUrl = emote.imageUrl)
+            }
+        }
+        companionController.setDiagnosticsProvider {
+            diagnostics.exportRedactedJson()
         }
     }
 }

@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
+import tv.streamhub.app.system.AppDiagnosticsCollector
 import tv.streamhub.app.system.GitHubReleaseUpdater
 import tv.streamhub.app.system.NetworkConnectivityMonitor
 import tv.streamhub.app.system.OtaReleaseInfo
@@ -39,11 +40,13 @@ import tv.streamhub.core.domain.model.PlaybackSource
 import tv.streamhub.core.domain.model.PlayerBufferProfile
 import tv.streamhub.core.domain.model.StreamInfo
 import tv.streamhub.core.domain.provider.StreamPlatformProvider
+import tv.streamhub.core.domain.repository.AuthTokenRepository
 import tv.streamhub.core.domain.repository.FavoritesRepository
 import tv.streamhub.core.domain.repository.SettingsRepository
 import tv.streamhub.core.emotes.EmoteRegistry
 import tv.streamhub.core.emotes.InMemoryEmoteRegistry
 import tv.streamhub.feature.companion.CompanionActiveChannel
+import tv.streamhub.feature.companion.CompanionPlayerAction
 import tv.streamhub.feature.companion.CompanionRemoteCommand
 import tv.streamhub.feature.companion.CompanionServerController
 import tv.streamhub.feature.companion.CompanionServerState
@@ -69,6 +72,7 @@ data class PlayerChatModel(
     val emoteRegistry: EmoteRegistry,
     val settings: AppSettings,
     val imageLoader: ImageLoader? = null,
+    val highlightNickname: String? = null,
 )
 
 data class PlayerScreenCallbacks(
@@ -77,6 +81,7 @@ data class PlayerScreenCallbacks(
     val onCycleChatDisplayMode: () -> Unit = {},
     val onCycleAudioBoost: () -> Unit = {},
     val onZapChannel: (Int) -> Unit = {},
+    val onSendQuickReaction: (String) -> Unit = {},
     val onRetry: () -> Unit,
     val onClose: () -> Unit,
 )
@@ -114,11 +119,13 @@ private data class CatalogState(
 class StreamHubViewModel(
     private val favoritesRepository: FavoritesRepository,
     internal val settingsRepository: SettingsRepository,
-    private val providers: List<StreamPlatformProvider>,
+    internal val providers: List<StreamPlatformProvider>,
     internal val emoteRegistry: EmoteRegistry = InMemoryEmoteRegistry(),
     private val companionController: CompanionServerController? = null,
     private val networkMonitor: NetworkConnectivityMonitor? = null,
     internal val otaUpdater: GitHubReleaseUpdater? = null,
+    internal val authTokenRepository: AuthTokenRepository? = null,
+    internal val diagnostics: AppDiagnosticsCollector? = null,
 ) : ViewModel() {
 
     private var chatJob: Job? = null
@@ -126,6 +133,7 @@ class StreamHubViewModel(
     private var refreshJob: Job? = null
     private var searchJob: Job? = null
     internal var otaJob: Job? = null
+    internal var toastClearJob: Job? = null
 
     private val selectedDestination = MutableStateFlow(TvDestination.LIVE)
     private val selectedHomePlatform = MutableStateFlow<Platform?>(null)
@@ -137,6 +145,15 @@ class StreamHubViewModel(
 
     internal val mutableOtaState = MutableStateFlow<OtaUpdateUiState>(OtaUpdateUiState.Idle)
     val otaUpdateState: StateFlow<OtaUpdateUiState> = mutableOtaState.asStateFlow()
+
+    internal val mutableRemotePlayerActions = MutableSharedFlow<CompanionPlayerAction>(extraBufferCapacity = 8)
+    val remotePlayerActions: SharedFlow<CompanionPlayerAction> = mutableRemotePlayerActions.asSharedFlow()
+
+    internal val mutablePlayerToast = MutableStateFlow<String?>(null)
+    val playerToastMessage: StateFlow<String?> = mutablePlayerToast.asStateFlow()
+
+    private val mutableConfiguredNicknames = MutableStateFlow<Map<Platform, String>>(emptyMap())
+    val configuredNicknames: StateFlow<Map<Platform, String>> = mutableConfiguredNicknames.asStateFlow()
 
     val isNetworkOnline: StateFlow<Boolean> =
         networkMonitor?.isOnline ?: MutableStateFlow(true).asStateFlow()
@@ -195,27 +212,19 @@ class StreamHubViewModel(
                 }
             }
         }
+        authTokenRepository?.let { tokenRepo ->
+            viewModelScope.launch {
+                tokenRepo.observeTokens().collect { map ->
+                    mutableConfiguredNicknames.value = map.mapNotNull { (platform, tok) ->
+                        tok.username.trim().takeIf { it.isNotEmpty() }?.let { platform to it }
+                    }.toMap()
+                }
+            }
+        }
         companionController?.let { controller ->
             viewModelScope.launch {
                 controller.commands.collect { command ->
-                    when (command) {
-                        is CompanionRemoteCommand.RunSearch -> {
-                            selectedDestination.value = TvDestination.SEARCH
-                            performSearch(command.query)
-                        }
-
-                        is CompanionRemoteCommand.OpenChannel -> {
-                            openChannel(
-                                Channel(
-                                    id = command.slug,
-                                    platform = command.platform,
-                                    slug = command.slug,
-                                    displayName = command.displayName,
-                                    isLive = true,
-                                ),
-                            )
-                        }
-                    }
+                    handleCompanionCommand(command)
                 }
             }
         }
@@ -338,6 +347,7 @@ class StreamHubViewModel(
             isLoading = true,
         )
         companionController?.setActiveChannel(CompanionActiveChannel(channel, title))
+        diagnostics?.record("Open channel: ${channel.platform.shortBadge}/${channel.slug}")
 
         val provider = providers.firstOrNull { it.platform == channel.platform }
         if (provider == null) {
@@ -540,6 +550,88 @@ fun StreamHubViewModel.toggleClockOverlay() {
         settingsRepository.updateSettings(
             current.copy(showClockOverlay = !current.showClockOverlay),
         )
+    }
+}
+
+fun StreamHubViewModel.toggleHideChatBots() {
+    viewModelScope.launch {
+        val current = settingsRepository.observeSettings().first()
+        settingsRepository.updateSettings(current.copy(hideChatBots = !current.hideChatBots))
+    }
+}
+
+fun StreamHubViewModel.toggleHideChatCommands() {
+    viewModelScope.launch {
+        val current = settingsRepository.observeSettings().first()
+        settingsRepository.updateSettings(current.copy(hideChatCommands = !current.hideChatCommands))
+    }
+}
+
+internal fun StreamHubViewModel.handleCompanionCommand(command: CompanionRemoteCommand) {
+    when (command) {
+        is CompanionRemoteCommand.RunSearch -> {
+            selectDestination(TvDestination.SEARCH)
+            performSearch(command.query)
+        }
+        is CompanionRemoteCommand.OpenChannel -> openChannel(
+            Channel(
+                id = command.slug,
+                platform = command.platform,
+                slug = command.slug,
+                displayName = command.displayName,
+                isLive = true,
+            ),
+        )
+        is CompanionRemoteCommand.PlayerControl -> handleRemotePlayerControl(command.action)
+    }
+}
+
+private fun StreamHubViewModel.handleRemotePlayerControl(action: CompanionPlayerAction) {
+    diagnostics?.record("Remote control: ${action.name}")
+    when (action) {
+        CompanionPlayerAction.PLAY_PAUSE -> mutableRemotePlayerActions.tryEmit(action)
+        CompanionPlayerAction.CHAT_CYCLE -> cycleChatDisplayMode()
+        CompanionPlayerAction.ZAP_PREV -> zapChannel(-1)
+        CompanionPlayerAction.ZAP_NEXT -> zapChannel(1)
+        CompanionPlayerAction.STATS_TOGGLE -> toggleStatsForNerds()
+        CompanionPlayerAction.AUDIO_BOOST -> cycleAudioBoostDb()
+        CompanionPlayerAction.CLOSE_PLAYER -> closePlayer()
+    }
+}
+
+fun StreamHubViewModel.sendQuickChatReaction(text: String) {
+    val active = uiState.value.activePlayback ?: return
+    val cleanText = text.trim()
+    if (cleanText.isEmpty()) return
+    val tokenRepo = authTokenRepository
+    if (tokenRepo == null) {
+        showTransientPlayerToast("Хранилище токенов недоступно")
+        return
+    }
+    viewModelScope.launch {
+        val token = tokenRepo.observeTokens().first()[active.channel.platform]
+        if (token == null || token.token.isBlank()) {
+            showTransientPlayerToast("Сохраните токен ${active.channel.platform.displayName} в QR-компаньоне")
+            return@launch
+        }
+        val provider = providers.firstOrNull { it.platform == active.channel.platform }
+        if (provider == null) {
+            showTransientPlayerToast("Провайдер недоступен")
+            return@launch
+        }
+        provider.sendChatMessage(active.channel, cleanText, token).fold(
+            onSuccess = { showTransientPlayerToast("Отправлено: $cleanText") },
+            onFailure = { err -> showTransientPlayerToast(err.message ?: "Ошибка отправки") },
+        )
+    }
+}
+
+private fun StreamHubViewModel.showTransientPlayerToast(message: String) {
+    toastClearJob?.cancel()
+    mutablePlayerToast.value = message
+    toastClearJob = viewModelScope.launch {
+        delay(2_800L)
+        mutablePlayerToast.value = null
     }
 }
 

@@ -42,12 +42,10 @@ import tv.streamhub.core.domain.repository.SettingsRepository
 private const val HEADER_COMPANION_PIN = "X-Companion-Pin"
 private const val QUERY_PIN = "pin"
 private const val BACKUP_FILENAME = "streamhub-backup.json"
+private const val DIAGNOSTICS_FILENAME = "streamhub-diagnostics.json"
 private const val MAX_CHAT_SEND_CHARS = 500
 private const val MAX_DISPLAY_NAME_CHARS = 80
 private const val MAX_SEARCH_QUERY_CHARS = 120
-private const val COMPANION_CSP =
-    "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
-        "connect-src 'self' ws: wss:; img-src 'self' data:; frame-ancestors 'none'"
 
 private val routeJson = Json {
     ignoreUnknownKeys = true
@@ -65,6 +63,8 @@ private class CompanionRouteContext(
     val onSendChatMessage: suspend (Channel, String, PlatformAuthToken) -> Result<Unit> = { channel, _, _ ->
         Result.failure(UnsupportedOperationException("Отправка чата не настроена для ${channel.platform.displayName}"))
     },
+    val channelEmotesProvider: () -> List<CompanionEmoteOption> = { emptyList() },
+    val diagnosticsProvider: () -> String = { "{}" },
 )
 
 fun Application.configureCompanionRouting(
@@ -83,6 +83,8 @@ fun Application.configureCompanionRouting(
     onSendChatMessage: suspend (Channel, String, PlatformAuthToken) -> Result<Unit> = { channel, _, _ ->
         Result.failure(UnsupportedOperationException("Отправка чата не настроена для ${channel.platform.displayName}"))
     },
+    channelEmotesProvider: () -> List<CompanionEmoteOption> = { emptyList() },
+    diagnosticsProvider: () -> String = { "{}" },
 ) {
     if (!attributes.contains(CompanionPinGuardAttrKey)) {
         attributes.put(CompanionPinGuardAttrKey, Unit)
@@ -107,6 +109,8 @@ fun Application.configureCompanionRouting(
         onEventMessage = onEventMessage,
         activeChannelProvider = activeChannelProvider,
         onSendChatMessage = onSendChatMessage,
+        channelEmotesProvider = channelEmotesProvider,
+        diagnosticsProvider = diagnosticsProvider,
     )
     routing {
         get("/") {
@@ -196,7 +200,9 @@ private fun Route.registerApiRoutes(ctx: CompanionRouteContext) {
     delete("/tokens/{platform}") { call.handleClearToken(ctx) }
     post("/remote/search") { call.handleRemoteSearch(ctx) }
     post("/remote/open") { call.handleRemoteOpen(ctx) }
+    post("/remote/control") { call.handleRemoteControl(ctx) }
     post("/chat/send") { call.handleSendChat(ctx) }
+    get("/diagnostics") { call.handleDiagnosticsExport(ctx) }
 }
 
 private suspend fun ApplicationCall.handleGetState(ctx: CompanionRouteContext) {
@@ -220,6 +226,11 @@ private suspend fun ApplicationCall.handleGetState(ctx: CompanionRouteContext) {
             title = active.title,
         )
     }
+    val channelEmotes = if (activeDto != null) {
+        ctx.channelEmotesProvider().map { CompanionEmoteDto(code = it.code, imageUrl = it.imageUrl) }
+    } else {
+        emptyList()
+    }
     respondJson(
         status = HttpStatusCode.OK,
         body = CompanionStateResponse(
@@ -227,6 +238,7 @@ private suspend fun ApplicationCall.handleGetState(ctx: CompanionRouteContext) {
             settings = settings,
             tokens = maskedTokens,
             activeChannel = activeDto,
+            channelEmotes = channelEmotes,
         ),
     )
 }
@@ -355,7 +367,7 @@ private suspend fun ApplicationCall.handleImportBackup(ctx: CompanionRouteContex
     val rawBody = when (val bodyResult = receiveBoundedUtf8Text()) {
         is BoundedBodyResult.Ok -> bodyResult.text
         BoundedBodyResult.PayloadTooLarge -> {
-            respondPayloadTooLarge()
+            respondJson(HttpStatusCode.PayloadTooLarge, ErrorResponse("Payload too large (max 512 KB)"))
             return
         }
     }
@@ -471,6 +483,41 @@ private suspend fun ApplicationCall.handleRemoteOpen(ctx: CompanionRouteContext)
     respondJson(HttpStatusCode.Accepted, AcceptedResponse())
 }
 
+private suspend fun ApplicationCall.handleRemoteControl(ctx: CompanionRouteContext) {
+    val req = when (val outcome = receiveBoundedJson<RemoteControlRequest>()) {
+        is JsonBodyOutcome.Ok -> outcome.value
+        JsonBodyOutcome.InvalidJson -> null
+        JsonBodyOutcome.PayloadTooLargeResponded -> return
+    }
+    val action = req?.action?.trim()?.uppercase(Locale.ROOT)?.let { raw ->
+        CompanionPlayerAction.entries.firstOrNull { it.name == raw }
+    }
+    if (action == null) {
+        respondJson(HttpStatusCode.BadRequest, ErrorResponse("Unknown remote control action"))
+        return
+    }
+    ctx.onRemoteCommand(CompanionRemoteCommand.PlayerControl(action))
+    ctx.onEventMessage("Пульт с телефона: ${action.name}")
+    respondJson(HttpStatusCode.Accepted, AcceptedResponse())
+}
+
+private suspend fun ApplicationCall.handleDiagnosticsExport(ctx: CompanionRouteContext) {
+    val payload = ctx.diagnosticsProvider()
+    response.header("X-Content-Type-Options", "nosniff")
+    response.header(HttpHeaders.CacheControl, "no-store")
+    response.header(
+        HttpHeaders.ContentDisposition,
+        ContentDisposition.Attachment
+            .withParameter(ContentDisposition.Parameters.FileName, DIAGNOSTICS_FILENAME)
+            .toString(),
+    )
+    respondText(
+        text = payload,
+        contentType = ContentType.Application.Json.withCharset(Charsets.UTF_8),
+        status = HttpStatusCode.OK,
+    )
+}
+
 private fun parsePlatformOrNull(raw: String): Platform? {
     val normalized = raw.trim().uppercase(Locale.ROOT)
     return Platform.entries.firstOrNull { it.name == normalized }
@@ -497,7 +544,7 @@ private sealed interface JsonBodyOutcome<out T> {
 private suspend inline fun <reified T> ApplicationCall.receiveBoundedJson(): JsonBodyOutcome<T> =
     when (val bodyResult = receiveBoundedUtf8Text()) {
         BoundedBodyResult.PayloadTooLarge -> {
-            respondPayloadTooLarge()
+            respondJson(HttpStatusCode.PayloadTooLarge, ErrorResponse("Payload too large (max 512 KB)"))
             JsonBodyOutcome.PayloadTooLargeResponded
         }
         is BoundedBodyResult.Ok -> {
@@ -505,21 +552,6 @@ private suspend inline fun <reified T> ApplicationCall.receiveBoundedJson(): Jso
             if (decoded != null) JsonBodyOutcome.Ok(decoded) else JsonBodyOutcome.InvalidJson
         }
     }
-
-private suspend fun ApplicationCall.respondPayloadTooLarge() {
-    respondJson(
-        HttpStatusCode.PayloadTooLarge,
-        ErrorResponse("Payload too large (max 512 KB)"),
-    )
-}
-
-private fun ApplicationCall.applyCompanionSecurityHeaders() {
-    response.header("Content-Security-Policy", COMPANION_CSP)
-    response.header("X-Frame-Options", "DENY")
-    response.header("X-Content-Type-Options", "nosniff")
-    response.header("Referrer-Policy", "no-referrer")
-    response.header(HttpHeaders.CacheControl, "no-store")
-}
 
 private suspend inline fun <reified T> ApplicationCall.respondJson(
     status: HttpStatusCode,

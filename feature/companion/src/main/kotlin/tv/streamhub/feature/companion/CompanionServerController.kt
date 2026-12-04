@@ -54,6 +54,8 @@ class CompanionServerController(
             UnsupportedOperationException("Отправка чата не настроена для ${channel.platform.displayName}"),
         )
     }
+    private val channelEmotesRef = AtomicReference<() -> List<CompanionEmoteOption>> { emptyList() }
+    private val diagnosticsRef = AtomicReference<() -> String> { "{}" }
     private var server: EmbeddedServer<*, *>? = null
 
     private val mutableState = MutableStateFlow(CompanionServerState(port = port))
@@ -79,6 +81,14 @@ class CompanionServerController(
 
     fun setChatSender(sender: suspend (Channel, String, PlatformAuthToken) -> Result<Unit>) {
         chatSenderRef.set(sender)
+    }
+
+    fun setChannelEmotesProvider(provider: () -> List<CompanionEmoteOption>) {
+        channelEmotesRef.set(provider)
+    }
+
+    fun setDiagnosticsProvider(provider: () -> String) {
+        diagnosticsRef.set(provider)
     }
 
     fun start() {
@@ -173,6 +183,8 @@ class CompanionServerController(
                 onSendChatMessage = { channel, text, token ->
                     chatSenderRef.get().invoke(channel, text, token)
                 },
+                channelEmotesProvider = { channelEmotesRef.get().invoke() },
+                diagnosticsProvider = { diagnosticsRef.get().invoke() },
             )
         }
     }

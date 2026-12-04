@@ -52,13 +52,16 @@ import androidx.tv.material3.Button
 import androidx.tv.material3.Text
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
 import okhttp3.OkHttpClient
 import tv.streamhub.core.chatui.ChatOverlayPanel
+import tv.streamhub.core.chatui.ChatPanelOptions
 import tv.streamhub.core.domain.model.ChatDisplayMode
 import tv.streamhub.core.domain.model.PlayerBufferProfile
 import tv.streamhub.core.player.AutoFrameRateApplier
 import tv.streamhub.core.player.PlayerUiState
 import tv.streamhub.core.player.StreamPlayerController
+import tv.streamhub.feature.companion.CompanionPlayerAction
 
 private data class PlayerControlsModel(
     val playback: ActivePlaybackState,
@@ -73,6 +76,8 @@ private data class PlayerControlsModel(
     val audioBoostDb: Int,
     val showClockOverlay: Boolean,
     val sleepTimerRemainingSec: Int,
+    val quickReactionEmoteCodes: List<String>,
+    val toastMessage: String?,
     val onCycleSleepTimer: () -> Unit,
 )
 
@@ -85,6 +90,13 @@ private val RevealControlsKeys = setOf(
 
 private const val HUD_AUTO_HIDE_MS = 5_000L
 
+data class PlayerRuntimeHooks(
+    val httpClient: OkHttpClient? = null,
+    val networkReconnectEvents: SharedFlow<Unit>? = null,
+    val remotePlayerActions: SharedFlow<CompanionPlayerAction>? = null,
+    val toastMessageFlow: StateFlow<String?>? = null,
+)
+
 @OptIn(UnstableApi::class)
 @Composable
 fun PlayerScreen(
@@ -93,18 +105,22 @@ fun PlayerScreen(
     isFavorite: Boolean,
     callbacks: PlayerScreenCallbacks,
     modifier: Modifier = Modifier,
-    httpClient: OkHttpClient? = null,
-    networkReconnectEvents: SharedFlow<Unit>? = null,
+    hooks: PlayerRuntimeHooks = PlayerRuntimeHooks(),
 ) {
     val context = LocalContext.current
     val settings = chat.settings
-    val controller = remember(settings.bufferProfile, httpClient) {
-        StreamPlayerController(context, settings.bufferProfile, httpClient)
+    val controller = remember(settings.bufferProfile, hooks.httpClient) {
+        StreamPlayerController(context, settings.bufferProfile, hooks.httpClient)
     }
     val movableVideoSurface = remember(controller) {
         movableContentOf { PlayerVideoSurface(controller = controller) }
     }
     val playerState by controller.uiState.collectAsStateWithLifecycle()
+    val emoteRevision by chat.emoteRegistry.revision.collectAsStateWithLifecycle()
+    val quickEmoteCodes = remember(emoteRevision) {
+        chat.emoteRegistry.listAvailableEmotes(limit = 10).map { it.code }
+    }
+    val toastMessage = hooks.toastMessageFlow?.collectAsStateWithLifecycle()?.value
     val activityWindow = remember(context) { context.findActivity()?.window }
     val afrApplier = remember(activityWindow) { activityWindow?.let(::AutoFrameRateApplier) }
     var appliedDisplayHz by remember { mutableStateOf<Float?>(null) }
@@ -116,7 +132,7 @@ fun PlayerScreen(
         playback, playerState, isFavorite, settings.showStatsForNerds,
         settings.chatDisplayMode, settings.autoFrameRateEnabled, appliedDisplayHz,
         settings.bufferProfile, controlsVisible, settings.audioBoostDb,
-        settings.showClockOverlay, sleepRemainingSec,
+        settings.showClockOverlay, sleepRemainingSec, quickEmoteCodes, toastMessage,
     ) { sleepRemainingSec = nextSleepTimerSeconds(sleepRemainingSec) }
 
     BindAutoFrameRate(afrApplier, settings.autoFrameRateEnabled, playerState.stats.videoFrameRateRaw) {
@@ -126,19 +142,14 @@ fun PlayerScreen(
         controller = controller,
         settings = settings,
         hasError = (playback.errorMessage ?: playerState.errorMessage) != null,
-        networkReconnectEvents = networkReconnectEvents,
+        hooks = hooks,
         sleepRemainingSec = sleepRemainingSec,
         onSleepTick = { sleepRemainingSec = it },
         callbacks = callbacks,
     )
     BindPlayerLifecycle(
-        controller = controller,
-        controlsModel = controlsModel,
-        controlsVisible = controlsVisible,
-        lastInteractionNonce = lastInteractionNonce,
-        primaryControlFocus = primaryControlFocus,
-        onAutoHideControls = { controlsVisible = false },
-    )
+        controller, controlsModel, controlsVisible, lastInteractionNonce, primaryControlFocus,
+    ) { controlsVisible = false }
 
     BackHandler {
         if (controlsVisible && playerState.isPlaying) controlsVisible = false else callbacks.onClose()
@@ -151,23 +162,13 @@ fun PlayerScreen(
         .onPreviewKeyEvent { keyEvent ->
             if (keyEvent.type == KeyEventType.KeyDown) lastInteractionNonce++
             handlePlayerKeyEvent(
-                controlsVisible = controlsVisible,
-                keyEvent = keyEvent,
-                onRevealControls = { controlsVisible = true },
-                onTogglePlayPause = controller::togglePlayPause,
-                callbacks = callbacks,
+                controlsVisible, keyEvent, { controlsVisible = true }, controller::togglePlayPause, callbacks,
             )
         }
 
     PlayerScreenLayout(
-        controller = controller,
-        videoSurface = movableVideoSurface,
-        chat = chat,
-        controlsModel = controlsModel,
-        primaryControlFocus = primaryControlFocus,
-        callbacks = callbacks,
-        onHideControls = { controlsVisible = false },
-        modifier = rootModifier,
+        controller, movableVideoSurface, chat, controlsModel, primaryControlFocus, callbacks,
+        { controlsVisible = false }, rootModifier,
     )
 }
 
@@ -243,8 +244,13 @@ private fun LiveChatPanelHost(
         emoteRegistry = chat.emoteRegistry,
         emoteMode = settings.emotePerformanceMode,
         displayMode = displayMode,
-        opacity = settings.chatOverlayOpacity,
-        fontScale = settings.chatFontScale,
+        options = ChatPanelOptions(
+            opacity = settings.chatOverlayOpacity,
+            fontScale = settings.chatFontScale,
+            hideBots = settings.hideChatBots,
+            hideCommands = settings.hideChatCommands,
+            highlightNickname = chat.highlightNickname,
+        ),
         imageLoader = chat.imageLoader,
         modifier = modifier,
     )
@@ -296,7 +302,7 @@ private fun BindPlayerHardwareAndSleep(
     controller: StreamPlayerController,
     settings: tv.streamhub.core.domain.model.AppSettings,
     hasError: Boolean,
-    networkReconnectEvents: SharedFlow<Unit>?,
+    hooks: PlayerRuntimeHooks,
     sleepRemainingSec: Int,
     onSleepTick: (Int) -> Unit,
     callbacks: PlayerScreenCallbacks,
@@ -307,12 +313,16 @@ private fun BindPlayerHardwareAndSleep(
     LaunchedEffect(controller, settings.audioBoostDb) {
         controller.setAudioBoostDb(settings.audioBoostDb)
     }
-    LaunchedEffect(networkReconnectEvents, hasError) {
-        if (networkReconnectEvents == null) return@LaunchedEffect
-        networkReconnectEvents.collect {
-            if (hasError) {
-                callbacks.onRetry()
-            }
+    LaunchedEffect(hooks.networkReconnectEvents, hasError) {
+        val events = hooks.networkReconnectEvents ?: return@LaunchedEffect
+        events.collect {
+            if (hasError) callbacks.onRetry()
+        }
+    }
+    LaunchedEffect(hooks.remotePlayerActions, controller) {
+        val actions = hooks.remotePlayerActions ?: return@LaunchedEffect
+        actions.collect { action ->
+            if (action == CompanionPlayerAction.PLAY_PAUSE) controller.togglePlayPause()
         }
     }
     val isSleepActive = sleepRemainingSec > 0
@@ -362,6 +372,15 @@ private fun PlayerVideoContainer(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(24.dp),
+            )
+        }
+
+        controlsModel.toastMessage?.let { toast ->
+            PlayerStatusBadge(
+                text = toast,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 24.dp),
             )
         }
 
@@ -525,6 +544,8 @@ private fun PlayerControlsOverlay(
     onHideControls: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var showQuickReactions by remember { mutableStateOf(false) }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -534,14 +555,25 @@ private fun PlayerControlsOverlay(
                 ),
             )
             .padding(horizontal = 36.dp, vertical = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (showQuickReactions) {
+            QuickReactionBar(
+                emoteCodes = model.quickReactionEmoteCodes,
+                onSendReaction = { reaction ->
+                    callbacks.onSendQuickReaction(reaction)
+                    showQuickReactions = false
+                },
+                onDismiss = { showQuickReactions = false },
+            )
+        }
         PlayerChannelHeader(playback = model.playback)
         PlayerHudButtonsRow(
             model = model,
             primaryControlFocus = primaryControlFocus,
             controller = controller,
             callbacks = callbacks,
+            onToggleQuickReactions = { showQuickReactions = !showQuickReactions },
             onHideControls = onHideControls,
         )
     }
@@ -553,6 +585,7 @@ private fun PlayerHudButtonsRow(
     primaryControlFocus: FocusRequester,
     controller: StreamPlayerController,
     callbacks: PlayerScreenCallbacks,
+    onToggleQuickReactions: () -> Unit,
     onHideControls: () -> Unit,
 ) {
     val playerState = model.playerState
@@ -568,9 +601,7 @@ private fun PlayerHudButtonsRow(
             Button(
                 onClick = controller::togglePlayPause,
                 modifier = Modifier.focusRequester(primaryControlFocus),
-            ) {
-                Text(text = if (playerState.isPlaying) "Пауза" else "Смотреть")
-            }
+            ) { Text(text = if (playerState.isPlaying) "Пауза" else "Смотреть") }
         }
         item {
             Button(
@@ -581,9 +612,7 @@ private fun PlayerHudButtonsRow(
                         controller.selectQuality(options[(idx + 1) % options.size].id)
                     }
                 },
-            ) {
-                Text(text = "Качество: $activeQualityLabel")
-            }
+            ) { Text(text = "Качество: $activeQualityLabel") }
         }
         item {
             Button(onClick = callbacks.onToggleFavorite) {
@@ -599,6 +628,9 @@ private fun PlayerHudButtonsRow(
                 }
                 Text(text = "Чат: $chatModeLabel")
             }
+        }
+        item {
+            Button(onClick = onToggleQuickReactions) { Text(text = "Реакция") }
         }
         item {
             Button(onClick = callbacks.onCycleAudioBoost) {
@@ -621,16 +653,8 @@ private fun PlayerHudButtonsRow(
                 Text(text = if (model.showStatsForNerds) "Stats: ВКЛ" else "Stats: ВЫКЛ")
             }
         }
-        item {
-            Button(onClick = onHideControls) {
-                Text(text = "Скрыть HUD")
-            }
-        }
-        item {
-            Button(onClick = callbacks.onClose) {
-                Text(text = "Выйти")
-            }
-        }
+        item { Button(onClick = onHideControls) { Text(text = "Скрыть HUD") } }
+        item { Button(onClick = callbacks.onClose) { Text(text = "Выйти") } }
     }
 }
 

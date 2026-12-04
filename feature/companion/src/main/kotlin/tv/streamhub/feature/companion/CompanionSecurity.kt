@@ -5,6 +5,7 @@ import io.ktor.http.HttpMethod
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.request.httpMethod
 import io.ktor.server.request.receiveChannel
+import io.ktor.server.response.header
 import io.ktor.utils.io.cancel
 import io.ktor.utils.io.readAvailable
 import java.io.ByteArrayOutputStream
@@ -221,4 +222,16 @@ internal suspend fun ApplicationCall.receiveBoundedUtf8Text(
     } else {
         BoundedBodyResult.Ok(output.toByteArray().toString(Charsets.UTF_8))
     }
+}
+
+private const val COMPANION_CSP =
+    "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
+        "connect-src 'self' ws: wss:; img-src 'self' data: https:; frame-ancestors 'none'"
+
+internal fun ApplicationCall.applyCompanionSecurityHeaders() {
+    response.header("Content-Security-Policy", COMPANION_CSP)
+    response.header("X-Frame-Options", "DENY")
+    response.header("X-Content-Type-Options", "nosniff")
+    response.header("Referrer-Policy", "no-referrer")
+    response.header(HttpHeaders.CacheControl, "no-store")
 }

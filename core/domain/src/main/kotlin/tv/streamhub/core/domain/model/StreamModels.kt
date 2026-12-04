@@ -108,6 +108,9 @@ data class ChatMessage(
     val text: String,
     val emotes: List<Emote> = emptyList(),
     val timestampEpochMs: Long,
+    val isAction: Boolean = false,
+    val replyParentAuthor: String? = null,
+    val replyParentText: String? = null,
 )
 
 @Serializable

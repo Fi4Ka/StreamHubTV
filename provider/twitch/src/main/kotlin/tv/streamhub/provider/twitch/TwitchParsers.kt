@@ -4,6 +4,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import tv.streamhub.core.domain.model.Channel
+import tv.streamhub.core.domain.model.ChatBadge
 import tv.streamhub.core.domain.model.ChatMessage
 import tv.streamhub.core.domain.model.Emote
 import tv.streamhub.core.domain.model.EmoteProvider
@@ -276,7 +277,9 @@ internal object TwitchIrcParser {
         val (tags, remainder) = splitTagsSection(cleaned)
         val (prefixNick, commandAndTrailing) = splitPrefixNick(remainder)
         val rawBody = extractPrivMsgBody(commandAndTrailing) ?: return null
-        val text = unwrapActionText(rawBody).trim()
+        val isAction = rawBody.startsWith(IRC_ACTION_PREFIX) && rawBody.endsWith(IRC_ACTION_SUFFIX)
+        val unwrappedBody = unwrapActionText(rawBody)
+        val text = unwrappedBody.trim()
         if (text.isEmpty()) return null
 
         val authorName = tags["display-name"]?.takeIf { it.isNotBlank() }
@@ -284,6 +287,8 @@ internal object TwitchIrcParser {
         val timestampMs = tags["tmi-sent-ts"]?.toLongOrNull() ?: fallbackTimestampMs
         val msgId = tags["id"]?.takeIf { it.isNotBlank() }
             ?: "ttv_${timestampMs}_${authorName.hashCode()}_${text.hashCode()}"
+        val replyAuthor = tags["reply-parent-display-name"]?.trim()?.takeIf { it.isNotEmpty() }
+        val replyText = tags["reply-parent-msg-body"]?.trim()?.takeIf { it.isNotEmpty() }
 
         return ChatMessage(
             id = msgId,
@@ -291,10 +296,13 @@ internal object TwitchIrcParser {
             channelId = channelId,
             authorName = authorName,
             authorColorHex = parseHexColor(tags["color"]) ?: fallbackColor(authorName),
-            badges = emptyList(),
+            badges = parseTwitchRoleBadges(tags["badges"]),
             text = text,
-            emotes = extractNativeEmotes(tags["emotes"], unwrapActionText(rawBody)),
+            emotes = extractNativeEmotes(tags["emotes"], unwrappedBody),
             timestampEpochMs = timestampMs,
+            isAction = isAction,
+            replyParentAuthor = replyAuthor,
+            replyParentText = replyText,
         )
     }
 
@@ -394,4 +402,26 @@ private fun parseHexColor(rawColor: String?): Long? {
         null
     }
     return rgb?.let { 0xFF000000L or it }
+}
+
+private val TWITCH_ROLE_BADGE_MAP: Map<String, Pair<String, String>> = mapOf(
+    "broadcaster" to ("broadcaster" to "STR"),
+    "moderator" to ("moderator" to "MOD"),
+    "vip" to ("vip" to "VIP"),
+    "founder" to ("subscriber" to "SUB"),
+    "subscriber" to ("subscriber" to "SUB"),
+)
+
+private fun parseTwitchRoleBadges(rawBadges: String?): List<ChatBadge> {
+    if (rawBadges.isNullOrBlank()) return emptyList()
+    val seen = LinkedHashSet<String>()
+    return rawBadges.split(',').mapNotNull { entry ->
+        val name = entry.substringBefore('/').trim().lowercase(Locale.ROOT)
+        val mapped = TWITCH_ROLE_BADGE_MAP[name] ?: return@mapNotNull null
+        if (seen.add(mapped.first)) {
+            ChatBadge(id = mapped.first, title = mapped.second, imageUrl = "")
+        } else {
+            null
+        }
+    }
 }

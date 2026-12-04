@@ -8,6 +8,21 @@ data class CompanionActiveChannel(
     val title: String,
 )
 
+data class CompanionEmoteOption(
+    val code: String,
+    val imageUrl: String,
+)
+
+enum class CompanionPlayerAction {
+    PLAY_PAUSE,
+    CHAT_CYCLE,
+    ZAP_PREV,
+    ZAP_NEXT,
+    STATS_TOGGLE,
+    AUDIO_BOOST,
+    CLOSE_PLAYER,
+}
+
 /**
  * Pure boolean QR code matrix rendered directly on a Compose Canvas (no GMS, low RAM).
  */
@@ -44,4 +59,5 @@ data class CompanionServerState(
 sealed interface CompanionRemoteCommand {
     data class OpenChannel(val platform: Platform, val slug: String, val displayName: String) : CompanionRemoteCommand
     data class RunSearch(val query: String) : CompanionRemoteCommand
+    data class PlayerControl(val action: CompanionPlayerAction) : CompanionRemoteCommand
 }

@@ -193,6 +193,19 @@ class TwitchProviderTest {
     }
 
     @Test
+    fun `TwitchIrcParser parses role badges, reply context and ACTION messages`() {
+        val line = "@badges=broadcaster/1,moderator/1,subscriber/12;display-name=StreamerOne;" +
+            "reply-parent-display-name=ViewerX;reply-parent-msg-body=Привет\\sвсем;id=m-99;tmi-sent-ts=1700000000 " +
+            ":streamerone!streamerone@streamerone.tmi.twitch.tv PRIVMSG #test :\u0001ACTION танцует!\u0001"
+        val parsed = requireNotNull(TwitchIrcParser.parsePrivMsg("test", line))
+        assertTrue(parsed.isAction)
+        assertEquals("танцует!", parsed.text)
+        assertEquals("ViewerX", parsed.replyParentAuthor)
+        assertEquals("Привет всем", parsed.replyParentText)
+        assertEquals(listOf("STR", "MOD", "SUB"), parsed.badges.map { it.title })
+    }
+
+    @Test
     fun `observeChat performs anonymous justinfan handshake, replies PONG, reconnects with backoff, and closes WS`() =
         runTest {
             val dispatcher = UnconfinedTestDispatcher(testScheduler)

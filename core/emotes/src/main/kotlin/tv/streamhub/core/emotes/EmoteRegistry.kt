@@ -31,6 +31,7 @@ interface EmoteRegistry {
     }
     fun resolveByCode(code: String): Emote?
     fun tokenize(text: String, nativeEmotes: List<Emote> = emptyList()): List<ChatToken>
+    fun listAvailableEmotes(limit: Int = 48): List<Emote> = emptyList()
 }
 
 fun Emote.imageUrlForMode(mode: EmotePerformanceMode): String? = when (mode) {
@@ -71,6 +72,9 @@ class InMemoryEmoteRegistry : EmoteRegistry {
 
     override fun tokenize(text: String, nativeEmotes: List<Emote>): List<ChatToken> =
         tokenizeChatMessage(text = text, nativeEmotes = nativeEmotes, resolver = ::resolveByCode)
+
+    override fun listAvailableEmotes(limit: Int): List<Emote> =
+        emotesByCode.values.take(limit.coerceAtLeast(0))
 }
 
 internal fun tokenizeChatMessage(

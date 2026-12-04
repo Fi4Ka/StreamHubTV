@@ -291,6 +291,44 @@
       white-space: nowrap;
     }
 
+    .emote-strip {
+      display: flex;
+      gap: 6px;
+      overflow-x: auto;
+      padding: 4px 0 2px;
+      scrollbar-width: thin;
+    }
+
+    .emote-btn {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 5px 8px;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 12px;
+      color: var(--text);
+      flex-shrink: 0;
+    }
+
+    .emote-btn img {
+      width: 22px;
+      height: 22px;
+      object-fit: contain;
+    }
+
+    .remote-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .remote-grid button {
+      padding: 10px 8px;
+      font-size: 13px;
+    }
+
     .fav-actions {
       display: flex;
       gap: 6px;
@@ -397,6 +435,21 @@
         <input id="chatInput" type="text" maxlength="500" placeholder="Сообщение в чат (до 500 символов)">
         <button id="chatSendBtn" type="submit">Отправить</button>
       </form>
+      <div id="chatEmotesStrip" class="emote-strip" style="display: none;"></div>
+    </section>
+
+    <section id="remoteCard" class="card">
+      <h2>Пульт ТВ</h2>
+      <p class="hint">Управление открытым плеером на ТВ по локальному Wi-Fi.</p>
+      <div class="remote-grid">
+        <button type="button" class="secondary" data-remote-action="ZAP_PREV">⏮ Канал -</button>
+        <button type="button" data-remote-action="PLAY_PAUSE">⏯ Пауза</button>
+        <button type="button" class="secondary" data-remote-action="ZAP_NEXT">⏭ Канал +</button>
+        <button type="button" class="secondary" data-remote-action="CHAT_CYCLE">💬 Чат</button>
+        <button type="button" class="secondary" data-remote-action="AUDIO_BOOST">🔊 Звук +дБ</button>
+        <button type="button" class="secondary" data-remote-action="STATS_TOGGLE">📊 Stats</button>
+      </div>
+      <button type="button" class="danger small" data-remote-action="CLOSE_PLAYER">✖ Закрыть плеер на ТВ</button>
     </section>
 
     <section class="card">
@@ -435,6 +488,7 @@
         <label class="file-label" for="backupFileInput">Выбрать файл</label>
         <input id="backupFileInput" class="file-input-hidden" type="file" accept=".json,application/json">
       </div>
+      <button id="downloadDiagBtn" type="button" class="secondary small">Скачать диагностику (без токенов)</button>
       <textarea id="backupTextarea" placeholder='Вставьте JSON бэкапа или выберите файл выше...'></textarea>
       <button id="importBackupBtn" type="button">Импортировать JSON</button>
     </section>
@@ -463,6 +517,9 @@
       const chatForm = document.getElementById("chatForm");
       const chatInput = document.getElementById("chatInput");
       const chatSendBtn = document.getElementById("chatSendBtn");
+      const chatEmotesStrip = document.getElementById("chatEmotesStrip");
+      const remoteCard = document.getElementById("remoteCard");
+      const downloadDiagBtn = document.getElementById("downloadDiagBtn");
       const wsPill = document.getElementById("wsPill");
       const wsText = document.getElementById("wsText");
       const searchForm = document.getElementById("searchForm");
@@ -547,7 +604,7 @@
 
       async function loadState() {
         if (!currentPin) {
-          renderChatCard(null, {});
+          renderChatCard(null, {}, []);
           favoritesList.innerHTML = '<p class="hint">Введите PIN-код с экрана ТВ для загрузки.</p>';
           renderTokens({});
           return;
@@ -559,7 +616,7 @@
           }
           const data = await res.json();
           const tokensMap = data.tokens || {};
-          renderChatCard(data.activeChannel || null, tokensMap);
+          renderChatCard(data.activeChannel || null, tokensMap, data.channelEmotes || []);
           renderFavorites(data.favorites || []);
           renderTokens(tokensMap);
         } catch (err) {
@@ -567,10 +624,12 @@
         }
       }
 
-      function renderChatCard(activeChannel, tokensMap) {
+      function renderChatCard(activeChannel, tokensMap, channelEmotes) {
         if (!activeChannel) {
           chatChannelInfo.innerHTML = '<p class="hint">Откройте любой стрим на ТВ, чтобы отправлять сообщения в чат.</p>';
           chatForm.style.display = "none";
+          chatEmotesStrip.style.display = "none";
+          chatEmotesStrip.innerHTML = "";
           return;
         }
         const badge = escapeHtml(platformShortBadge(activeChannel.platform));
@@ -590,6 +649,21 @@
           '</div>' +
           (title ? '<div class="chat-stream-title">' + title + '</div>' : '');
         chatForm.style.display = "flex";
+
+        const emotes = Array.isArray(channelEmotes) ? channelEmotes.slice(0, 48) : [];
+        if (emotes.length) {
+          chatEmotesStrip.innerHTML = emotes.map(function (em) {
+            const code = escapeHtml(em.code || "");
+            const url = escapeHtml(em.imageUrl || "");
+            return '<button type="button" class="emote-btn" data-emote-code="' + code + '">' +
+              (url ? '<img src="' + url + '" alt="' + code + '" loading="lazy">' : '') +
+              '<span>' + code + '</span></button>';
+          }).join("");
+          chatEmotesStrip.style.display = "flex";
+        } else {
+          chatEmotesStrip.style.display = "none";
+          chatEmotesStrip.innerHTML = "";
+        }
       }
 
       function renderFavorites(favorites) {
@@ -971,6 +1045,62 @@
           } catch (err) {
             showToast(err.message, true);
           }
+        }
+      });
+
+      chatEmotesStrip.addEventListener("click", function (e) {
+        const btn = e.target.closest("button[data-emote-code]");
+        if (!btn) return;
+        const code = btn.getAttribute("data-emote-code") || "";
+        if (!code) return;
+        const current = chatInput.value;
+        chatInput.value = current && !current.endsWith(" ") ? (current + " " + code + " ") : (current + code + " ");
+        chatInput.focus();
+      });
+
+      remoteCard.addEventListener("click", async function (e) {
+        const btn = e.target.closest("button[data-remote-action]");
+        if (!btn) return;
+        const action = btn.getAttribute("data-remote-action");
+        if (!action) return;
+        try {
+          const res = await apiFetch("/api/remote/control", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: action })
+          });
+          if (!res.ok) {
+            throw new Error("Команда пульта отклонена (" + res.status + ")");
+          }
+          showToast("Команда отправлена на ТВ", false);
+        } catch (err) {
+          showToast(err.message || "Ошибка команды пульта", true);
+        }
+      });
+
+      downloadDiagBtn.addEventListener("click", async function () {
+        if (!currentPin) {
+          showToast("Сначала введите PIN-код", true);
+          return;
+        }
+        try {
+          const res = await apiFetch("/api/diagnostics");
+          if (!res.ok) {
+            throw new Error("Не удалось скачать диагностику (" + res.status + ")");
+          }
+          const text = await res.text();
+          const blob = new Blob([text], { type: "application/json;charset=utf-8" });
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement("a");
+          link.href = url;
+          link.download = "streamhub-diagnostics.json";
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+          URL.revokeObjectURL(url);
+          showToast("Диагностика скачана", false);
+        } catch (err) {
+          showToast(err.message, true);
         }
       });
 

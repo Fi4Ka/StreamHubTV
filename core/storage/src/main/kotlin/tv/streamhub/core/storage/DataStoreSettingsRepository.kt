@@ -44,6 +44,8 @@ class DataStoreSettingsRepository(
         tunneledPlaybackEnabled = prefs[KEY_TUNNELED_PLAYBACK] ?: defaults.tunneledPlaybackEnabled,
         audioBoostDb = (prefs[KEY_AUDIO_BOOST_DB] ?: defaults.audioBoostDb).coerceIn(0, MAX_AUDIO_BOOST_DB),
         showClockOverlay = prefs[KEY_SHOW_CLOCK] ?: defaults.showClockOverlay,
+        hideChatBots = prefs[KEY_HIDE_CHAT_BOTS] ?: defaults.hideChatBots,
+        hideChatCommands = prefs[KEY_HIDE_CHAT_COMMANDS] ?: defaults.hideChatCommands,
     )
 
     private inline fun <reified T : Enum<T>> Preferences.readEnumOrDefault(
@@ -100,6 +102,8 @@ class DataStoreSettingsRepository(
             prefs[KEY_TUNNELED_PLAYBACK] = settings.tunneledPlaybackEnabled
             prefs[KEY_AUDIO_BOOST_DB] = settings.audioBoostDb.coerceIn(0, MAX_AUDIO_BOOST_DB)
             prefs[KEY_SHOW_CLOCK] = settings.showClockOverlay
+            prefs[KEY_HIDE_CHAT_BOTS] = settings.hideChatBots
+            prefs[KEY_HIDE_CHAT_COMMANDS] = settings.hideChatCommands
         }
     }
 
@@ -136,5 +140,7 @@ class DataStoreSettingsRepository(
         val KEY_TUNNELED_PLAYBACK = booleanPreferencesKey("tunneled_playback")
         val KEY_AUDIO_BOOST_DB = intPreferencesKey("audio_boost_db")
         val KEY_SHOW_CLOCK = booleanPreferencesKey("show_clock_overlay")
+        val KEY_HIDE_CHAT_BOTS = booleanPreferencesKey("hide_chat_bots")
+        val KEY_HIDE_CHAT_COMMANDS = booleanPreferencesKey("hide_chat_commands")
     }
 }

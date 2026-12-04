@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import tv.streamhub.core.domain.model.Channel
+import tv.streamhub.core.domain.model.ChatBadge
 import tv.streamhub.core.domain.model.ChatMessage
 import tv.streamhub.core.domain.model.Emote
 import tv.streamhub.core.domain.model.EmoteProvider
@@ -306,7 +307,7 @@ internal object KickChatParser {
             channelId = channelId,
             authorName = authorName,
             authorColorHex = parseHexColor(dto.sender?.identity?.color) ?: fallbackColor(authorName),
-            badges = emptyList(),
+            badges = mapKickRoleBadges(dto.sender?.identity?.badges.orEmpty()),
             text = text,
             emotes = emotes,
             timestampEpochMs = timestampMs,
@@ -326,4 +327,26 @@ internal object KickChatParser {
     }
 
     private const val HEX_RGB_LENGTH = 6
+}
+
+private val KICK_ROLE_BADGE_MAP: Map<String, Pair<String, String>> = mapOf(
+    "broadcaster" to ("broadcaster" to "STR"),
+    "moderator" to ("moderator" to "MOD"),
+    "vip" to ("vip" to "VIP"),
+    "og" to ("vip" to "OG"),
+    "founder" to ("subscriber" to "SUB"),
+    "subscriber" to ("subscriber" to "SUB"),
+)
+
+private fun mapKickRoleBadges(rawBadges: List<KickChatBadgeDto>): List<ChatBadge> {
+    if (rawBadges.isEmpty()) return emptyList()
+    val seen = LinkedHashSet<String>()
+    return rawBadges.mapNotNull { badge ->
+        val mapped = KICK_ROLE_BADGE_MAP[badge.type.trim().lowercase(Locale.ROOT)] ?: return@mapNotNull null
+        if (seen.add(mapped.first)) {
+            ChatBadge(id = mapped.first, title = mapped.second, imageUrl = "")
+        } else {
+            null
+        }
+    }
 }

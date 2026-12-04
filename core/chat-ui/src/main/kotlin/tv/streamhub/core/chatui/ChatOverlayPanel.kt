@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -27,7 +28,9 @@ import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -52,6 +55,14 @@ private const val EMOTE_DECODE_HEIGHT_PX = 64
 private const val MIN_EMOTE_WIDTH_FACTOR = 0.6f
 private const val MAX_EMOTE_WIDTH_FACTOR = 3.0f
 
+data class ChatPanelOptions(
+    val opacity: Float = 0.72f,
+    val fontScale: Float = 1.0f,
+    val hideBots: Boolean = true,
+    val hideCommands: Boolean = false,
+    val highlightNickname: String? = null,
+)
+
 @Composable
 fun ChatOverlayPanel(
     messages: List<ChatMessage>,
@@ -59,8 +70,7 @@ fun ChatOverlayPanel(
     emoteMode: EmotePerformanceMode,
     displayMode: ChatDisplayMode,
     modifier: Modifier = Modifier,
-    opacity: Float = 0.72f,
-    fontScale: Float = 1.0f,
+    options: ChatPanelOptions = ChatPanelOptions(),
     imageLoader: ImageLoader? = null,
 ) {
     if (displayMode == ChatDisplayMode.HIDDEN) return
@@ -68,17 +78,20 @@ fun ChatOverlayPanel(
     val resolvedImageLoader = imageLoader ?: rememberChatEmoteImageLoader(emoteMode)
     val emoteRevision by emoteRegistry.revision.collectAsState()
     val listState = rememberLazyListState()
-    val lastMessageId = messages.lastOrNull()?.id
+    val visibleMessages = remember(messages, options.hideBots, options.hideCommands) {
+        messages.filter { ChatMessageFilter.shouldShow(it, options.hideBots, options.hideCommands) }
+    }
+    val lastMessageId = visibleMessages.lastOrNull()?.id
 
     LaunchedEffect(lastMessageId) {
-        if (messages.isNotEmpty()) {
-            listState.scrollToItem(messages.lastIndex)
+        if (visibleMessages.isNotEmpty()) {
+            listState.scrollToItem(visibleMessages.lastIndex)
         }
     }
 
     val backgroundColor = when (displayMode) {
         ChatDisplayMode.SIDEBAR -> ChatPanelBackground
-        ChatDisplayMode.OVERLAY -> ChatPanelBackground.copy(alpha = opacity.coerceIn(0.15f, 0.95f))
+        ChatDisplayMode.OVERLAY -> ChatPanelBackground.copy(alpha = options.opacity.coerceIn(0.15f, 0.95f))
         ChatDisplayMode.HIDDEN -> ChatPanelBackground
     }
     val shape = if (displayMode == ChatDisplayMode.SIDEBAR) {
@@ -92,22 +105,23 @@ fun ChatOverlayPanel(
             .background(color = backgroundColor, shape = shape)
             .padding(12.dp),
     ) {
-        if (messages.isEmpty()) {
-            ChatEmptyState(fontScale = fontScale)
+        if (visibleMessages.isEmpty()) {
+            ChatEmptyState(fontScale = options.fontScale)
         } else {
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                items(messages, key = { it.id }) { msg ->
+                items(visibleMessages, key = { it.id }) { msg ->
                     ChatMessageItem(
                         message = msg,
                         emoteRegistry = emoteRegistry,
                         emoteRevision = emoteRevision,
                         emoteMode = emoteMode,
                         imageLoader = resolvedImageLoader,
-                        fontScale = fontScale,
+                        fontScale = options.fontScale,
+                        highlightNickname = options.highlightNickname,
                     )
                 }
             }
@@ -140,6 +154,7 @@ private fun ChatMessageItem(
     emoteMode: EmotePerformanceMode,
     imageLoader: ImageLoader,
     fontScale: Float,
+    highlightNickname: String?,
 ) {
     val tokens = remember(message.id, message.text, message.emotes, emoteRevision) {
         emoteRegistry.tokenize(message.text, message.emotes)
@@ -153,14 +168,38 @@ private fun ChatMessageItem(
             fontScale = fontScale,
         )
     }
+    val isMentioned = remember(message.id, message.text, highlightNickname) {
+        ChatMessageFilter.mentionsUser(message.text, highlightNickname)
+    }
+    val itemModifier = if (isMentioned) {
+        Modifier
+            .fillMaxWidth()
+            .background(Color(0x33D29922), RoundedCornerShape(6.dp))
+            .padding(horizontal = 6.dp, vertical = 3.dp)
+    } else {
+        Modifier.fillMaxWidth()
+    }
 
-    Text(
-        text = rendered.annotatedText,
-        inlineContent = rendered.inlineContent,
-        color = ChatTextColor,
-        fontSize = (14f * fontScale).sp,
-        lineHeight = (20f * fontScale).sp,
-    )
+    Column(modifier = itemModifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        if (!message.replyParentAuthor.isNullOrBlank()) {
+            val replyPreview = message.replyParentText?.take(56).orEmpty()
+            Text(
+                text = "↩ @${message.replyParentAuthor}: $replyPreview",
+                color = ChatMutedColor,
+                fontSize = (11.5f * fontScale).sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text(
+            text = rendered.annotatedText,
+            inlineContent = rendered.inlineContent,
+            color = if (message.isAction) Color(message.authorColorHex) else ChatTextColor,
+            fontStyle = if (message.isAction) FontStyle.Italic else FontStyle.Normal,
+            fontSize = (14f * fontScale).sp,
+            lineHeight = (20f * fontScale).sp,
+        )
+    }
 }
 
 private data class RenderedChatMessage(
@@ -195,7 +234,7 @@ private fun buildRenderedMessage(
             ),
         ) {
             append(message.authorName)
-            append(": ")
+            append(if (message.isAction) " " else ": ")
         }
         appendTokens(
             tokens = tokens,
@@ -215,7 +254,20 @@ private fun AnnotatedString.Builder.appendBadges(
     inlineContent: MutableMap<String, InlineTextContent>,
 ) {
     badges.forEachIndexed { index, badge ->
-        if (badge.imageUrl.isBlank()) return@forEachIndexed
+        if (badge.imageUrl.isBlank()) {
+            val pillColor = badgeAccentColor(badge.id)
+            withStyle(
+                SpanStyle(
+                    color = Color.White,
+                    background = pillColor,
+                    fontWeight = FontWeight.Bold,
+                ),
+            ) {
+                append(" ${badge.title} ")
+            }
+            append(' ')
+            return@forEachIndexed
+        }
         val key = "badge_${index}_${badge.id}"
         appendInlineContent(key, "[${badge.title}]")
         append(' ')
@@ -243,6 +295,13 @@ private fun AnnotatedString.Builder.appendBadges(
             )
         }
     }
+}
+
+private fun badgeAccentColor(badgeId: String): Color = when (badgeId) {
+    "broadcaster" -> Color(0xFFD93025)
+    "moderator" -> Color(0xFF1E8E3E)
+    "vip" -> Color(0xFFD0389E)
+    else -> Color(0xFF3B6FD8)
 }
 
 private fun AnnotatedString.Builder.appendTokens(

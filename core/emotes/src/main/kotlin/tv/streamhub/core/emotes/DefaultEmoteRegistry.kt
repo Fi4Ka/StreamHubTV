@@ -190,6 +190,25 @@ class DefaultEmoteRegistry(
     override fun tokenize(text: String, nativeEmotes: List<Emote>): List<ChatToken> =
         tokenizeChatMessage(text = text, nativeEmotes = nativeEmotes, resolver = ::resolveByCode)
 
+    override fun listAvailableEmotes(limit: Int): List<Emote> {
+        val safeLimit = limit.coerceAtLeast(0)
+        if (safeLimit == 0) return emptyList()
+        val combined = LinkedHashMap<String, Emote>(safeLimit)
+        for ((code, emote) in channelEmotes) {
+            if (!emote.isZeroWidth) {
+                combined[code] = emote
+                if (combined.size >= safeLimit) return combined.values.toList()
+            }
+        }
+        for ((code, emote) in globalEmotes) {
+            if (!emote.isZeroWidth && code !in combined) {
+                combined[code] = emote
+                if (combined.size >= safeLimit) break
+            }
+        }
+        return combined.values.toList()
+    }
+
     private suspend fun fetchCachedOrNetwork(
         cacheFileName: String,
         url: String,

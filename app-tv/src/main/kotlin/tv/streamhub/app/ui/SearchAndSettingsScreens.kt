@@ -289,6 +289,8 @@ internal data class SettingsCallbacks(
     val onToggleTunneledPlayback: () -> Unit,
     val onCycleAudioBoost: () -> Unit,
     val onToggleClockOverlay: () -> Unit,
+    val onToggleHideChatBots: () -> Unit,
+    val onToggleHideChatCommands: () -> Unit,
     val onToggleCompanionServer: () -> Unit,
     val onCheckOtaUpdate: () -> Unit,
     val onDownloadOtaUpdate: (OtaReleaseInfo) -> Unit,
@@ -379,6 +381,20 @@ private fun androidx.compose.foundation.lazy.LazyListScope.chatAndEmoteSettingIt
             title = "Размер шрифта чата",
             value = "${(settings.chatFontScale * 100).toInt()}%",
             onClick = callbacks.onCycleChatFontScale,
+        )
+    }
+    item {
+        SettingActionCard(
+            title = "Скрывать ботов в чате (Nightbot / StreamElements)",
+            value = if (settings.hideChatBots) "Включено" else "Выключено",
+            onClick = callbacks.onToggleHideChatBots,
+        )
+    }
+    item {
+        SettingActionCard(
+            title = "Скрывать !команды в чате",
+            value = if (settings.hideChatCommands) "Включено" else "Выключено",
+            onClick = callbacks.onToggleHideChatCommands,
         )
     }
 }

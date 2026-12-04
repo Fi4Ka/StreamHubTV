@@ -37,4 +37,6 @@ data class AppSettings(
     val tunneledPlaybackEnabled: Boolean = false,
     val audioBoostDb: Int = 0,
     val showClockOverlay: Boolean = false,
+    val hideChatBots: Boolean = true,
+    val hideChatCommands: Boolean = false,
 )

@@ -33,6 +33,8 @@ class MainActivity : ComponentActivity() {
                                     companionController = container.companionController,
                                     networkMonitor = container.networkMonitor,
                                     otaUpdater = container.otaUpdater,
+                                    authTokenRepository = container.authTokenRepository,
+                                    diagnostics = container.diagnostics,
                                 ) as T
                             }
                         },

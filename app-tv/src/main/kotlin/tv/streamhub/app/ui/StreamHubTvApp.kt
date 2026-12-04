@@ -45,6 +45,7 @@ fun StreamHubTvApp(
     httpClient: OkHttpClient? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val configuredNicknames by viewModel.configuredNicknames.collectAsStateWithLifecycle()
     val activePlayback = state.activePlayback
     val liveHubListState = rememberLazyListState()
     val tabFocusRequesters = remember { List(TvDestination.entries.size) { FocusRequester() } }
@@ -57,6 +58,7 @@ fun StreamHubTvApp(
                 emoteRegistry = viewModel.emoteRegistry,
                 settings = state.settings,
                 imageLoader = chatImageLoaders?.forMode(state.settings.emotePerformanceMode),
+                highlightNickname = configuredNicknames[activePlayback.channel.platform],
             ),
             isFavorite = activePlayback.channel.compositeKey in state.favoriteKeys,
             callbacks = PlayerScreenCallbacks(
@@ -65,6 +67,7 @@ fun StreamHubTvApp(
                 onCycleChatDisplayMode = viewModel::cycleChatDisplayMode,
                 onCycleAudioBoost = viewModel::cycleAudioBoostDb,
                 onZapChannel = { delta -> viewModel.zapChannel(delta) },
+                onSendQuickReaction = viewModel::sendQuickChatReaction,
                 onRetry = {
                     viewModel.openChannel(
                         channel = activePlayback.channel,
@@ -74,8 +77,12 @@ fun StreamHubTvApp(
                 },
                 onClose = viewModel::closePlayer,
             ),
-            httpClient = httpClient,
-            networkReconnectEvents = viewModel.networkReconnectEvents,
+            hooks = PlayerRuntimeHooks(
+                httpClient = httpClient,
+                networkReconnectEvents = viewModel.networkReconnectEvents,
+                remotePlayerActions = viewModel.remotePlayerActions,
+                toastMessageFlow = viewModel.playerToastMessage,
+            ),
             modifier = modifier,
         )
         return
@@ -156,7 +163,7 @@ private fun StreamHubDestinationContent(
                 settings = state.settings,
                 companion = state.companion,
                 otaState = otaState,
-                currentVersionName = viewModel.otaUpdater?.currentVersionName ?: "0.7.0",
+                currentVersionName = viewModel.otaUpdater?.currentVersionName ?: "0.8.0",
                 callbacks = SettingsCallbacks(
                     onCycleEmoteMode = viewModel::cycleEmotePerformanceMode,
                     onCycleBufferProfile = viewModel::cycleBufferProfile,
@@ -168,6 +175,8 @@ private fun StreamHubDestinationContent(
                     onToggleTunneledPlayback = viewModel::toggleTunneledPlayback,
                     onCycleAudioBoost = viewModel::cycleAudioBoostDb,
                     onToggleClockOverlay = viewModel::toggleClockOverlay,
+                    onToggleHideChatBots = viewModel::toggleHideChatBots,
+                    onToggleHideChatCommands = viewModel::toggleHideChatCommands,
                     onToggleCompanionServer = viewModel::toggleCompanionServer,
                     onCheckOtaUpdate = viewModel::checkForOtaUpdate,
                     onDownloadOtaUpdate = viewModel::downloadOtaUpdate,

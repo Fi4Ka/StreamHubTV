@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -37,8 +39,47 @@ import tv.streamhub.core.domain.model.PlayerBufferProfile
 import tv.streamhub.core.player.PlayerStatsSnapshot
 
 private val SLEEP_TIMER_PRESETS_MIN = listOf(0, 15, 30, 60, 90)
+private val DEFAULT_QUICK_REACTIONS = listOf("GG", "F", "🔥", "+", "Привет!", "Хаха")
 private const val SECONDS_PER_MINUTE = 60
 private const val CLOCK_REFRESH_MS = 15_000L
+
+@Composable
+internal fun QuickReactionBar(
+    emoteCodes: List<String>,
+    onSendReaction: (String) -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val chips = remember(emoteCodes) {
+        (DEFAULT_QUICK_REACTIONS + emoteCodes.take(8)).distinct()
+    }
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(Color(0xE6161B22), RoundedCornerShape(10.dp))
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = "Быстрая отправка в чат с пульта (OK)",
+            color = Color(0xFFB4C0CE),
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+        )
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(chips) { label ->
+                Button(onClick = { onSendReaction(label) }) {
+                    Text(text = label)
+                }
+            }
+            item {
+                Button(onClick = onDismiss) {
+                    Text(text = "Скрыть")
+                }
+            }
+        }
+    }
+}
 
 internal fun nextSleepTimerSeconds(currentRemainingSec: Int): Int {
     val currentMinutes = if (currentRemainingSec <= 0) {
