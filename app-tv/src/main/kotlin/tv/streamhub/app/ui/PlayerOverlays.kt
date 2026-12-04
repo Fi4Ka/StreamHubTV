@@ -1,0 +1,214 @@
+package tv.streamhub.app.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.tv.material3.Button
+import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.Text
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.delay
+import tv.streamhub.core.domain.model.PlayerBufferProfile
+import tv.streamhub.core.player.PlayerStatsSnapshot
+
+private val SLEEP_TIMER_PRESETS_MIN = listOf(0, 15, 30, 60, 90)
+private const val SECONDS_PER_MINUTE = 60
+private const val CLOCK_REFRESH_MS = 15_000L
+
+internal fun nextSleepTimerSeconds(currentRemainingSec: Int): Int {
+    val currentMinutes = if (currentRemainingSec <= 0) {
+        0
+    } else {
+        (currentRemainingSec + SECONDS_PER_MINUTE - 1) / SECONDS_PER_MINUTE
+    }
+    val nextMinutes = SLEEP_TIMER_PRESETS_MIN.firstOrNull { it > currentMinutes } ?: 0
+    return nextMinutes * SECONDS_PER_MINUTE
+}
+
+internal fun formatSleepCountdown(remainingSec: Int): String {
+    val clamped = remainingSec.coerceAtLeast(0)
+    val mins = clamped / SECONDS_PER_MINUTE
+    val secs = clamped % SECONDS_PER_MINUTE
+    return String.format(Locale.US, "%02d:%02d", mins, secs)
+}
+
+@Composable
+internal fun StatsForNerdsOverlay(
+    stats: PlayerStatsSnapshot,
+    bufferProfile: PlayerBufferProfile,
+    sourceLabel: String,
+    autoFrameRateEnabled: Boolean,
+    appliedDisplayHz: Float?,
+    modifier: Modifier = Modifier,
+) {
+    val afrText = when {
+        !autoFrameRateEnabled -> "OFF"
+        appliedDisplayHz != null -> "${String.format(Locale.US, "%.2f", appliedDisplayHz)} Hz (AFR)"
+        else -> "AUTO"
+    }
+    Column(
+        modifier = modifier
+            .width(300.dp)
+            .background(Color(0xCC0D1117), RoundedCornerShape(10.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = "STATS FOR NERDS",
+            color = Color(0xFF53FC18),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            fontFamily = FontFamily.Monospace,
+        )
+        StatLine("State", stats.playbackStateLabel)
+        StatLine("Source", sourceLabel.ifBlank { "—" })
+        StatLine("Video", "${stats.resolution} @ ${stats.fps}")
+        StatLine("AFR", afrText)
+        StatLine("Bitrate", if (stats.videoBitrateKbps > 0) "${stats.videoBitrateKbps} kbps" else "—")
+        StatLine("Codecs", "${stats.videoCodec} / ${stats.audioCodec}")
+        StatLine("Dropped", "${stats.droppedFrames} frames")
+        StatLine("Buffer", "${stats.bufferedMs} ms (${bufferProfile.name})")
+        val latencyLabel = stats.liveLatencyMs?.let {
+            String.format(Locale.US, "%.1f s", it / 1_000f)
+        } ?: "—"
+        StatLine("Latency", latencyLabel)
+    }
+}
+
+@Composable
+internal fun PlayerTopRightBadges(
+    showClock: Boolean,
+    sleepRemainingSec: Int,
+    modifier: Modifier = Modifier,
+) {
+    var clockText by remember { mutableStateOf("") }
+    LaunchedEffect(showClock) {
+        if (!showClock) return@LaunchedEffect
+        val formatter = SimpleDateFormat("HH:mm", Locale.getDefault())
+        while (true) {
+            clockText = formatter.format(Date())
+            delay(CLOCK_REFRESH_MS)
+        }
+    }
+
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (sleepRemainingSec > 0) {
+            PlayerStatusBadge(text = "Сон ${formatSleepCountdown(sleepRemainingSec)}")
+        }
+        if (showClock && clockText.isNotEmpty()) {
+            PlayerStatusBadge(text = clockText)
+        }
+    }
+}
+
+@Composable
+private fun StatLine(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = label,
+            color = Color(0xFF8B949E),
+            fontSize = 12.sp,
+            fontFamily = FontFamily.Monospace,
+        )
+        Text(
+            text = value,
+            color = Color(0xFFF0F6FC),
+            fontSize = 12.sp,
+            fontFamily = FontFamily.Monospace,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+internal fun PlayerStatusBadge(text: String, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .background(Color(0xCC0D1117), RoundedCornerShape(10.dp))
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+    ) {
+        Text(
+            text = text,
+            color = Color.White,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Medium,
+        )
+    }
+}
+
+@Composable
+internal fun PlayerErrorOverlay(
+    message: String,
+    onRetry: () -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val retryFocus = remember { FocusRequester() }
+    LaunchedEffect(message) {
+        runCatching { retryFocus.requestFocus() }
+    }
+
+    Column(
+        modifier = modifier
+            .background(Color(0xE6161B22), RoundedCornerShape(14.dp))
+            .padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = "Не удалось запустить трансляцию",
+            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Bold,
+        )
+        Text(
+            text = message,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 14.sp,
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Button(
+                onClick = onRetry,
+                modifier = Modifier.focusRequester(retryFocus),
+            ) {
+                Text(text = "Повторить")
+            }
+            Button(onClick = onClose) {
+                Text(text = "Назад")
+            }
+        }
+    }
+}

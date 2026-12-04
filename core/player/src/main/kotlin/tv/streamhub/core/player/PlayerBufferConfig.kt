@@ -2,9 +2,11 @@ package tv.streamhub.core.player
 
 import android.content.Context
 import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.LoadControl
 import tv.streamhub.core.domain.model.PlayerBufferProfile
@@ -65,6 +67,17 @@ object PlayerBufferConfig {
             .setPrioritizeTimeOverSizeThresholds(params.targetBufferBytes == C.LENGTH_UNSET)
             .build()
     }
+    fun liveTargetOffsetMsFor(profile: PlayerBufferProfile): Long = when (profile) {
+        PlayerBufferProfile.LOW_LATENCY -> LIVE_OFFSET_LOW_LATENCY_MS
+        PlayerBufferProfile.BALANCED -> LIVE_OFFSET_BALANCED_MS
+        PlayerBufferProfile.LOW_RAM_1_5GB -> LIVE_OFFSET_LOW_RAM_MS
+    }
+
+    const val LIVE_OFFSET_LOW_LATENCY_MS: Long = 2_500L
+    const val LIVE_OFFSET_BALANCED_MS: Long = 5_000L
+    const val LIVE_OFFSET_LOW_RAM_MS: Long = 6_000L
+    const val LIVE_CATCHUP_MIN_SPEED: Float = 0.97f
+    const val LIVE_CATCHUP_MAX_SPEED: Float = 1.04f
 }
 
 object StreamPlayerFactory {
@@ -72,7 +85,18 @@ object StreamPlayerFactory {
     fun create(
         context: Context,
         profile: PlayerBufferProfile = PlayerBufferProfile.BALANCED,
-    ): ExoPlayer = ExoPlayer.Builder(context)
-        .setLoadControl(PlayerBufferConfig.createLoadControl(profile))
-        .build()
+    ): ExoPlayer {
+        val renderersFactory = DefaultRenderersFactory(context.applicationContext)
+            .setEnableDecoderFallback(true)
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+        return ExoPlayer.Builder(context, renderersFactory)
+            .setLoadControl(PlayerBufferConfig.createLoadControl(profile))
+            .setAudioAttributes(audioAttributes, true)
+            .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .build()
+    }
 }

@@ -414,6 +414,52 @@ class StreamHubViewModelTest {
         assertEquals("1.2M", formatViewerCount(1_230_000))
     }
 
+    @Test
+    fun `resolveNextZappedStream wraps around forward and backward`() {
+        val streams = listOf(
+            sampleStream(Platform.VK_VIDEO, "ch1", 100),
+            sampleStream(Platform.TWITCH, "ch2", 200),
+            sampleStream(Platform.KICK, "ch3", 300),
+        )
+        assertEquals("ch2", resolveNextZappedStream(streams, streams[0].channel.compositeKey, 1)?.channel?.id)
+        assertEquals("ch1", resolveNextZappedStream(streams, streams[2].channel.compositeKey, 1)?.channel?.id)
+        assertEquals("ch3", resolveNextZappedStream(streams, streams[0].channel.compositeKey, -1)?.channel?.id)
+        assertNull(resolveNextZappedStream(listOf(streams[0]), streams[0].channel.compositeKey, 1))
+    }
+
+    @Test
+    fun `sleep timer presets cycle and format countdown cleanly`() {
+        assertEquals(15 * 60, nextSleepTimerSeconds(0))
+        assertEquals(30 * 60, nextSleepTimerSeconds(15 * 60))
+        assertEquals(60 * 60, nextSleepTimerSeconds(30 * 60))
+        assertEquals(90 * 60, nextSleepTimerSeconds(60 * 60))
+        assertEquals(0, nextSleepTimerSeconds(90 * 60))
+        assertEquals("05:09", formatSleepCountdown(309))
+    }
+
+    @Test
+    fun `audio boost, tunneled playback and clock toggles update settings reactively`() = runTest {
+        val fakeSettings = FakeSettingsRepository()
+        val viewModel = StreamHubViewModel(
+            favoritesRepository = FakeFavoritesRepository(),
+            settingsRepository = fakeSettings,
+            providers = emptyList(),
+        )
+        val collectorJob = backgroundScope.launch { viewModel.uiState.collect() }
+        advanceUntilIdle()
+
+        viewModel.toggleTunneledPlayback()
+        viewModel.cycleAudioBoostDb()
+        viewModel.toggleClockOverlay()
+        advanceUntilIdle()
+
+        assertTrue(viewModel.uiState.value.settings.tunneledPlaybackEnabled)
+        assertEquals(3, viewModel.uiState.value.settings.audioBoostDb)
+        assertTrue(viewModel.uiState.value.settings.showClockOverlay)
+
+        collectorJob.cancel()
+    }
+
     private fun sampleStream(platform: Platform, id: String, viewers: Int): StreamInfo = StreamInfo(
         channel = Channel(
             id = id,
@@ -562,6 +608,10 @@ class StreamHubViewModelTest {
 
         override suspend fun setAutoFrameRateEnabled(enabled: Boolean) {
             state.value = state.value.copy(autoFrameRateEnabled = enabled)
+        }
+
+        override suspend fun updateSettings(settings: AppSettings) {
+            state.value = settings
         }
     }
 }

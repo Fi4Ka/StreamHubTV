@@ -103,10 +103,12 @@ object CompanionBackupCodec {
             .takeIf { it.isFinite() }
             ?.coerceIn(MIN_FONT_SCALE, MAX_FONT_SCALE)
             ?: DEFAULT_FONT_SCALE,
+        audioBoostDb = settings.audioBoostDb.coerceIn(0, MAX_AUDIO_BOOST_DB),
     )
 
     private const val MAX_IMPORTED_FAVORITES = 300
     private const val MAX_FAVORITE_DISPLAY_NAME_CHARS = 80
+    private const val MAX_AUDIO_BOOST_DB = 12
     private const val MIN_CHAT_OPACITY = 0.2f
     private const val MAX_CHAT_OPACITY = 1.0f
     private const val DEFAULT_CHAT_OPACITY = 0.72f

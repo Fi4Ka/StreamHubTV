@@ -34,4 +34,7 @@ data class AppSettings(
     val chatFontScale: Float = 1.0f,
     val showStatsForNerds: Boolean = false,
     val autoFrameRateEnabled: Boolean = false,
+    val tunneledPlaybackEnabled: Boolean = false,
+    val audioBoostDb: Int = 0,
+    val showClockOverlay: Boolean = false,
 )

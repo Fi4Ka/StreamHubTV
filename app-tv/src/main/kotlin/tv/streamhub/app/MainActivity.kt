@@ -31,6 +31,8 @@ class MainActivity : ComponentActivity() {
                                     providers = container.providers,
                                     emoteRegistry = container.emoteRegistry,
                                     companionController = container.companionController,
+                                    networkMonitor = container.networkMonitor,
+                                    otaUpdater = container.otaUpdater,
                                 ) as T
                             }
                         },

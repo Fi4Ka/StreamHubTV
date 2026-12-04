@@ -42,6 +42,9 @@ import androidx.tv.material3.Button
 import androidx.tv.material3.Card
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import java.io.File
+import tv.streamhub.app.system.OtaReleaseInfo
+import tv.streamhub.app.system.OtaUpdateUiState
 import tv.streamhub.core.domain.model.AppSettings
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.ChatDisplayMode
@@ -283,13 +286,21 @@ internal data class SettingsCallbacks(
     val onCycleChatFontScale: () -> Unit,
     val onToggleStatsForNerds: () -> Unit,
     val onToggleAutoFrameRate: () -> Unit,
+    val onToggleTunneledPlayback: () -> Unit,
+    val onCycleAudioBoost: () -> Unit,
+    val onToggleClockOverlay: () -> Unit,
     val onToggleCompanionServer: () -> Unit,
+    val onCheckOtaUpdate: () -> Unit,
+    val onDownloadOtaUpdate: (OtaReleaseInfo) -> Unit,
+    val onInstallOtaApk: (File) -> Unit,
 )
 
 @Composable
 internal fun SettingsScreen(
     settings: AppSettings,
     companion: CompanionServerState,
+    otaState: OtaUpdateUiState,
+    currentVersionName: String,
     callbacks: SettingsCallbacks,
 ) {
     LazyColumn(
@@ -310,10 +321,27 @@ internal fun SettingsScreen(
             )
         }
         settingsOptionItems(settings = settings, callbacks = callbacks)
+        item {
+            OtaUpdateCard(
+                otaState = otaState,
+                currentVersionName = currentVersionName,
+                onCheck = callbacks.onCheckOtaUpdate,
+                onDownload = callbacks.onDownloadOtaUpdate,
+                onInstall = callbacks.onInstallOtaApk,
+            )
+        }
     }
 }
 
 private fun androidx.compose.foundation.lazy.LazyListScope.settingsOptionItems(
+    settings: AppSettings,
+    callbacks: SettingsCallbacks,
+) {
+    chatAndEmoteSettingItems(settings = settings, callbacks = callbacks)
+    playerAndSystemSettingItems(settings = settings, callbacks = callbacks)
+}
+
+private fun androidx.compose.foundation.lazy.LazyListScope.chatAndEmoteSettingItems(
     settings: AppSettings,
     callbacks: SettingsCallbacks,
 ) {
@@ -326,17 +354,6 @@ private fun androidx.compose.foundation.lazy.LazyListScope.settingsOptionItems(
                 EmotePerformanceMode.DISABLED -> "Отключены"
             },
             onClick = callbacks.onCycleEmoteMode,
-        )
-    }
-    item {
-        SettingActionCard(
-            title = "Профиль буфера ExoPlayer (Media3)",
-            value = when (settings.bufferProfile) {
-                PlayerBufferProfile.LOW_RAM_1_5GB -> "Слабая приставка (1.5–2 ГБ ОЗУ)"
-                PlayerBufferProfile.BALANCED -> "Сбалансированный"
-                PlayerBufferProfile.LOW_LATENCY -> "Минимальная задержка"
-            },
-            onClick = callbacks.onCycleBufferProfile,
         )
     }
     item {
@@ -364,6 +381,23 @@ private fun androidx.compose.foundation.lazy.LazyListScope.settingsOptionItems(
             onClick = callbacks.onCycleChatFontScale,
         )
     }
+}
+
+private fun androidx.compose.foundation.lazy.LazyListScope.playerAndSystemSettingItems(
+    settings: AppSettings,
+    callbacks: SettingsCallbacks,
+) {
+    item {
+        SettingActionCard(
+            title = "Профиль буфера ExoPlayer (Media3)",
+            value = when (settings.bufferProfile) {
+                PlayerBufferProfile.LOW_RAM_1_5GB -> "Слабая приставка (1.5–2 ГБ ОЗУ)"
+                PlayerBufferProfile.BALANCED -> "Сбалансированный"
+                PlayerBufferProfile.LOW_LATENCY -> "Минимальная задержка"
+            },
+            onClick = callbacks.onCycleBufferProfile,
+        )
+    }
     item {
         SettingActionCard(
             title = "Статистика кадров (Stats for Nerds)",
@@ -374,13 +408,131 @@ private fun androidx.compose.foundation.lazy.LazyListScope.settingsOptionItems(
     item {
         SettingActionCard(
             title = "Автофреймрейт (AFR)",
-            value = if (settings.autoFrameRateEnabled) {
-                "Включён (подстройка Гц ТВ)"
-            } else {
-                "Выключен"
-            },
+            value = if (settings.autoFrameRateEnabled) "Включён (подстройка Гц ТВ)" else "Выключен",
             onClick = callbacks.onToggleAutoFrameRate,
         )
+    }
+    item {
+        SettingActionCard(
+            title = "Усиление громкости (LoudnessEnhancer)",
+            value = if (settings.audioBoostDb > 0) "+${settings.audioBoostDb} дБ" else "Выключено (0 дБ)",
+            onClick = callbacks.onCycleAudioBoost,
+        )
+    }
+    item {
+        SettingActionCard(
+            title = "Туннельный вывод видео (Tunneled Playback)",
+            value = if (settings.tunneledPlaybackEnabled) "Включён (экономия CPU / 4K)" else "Выключен (совместимость)",
+            onClick = callbacks.onToggleTunneledPlayback,
+        )
+    }
+    item {
+        SettingActionCard(
+            title = "Часы поверх видеоплеера",
+            value = if (settings.showClockOverlay) "Включены" else "Выключены",
+            onClick = callbacks.onToggleClockOverlay,
+        )
+    }
+}
+
+private data class OtaCardPresentation(
+    val statusText: String,
+    val actionLabel: String,
+    val isError: Boolean,
+    val onAction: () -> Unit,
+)
+
+private fun buildOtaCardPresentation(
+    otaState: OtaUpdateUiState,
+    currentVersionName: String,
+    onCheck: () -> Unit,
+    onDownload: (OtaReleaseInfo) -> Unit,
+    onInstall: (File) -> Unit,
+): OtaCardPresentation = when (otaState) {
+    OtaUpdateUiState.Idle -> OtaCardPresentation(
+        statusText = "Текущая версия: v$currentVersionName • GitHub Releases (SHA-256)",
+        actionLabel = "Проверить обновления",
+        isError = false,
+        onAction = onCheck,
+    )
+    OtaUpdateUiState.Checking -> OtaCardPresentation(
+        statusText = "Проверка новых релизов на GitHub...",
+        actionLabel = "Проверка...",
+        isError = false,
+        onAction = {},
+    )
+    is OtaUpdateUiState.UpToDate -> OtaCardPresentation(
+        statusText = "Установлена актуальная версия v${otaState.currentVersion}",
+        actionLabel = "Проверить обновления",
+        isError = false,
+        onAction = onCheck,
+    )
+    is OtaUpdateUiState.Available -> OtaCardPresentation(
+        statusText = "Доступно обновление ${otaState.release.tagName} (${otaState.release.apkName})",
+        actionLabel = "Скачать ${otaState.release.tagName}",
+        isError = false,
+        onAction = { onDownload(otaState.release) },
+    )
+    is OtaUpdateUiState.Downloading -> OtaCardPresentation(
+        statusText = "Загрузка ${otaState.release.tagName}: ${otaState.progressPercent}%",
+        actionLabel = "Загрузка ${otaState.progressPercent}%...",
+        isError = false,
+        onAction = {},
+    )
+    is OtaUpdateUiState.ReadyToInstall -> OtaCardPresentation(
+        statusText = "APK ${otaState.release.tagName} проверен (SHA-256) и готов к установке",
+        actionLabel = "Установить APK",
+        isError = false,
+        onAction = { onInstall(otaState.apkFile) },
+    )
+    is OtaUpdateUiState.Error -> OtaCardPresentation(
+        statusText = otaState.message,
+        actionLabel = "Повторить",
+        isError = true,
+        onAction = onCheck,
+    )
+}
+
+@Composable
+private fun OtaUpdateCard(
+    otaState: OtaUpdateUiState,
+    currentVersionName: String,
+    onCheck: () -> Unit,
+    onDownload: (OtaReleaseInfo) -> Unit,
+    onInstall: (File) -> Unit,
+) {
+    val ui = buildOtaCardPresentation(otaState, currentVersionName, onCheck, onDownload, onInstall)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp))
+            .padding(20.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = "Обновление приложения (GitHub OTA)",
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = ui.statusText,
+                color = if (ui.isError) Color(0xFFFF6B6B) else MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 13.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(modifier = Modifier.width(16.dp))
+        Button(onClick = ui.onAction) {
+            Text(text = ui.actionLabel)
+        }
     }
 }
 

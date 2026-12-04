@@ -31,6 +31,7 @@ data class PlayerStatsSnapshot(
     val audioCodec: String = "—",
     val droppedFrames: Int = 0,
     val bufferedMs: Long = 0L,
+    val liveLatencyMs: Long? = null,
     val playbackStateLabel: String = "IDLE",
 )
 

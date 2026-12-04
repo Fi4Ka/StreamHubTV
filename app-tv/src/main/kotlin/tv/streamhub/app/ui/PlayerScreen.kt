@@ -11,14 +11,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -40,7 +38,6 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -52,16 +49,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
 import androidx.tv.material3.Button
-import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
-import java.util.Locale
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.SharedFlow
 import okhttp3.OkHttpClient
 import tv.streamhub.core.chatui.ChatOverlayPanel
 import tv.streamhub.core.domain.model.ChatDisplayMode
 import tv.streamhub.core.domain.model.PlayerBufferProfile
 import tv.streamhub.core.player.AutoFrameRateApplier
-import tv.streamhub.core.player.PlayerStatsSnapshot
 import tv.streamhub.core.player.PlayerUiState
 import tv.streamhub.core.player.StreamPlayerController
 
@@ -75,6 +70,10 @@ private data class PlayerControlsModel(
     val appliedDisplayHz: Float?,
     val bufferProfile: PlayerBufferProfile,
     val controlsVisible: Boolean,
+    val audioBoostDb: Int,
+    val showClockOverlay: Boolean,
+    val sleepTimerRemainingSec: Int,
+    val onCycleSleepTimer: () -> Unit,
 )
 
 private val RevealControlsKeys = setOf(
@@ -95,6 +94,7 @@ fun PlayerScreen(
     callbacks: PlayerScreenCallbacks,
     modifier: Modifier = Modifier,
     httpClient: OkHttpClient? = null,
+    networkReconnectEvents: SharedFlow<Unit>? = null,
 ) {
     val context = LocalContext.current
     val settings = chat.settings
@@ -108,29 +108,29 @@ fun PlayerScreen(
     val activityWindow = remember(context) { context.findActivity()?.window }
     val afrApplier = remember(activityWindow) { activityWindow?.let(::AutoFrameRateApplier) }
     var appliedDisplayHz by remember { mutableStateOf<Float?>(null) }
-
+    var sleepRemainingSec by remember { mutableIntStateOf(0) }
     var controlsVisible by remember { mutableStateOf(true) }
     var lastInteractionNonce by remember { mutableIntStateOf(0) }
     val primaryControlFocus = remember { FocusRequester() }
     val controlsModel = PlayerControlsModel(
-        playback = playback,
-        playerState = playerState,
-        isFavorite = isFavorite,
-        showStatsForNerds = settings.showStatsForNerds,
-        chatDisplayMode = settings.chatDisplayMode,
-        autoFrameRateEnabled = settings.autoFrameRateEnabled,
-        appliedDisplayHz = appliedDisplayHz,
-        bufferProfile = settings.bufferProfile,
-        controlsVisible = controlsVisible,
-    )
+        playback, playerState, isFavorite, settings.showStatsForNerds,
+        settings.chatDisplayMode, settings.autoFrameRateEnabled, appliedDisplayHz,
+        settings.bufferProfile, controlsVisible, settings.audioBoostDb,
+        settings.showClockOverlay, sleepRemainingSec,
+    ) { sleepRemainingSec = nextSleepTimerSeconds(sleepRemainingSec) }
 
-    BindAutoFrameRate(
-        afrApplier = afrApplier,
-        autoFrameRateEnabled = settings.autoFrameRateEnabled,
-        videoFrameRateRaw = playerState.stats.videoFrameRateRaw,
-        onAppliedHzChange = { appliedDisplayHz = it },
+    BindAutoFrameRate(afrApplier, settings.autoFrameRateEnabled, playerState.stats.videoFrameRateRaw) {
+        appliedDisplayHz = it
+    }
+    BindPlayerHardwareAndSleep(
+        controller = controller,
+        settings = settings,
+        hasError = (playback.errorMessage ?: playerState.errorMessage) != null,
+        networkReconnectEvents = networkReconnectEvents,
+        sleepRemainingSec = sleepRemainingSec,
+        onSleepTick = { sleepRemainingSec = it },
+        callbacks = callbacks,
     )
-
     BindPlayerLifecycle(
         controller = controller,
         controlsModel = controlsModel,
@@ -141,11 +141,7 @@ fun PlayerScreen(
     )
 
     BackHandler {
-        if (controlsVisible && playerState.isPlaying) {
-            controlsVisible = false
-        } else {
-            callbacks.onClose()
-        }
+        if (controlsVisible && playerState.isPlaying) controlsVisible = false else callbacks.onClose()
     }
 
     val rootModifier = modifier
@@ -153,14 +149,13 @@ fun PlayerScreen(
         .background(Color.Black)
         .focusable()
         .onPreviewKeyEvent { keyEvent ->
-            if (keyEvent.type == KeyEventType.KeyDown) {
-                lastInteractionNonce++
-            }
-            handleHiddenHudKey(
+            if (keyEvent.type == KeyEventType.KeyDown) lastInteractionNonce++
+            handlePlayerKeyEvent(
                 controlsVisible = controlsVisible,
                 keyEvent = keyEvent,
                 onRevealControls = { controlsVisible = true },
-                onCycleChatDisplayMode = callbacks.onCycleChatDisplayMode,
+                onTogglePlayPause = controller::togglePlayPause,
+                callbacks = callbacks,
             )
         }
 
@@ -255,25 +250,82 @@ private fun LiveChatPanelHost(
     )
 }
 
-private fun handleHiddenHudKey(
+private fun handlePlayerKeyEvent(
     controlsVisible: Boolean,
     keyEvent: androidx.compose.ui.input.key.KeyEvent,
     onRevealControls: () -> Unit,
-    onCycleChatDisplayMode: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    callbacks: PlayerScreenCallbacks,
 ): Boolean {
-    if (controlsVisible || keyEvent.type != KeyEventType.KeyDown) return false
+    if (keyEvent.type != KeyEventType.KeyDown) return false
+    val globalHandled = when (keyEvent.key) {
+        Key.ChannelUp -> {
+            callbacks.onZapChannel(1)
+            true
+        }
+        Key.ChannelDown -> {
+            callbacks.onZapChannel(-1)
+            true
+        }
+        Key.MediaPlayPause -> {
+            onTogglePlayPause()
+            true
+        }
+        Key.Info -> {
+            callbacks.onToggleStatsForNerds()
+            true
+        }
+        else -> false
+    }
+    if (globalHandled || controlsVisible) return globalHandled
     return when {
         keyEvent.key in RevealControlsKeys -> {
             onRevealControls()
             true
         }
-
         keyEvent.key == Key.DirectionRight -> {
-            onCycleChatDisplayMode()
+            callbacks.onCycleChatDisplayMode()
             true
         }
-
         else -> false
+    }
+}
+
+@Composable
+private fun BindPlayerHardwareAndSleep(
+    controller: StreamPlayerController,
+    settings: tv.streamhub.core.domain.model.AppSettings,
+    hasError: Boolean,
+    networkReconnectEvents: SharedFlow<Unit>?,
+    sleepRemainingSec: Int,
+    onSleepTick: (Int) -> Unit,
+    callbacks: PlayerScreenCallbacks,
+) {
+    LaunchedEffect(controller, settings.tunneledPlaybackEnabled) {
+        controller.setTunneledPlaybackEnabled(settings.tunneledPlaybackEnabled)
+    }
+    LaunchedEffect(controller, settings.audioBoostDb) {
+        controller.setAudioBoostDb(settings.audioBoostDb)
+    }
+    LaunchedEffect(networkReconnectEvents, hasError) {
+        if (networkReconnectEvents == null) return@LaunchedEffect
+        networkReconnectEvents.collect {
+            if (hasError) {
+                callbacks.onRetry()
+            }
+        }
+    }
+    val isSleepActive = sleepRemainingSec > 0
+    LaunchedEffect(isSleepActive) {
+        if (!isSleepActive) return@LaunchedEffect
+        var left = sleepRemainingSec
+        while (left > 0) {
+            delay(1_000L)
+            left -= 1
+            onSleepTick(left)
+        }
+        controller.pause()
+        callbacks.onClose()
     }
 }
 
@@ -299,6 +351,16 @@ private fun PlayerVideoContainer(
                 appliedDisplayHz = controlsModel.appliedDisplayHz,
                 modifier = Modifier
                     .align(Alignment.TopStart)
+                    .padding(24.dp),
+            )
+        }
+
+        if (controlsModel.showClockOverlay || controlsModel.sleepTimerRemainingSec > 0) {
+            PlayerTopRightBadges(
+                showClock = controlsModel.showClockOverlay,
+                sleepRemainingSec = controlsModel.sleepTimerRemainingSec,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
                     .padding(24.dp),
             )
         }
@@ -463,14 +525,6 @@ private fun PlayerControlsOverlay(
     onHideControls: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val playback = model.playback
-    val playerState = model.playerState
-    val isFavorite = model.isFavorite
-    val showStatsForNerds = model.showStatsForNerds
-    val activeQualityLabel = playerState.qualities
-        .firstOrNull { it.id == playerState.selectedQualityId }
-        ?.label ?: "Авто"
-
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -482,18 +536,43 @@ private fun PlayerControlsOverlay(
             .padding(horizontal = 36.dp, vertical = 28.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        PlayerChannelHeader(playback = playback)
+        PlayerChannelHeader(playback = model.playback)
+        PlayerHudButtonsRow(
+            model = model,
+            primaryControlFocus = primaryControlFocus,
+            controller = controller,
+            callbacks = callbacks,
+            onHideControls = onHideControls,
+        )
+    }
+}
 
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+@Composable
+private fun PlayerHudButtonsRow(
+    model: PlayerControlsModel,
+    primaryControlFocus: FocusRequester,
+    controller: StreamPlayerController,
+    callbacks: PlayerScreenCallbacks,
+    onHideControls: () -> Unit,
+) {
+    val playerState = model.playerState
+    val activeQualityLabel = playerState.qualities
+        .firstOrNull { it.id == playerState.selectedQualityId }
+        ?.label ?: "Авто"
+
+    LazyRow(
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        item {
             Button(
                 onClick = controller::togglePlayPause,
                 modifier = Modifier.focusRequester(primaryControlFocus),
             ) {
                 Text(text = if (playerState.isPlaying) "Пауза" else "Смотреть")
             }
+        }
+        item {
             Button(
                 onClick = {
                     val options = playerState.qualities
@@ -505,9 +584,13 @@ private fun PlayerControlsOverlay(
             ) {
                 Text(text = "Качество: $activeQualityLabel")
             }
+        }
+        item {
             Button(onClick = callbacks.onToggleFavorite) {
-                Text(text = if (isFavorite) "★ В избранном" else "☆ В избранное")
+                Text(text = if (model.isFavorite) "★ В избранном" else "☆ В избранное")
             }
+        }
+        item {
             Button(onClick = callbacks.onCycleChatDisplayMode) {
                 val chatModeLabel = when (model.chatDisplayMode) {
                     ChatDisplayMode.OVERLAY -> "Оверлей"
@@ -516,12 +599,34 @@ private fun PlayerControlsOverlay(
                 }
                 Text(text = "Чат: $chatModeLabel")
             }
-            Button(onClick = callbacks.onToggleStatsForNerds) {
-                Text(text = if (showStatsForNerds) "Stats: ВКЛ" else "Stats: ВЫКЛ")
+        }
+        item {
+            Button(onClick = callbacks.onCycleAudioBoost) {
+                val boostLabel = if (model.audioBoostDb > 0) "+${model.audioBoostDb} дБ" else "0 дБ"
+                Text(text = "Звук: $boostLabel")
             }
+        }
+        item {
+            Button(onClick = model.onCycleSleepTimer) {
+                val sleepLabel = if (model.sleepTimerRemainingSec > 0) {
+                    formatSleepCountdown(model.sleepTimerRemainingSec)
+                } else {
+                    "Выкл"
+                }
+                Text(text = "Сон: $sleepLabel")
+            }
+        }
+        item {
+            Button(onClick = callbacks.onToggleStatsForNerds) {
+                Text(text = if (model.showStatsForNerds) "Stats: ВКЛ" else "Stats: ВЫКЛ")
+            }
+        }
+        item {
             Button(onClick = onHideControls) {
                 Text(text = "Скрыть HUD")
             }
+        }
+        item {
             Button(onClick = callbacks.onClose) {
                 Text(text = "Выйти")
             }
@@ -559,126 +664,4 @@ private fun PlayerChannelHeader(playback: ActivePlaybackState) {
         fontSize = 16.sp,
         maxLines = 1,
     )
-}
-
-@Composable
-private fun StatsForNerdsOverlay(
-    stats: PlayerStatsSnapshot,
-    bufferProfile: PlayerBufferProfile,
-    sourceLabel: String,
-    autoFrameRateEnabled: Boolean,
-    appliedDisplayHz: Float?,
-    modifier: Modifier = Modifier,
-) {
-    val afrText = when {
-        !autoFrameRateEnabled -> "OFF"
-        appliedDisplayHz != null -> "${String.format(Locale.US, "%.2f", appliedDisplayHz)} Hz (AFR)"
-        else -> "AUTO"
-    }
-    Column(
-        modifier = modifier
-            .width(300.dp)
-            .background(Color(0xCC0D1117), RoundedCornerShape(10.dp))
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Text(
-            text = "STATS FOR NERDS",
-            color = Color(0xFF53FC18),
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
-            fontFamily = FontFamily.Monospace,
-        )
-        StatLine("State", stats.playbackStateLabel)
-        StatLine("Source", sourceLabel.ifBlank { "—" })
-        StatLine("Video", "${stats.resolution} @ ${stats.fps}")
-        StatLine("AFR", afrText)
-        StatLine("Bitrate", if (stats.videoBitrateKbps > 0) "${stats.videoBitrateKbps} kbps" else "—")
-        StatLine("Codecs", "${stats.videoCodec} / ${stats.audioCodec}")
-        StatLine("Dropped", "${stats.droppedFrames} frames")
-        StatLine("Buffer", "${stats.bufferedMs} ms (${bufferProfile.name})")
-    }
-}
-
-@Composable
-private fun StatLine(label: String, value: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(
-            text = label,
-            color = Color(0xFF8B949E),
-            fontSize = 12.sp,
-            fontFamily = FontFamily.Monospace,
-        )
-        Text(
-            text = value,
-            color = Color(0xFFF0F6FC),
-            fontSize = 12.sp,
-            fontFamily = FontFamily.Monospace,
-            maxLines = 1,
-        )
-    }
-}
-
-@Composable
-private fun PlayerStatusBadge(text: String, modifier: Modifier = Modifier) {
-    Box(
-        modifier = modifier
-            .background(Color(0xCC0D1117), RoundedCornerShape(10.dp))
-            .padding(horizontal = 20.dp, vertical = 12.dp),
-    ) {
-        Text(
-            text = text,
-            color = Color.White,
-            fontSize = 16.sp,
-            fontWeight = FontWeight.Medium,
-        )
-    }
-}
-
-@Composable
-private fun PlayerErrorOverlay(
-    message: String,
-    onRetry: () -> Unit,
-    onClose: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val retryFocus = remember { FocusRequester() }
-    LaunchedEffect(message) {
-        runCatching { retryFocus.requestFocus() }
-    }
-
-    Column(
-        modifier = modifier
-            .background(Color(0xE6161B22), RoundedCornerShape(14.dp))
-            .padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text(
-            text = "Не удалось запустить трансляцию",
-            color = MaterialTheme.colorScheme.onSurface,
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Bold,
-        )
-        Text(
-            text = message,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 14.sp,
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Button(
-                onClick = onRetry,
-                modifier = Modifier.focusRequester(retryFocus),
-            ) {
-                Text(text = "Повторить")
-            }
-            Button(onClick = onClose) {
-                Text(text = "Назад")
-            }
-        }
-    }
 }

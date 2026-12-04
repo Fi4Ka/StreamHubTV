@@ -8,6 +8,8 @@ import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import okhttp3.OkHttpClient
+import tv.streamhub.app.system.GitHubReleaseUpdater
+import tv.streamhub.app.system.NetworkConnectivityMonitor
 import tv.streamhub.core.chatui.ChatEmoteImageLoaders
 import tv.streamhub.core.domain.provider.StreamPlatformProvider
 import tv.streamhub.core.domain.repository.FavoritesRepository
@@ -47,6 +49,16 @@ class AppContainer(application: Application) {
         VkVideoLiveProvider(httpClient = sharedHttpClient),
         TwitchProvider(httpClient = sharedHttpClient),
         KickProvider(httpClient = sharedHttpClient),
+    )
+
+    val networkMonitor: NetworkConnectivityMonitor = NetworkConnectivityMonitor(application)
+
+    val otaUpdater: GitHubReleaseUpdater = GitHubReleaseUpdater(
+        httpClient = sharedHttpClient,
+        cacheDir = application.cacheDir,
+        currentVersionName = runCatching {
+            application.packageManager.getPackageInfo(application.packageName, 0).versionName
+        }.getOrNull() ?: "0.7.0",
     )
 
     val companionController: CompanionServerController = CompanionServerController(

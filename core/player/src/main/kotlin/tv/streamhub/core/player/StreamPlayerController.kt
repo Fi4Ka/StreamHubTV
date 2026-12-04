@@ -17,6 +17,8 @@ import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.session.MediaSession
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -43,10 +45,16 @@ private data class QualityVariantKey(
 @OptIn(UnstableApi::class)
 class StreamPlayerController(
     context: Context,
-    bufferProfile: PlayerBufferProfile = PlayerBufferProfile.BALANCED,
+    private val bufferProfile: PlayerBufferProfile = PlayerBufferProfile.BALANCED,
     private val okHttpClient: OkHttpClient? = null,
 ) {
     val exoPlayer: ExoPlayer = StreamPlayerFactory.create(context, bufferProfile)
+    private val mediaSession: MediaSession? = runCatching {
+        MediaSession.Builder(context.applicationContext, exoPlayer)
+            .setId("streamhub_tv_${System.nanoTime()}")
+            .build()
+    }.getOrNull()
+    private val audioBoostController = AudioBoostController()
 
     private val mutableUiState = MutableStateFlow(PlayerUiState())
     val uiState: StateFlow<PlayerUiState> = mutableUiState.asStateFlow()
@@ -114,6 +122,13 @@ class StreamPlayerController(
             elapsedMs: Long,
         ) {
             totalDroppedFrames += droppedFrames
+        }
+
+        override fun onAudioSessionIdChanged(
+            eventTime: AnalyticsListener.EventTime,
+            audioSessionId: Int,
+        ) {
+            audioBoostController.onAudioSessionIdChanged(audioSessionId)
         }
 
         override fun onVideoInputFormatChanged(
@@ -189,6 +204,19 @@ class StreamPlayerController(
         mutableUiState.update { it.copy(selectedQualityId = chosen.id) }
     }
 
+    fun setTunneledPlaybackEnabled(enabled: Boolean) {
+        val selector = exoPlayer.trackSelector as? DefaultTrackSelector ?: return
+        if (selector.parameters.tunnelingEnabled != enabled) {
+            selector.parameters = selector.buildUponParameters()
+                .setTunnelingEnabled(enabled)
+                .build()
+        }
+    }
+
+    fun setAudioBoostDb(boostDb: Int) {
+        audioBoostController.setBoostDb(exoPlayer.audioSessionId, boostDb)
+    }
+
     fun refreshStats() {
         mutableUiState.update { it.copy(stats = buildStatsSnapshot()) }
     }
@@ -198,6 +226,8 @@ class StreamPlayerController(
     }
 
     fun release() {
+        audioBoostController.release()
+        runCatching { mediaSession?.release() }
         exoPlayer.removeListener(playerListener)
         exoPlayer.removeAnalyticsListener(analyticsListener)
         exoPlayer.release()
@@ -240,7 +270,22 @@ class StreamPlayerController(
                 }
         }
 
-        val mediaItem = MediaItem.fromUri(source.url)
+        val baseTargetMs = PlayerBufferConfig.liveTargetOffsetMsFor(bufferProfile)
+        val targetOffsetMs = if (source.isLowLatency) {
+            baseTargetMs
+        } else {
+            baseTargetMs.coerceAtLeast(PlayerBufferConfig.LIVE_OFFSET_BALANCED_MS)
+        }
+        val mediaItem = MediaItem.Builder()
+            .setUri(source.url)
+            .setLiveConfiguration(
+                MediaItem.LiveConfiguration.Builder()
+                    .setTargetOffsetMs(targetOffsetMs)
+                    .setMinPlaybackSpeed(PlayerBufferConfig.LIVE_CATCHUP_MIN_SPEED)
+                    .setMaxPlaybackSpeed(PlayerBufferConfig.LIVE_CATCHUP_MAX_SPEED)
+                    .build(),
+            )
+            .build()
         return when (source.protocol) {
             StreamProtocol.HLS -> HlsMediaSource.Factory(dataSourceFactory)
                 .setAllowChunklessPreparation(true)
@@ -335,6 +380,7 @@ class StreamPlayerController(
         val audio = exoPlayer.audioFormat
         val rawFrameRate = (video?.frameRate ?: 0f).takeIf { it.isFinite() && it > 0f } ?: 0f
         val bufferedMs = (exoPlayer.bufferedPosition - exoPlayer.currentPosition).coerceAtLeast(0L)
+        val liveLatencyMs = exoPlayer.currentLiveOffset.takeIf { it != C.TIME_UNSET && it >= 0L }
         return PlayerStatsSnapshot(
             resolution = formatResolution(video?.width ?: 0, video?.height ?: 0),
             fps = formatFps(rawFrameRate),
@@ -344,6 +390,7 @@ class StreamPlayerController(
             audioCodec = audio?.codecs ?: audio?.sampleMimeType ?: "—",
             droppedFrames = totalDroppedFrames,
             bufferedMs = bufferedMs,
+            liveLatencyMs = liveLatencyMs,
             playbackStateLabel = playbackStateLabel(exoPlayer.playbackState, exoPlayer.isPlaying),
         )
     }

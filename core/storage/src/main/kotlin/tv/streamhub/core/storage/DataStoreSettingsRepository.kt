@@ -28,25 +28,28 @@ class DataStoreSettingsRepository(
 
     override fun observeSettings(): Flow<AppSettings> =
         context.streamHubSettingsDataStore.data.map { prefs ->
-            val defaults = defaultSettings()
-            AppSettings(
-                emotePerformanceMode = prefs[KEY_EMOTE_MODE]
-                    ?.let { runCatching { EmotePerformanceMode.valueOf(it) }.getOrNull() }
-                    ?: defaults.emotePerformanceMode,
-                maxEmoteFps = prefs[KEY_MAX_EMOTE_FPS] ?: defaults.maxEmoteFps,
-                bufferProfile = prefs[KEY_BUFFER_PROFILE]
-                    ?.let { runCatching { PlayerBufferProfile.valueOf(it) }.getOrNull() }
-                    ?: defaults.bufferProfile,
-                chatOverlayEnabled = prefs[KEY_CHAT_OVERLAY] ?: defaults.chatOverlayEnabled,
-                chatDisplayMode = prefs[KEY_CHAT_DISPLAY_MODE]
-                    ?.let { runCatching { ChatDisplayMode.valueOf(it) }.getOrNull() }
-                    ?: defaults.chatDisplayMode,
-                chatOverlayOpacity = prefs[KEY_CHAT_OPACITY] ?: defaults.chatOverlayOpacity,
-                chatFontScale = prefs[KEY_CHAT_FONT_SCALE] ?: defaults.chatFontScale,
-                showStatsForNerds = prefs[KEY_STATS_FOR_NERDS] ?: defaults.showStatsForNerds,
-                autoFrameRateEnabled = prefs[KEY_AUTO_FRAME_RATE] ?: defaults.autoFrameRateEnabled,
-            )
+            mapPreferencesToSettings(prefs, defaultSettings())
         }
+
+    private fun mapPreferencesToSettings(prefs: Preferences, defaults: AppSettings): AppSettings = AppSettings(
+        emotePerformanceMode = prefs.readEnumOrDefault(KEY_EMOTE_MODE, defaults.emotePerformanceMode),
+        maxEmoteFps = prefs[KEY_MAX_EMOTE_FPS] ?: defaults.maxEmoteFps,
+        bufferProfile = prefs.readEnumOrDefault(KEY_BUFFER_PROFILE, defaults.bufferProfile),
+        chatOverlayEnabled = prefs[KEY_CHAT_OVERLAY] ?: defaults.chatOverlayEnabled,
+        chatDisplayMode = prefs.readEnumOrDefault(KEY_CHAT_DISPLAY_MODE, defaults.chatDisplayMode),
+        chatOverlayOpacity = prefs[KEY_CHAT_OPACITY] ?: defaults.chatOverlayOpacity,
+        chatFontScale = prefs[KEY_CHAT_FONT_SCALE] ?: defaults.chatFontScale,
+        showStatsForNerds = prefs[KEY_STATS_FOR_NERDS] ?: defaults.showStatsForNerds,
+        autoFrameRateEnabled = prefs[KEY_AUTO_FRAME_RATE] ?: defaults.autoFrameRateEnabled,
+        tunneledPlaybackEnabled = prefs[KEY_TUNNELED_PLAYBACK] ?: defaults.tunneledPlaybackEnabled,
+        audioBoostDb = (prefs[KEY_AUDIO_BOOST_DB] ?: defaults.audioBoostDb).coerceIn(0, MAX_AUDIO_BOOST_DB),
+        showClockOverlay = prefs[KEY_SHOW_CLOCK] ?: defaults.showClockOverlay,
+    )
+
+    private inline fun <reified T : Enum<T>> Preferences.readEnumOrDefault(
+        key: Preferences.Key<String>,
+        fallback: T,
+    ): T = this[key]?.let { runCatching { enumValueOf<T>(it) }.getOrNull() } ?: fallback
 
     override suspend fun setEmotePerformanceMode(mode: EmotePerformanceMode) {
         context.streamHubSettingsDataStore.edit { it[KEY_EMOTE_MODE] = mode.name }
@@ -94,6 +97,9 @@ class DataStoreSettingsRepository(
             prefs[KEY_CHAT_FONT_SCALE] = settings.chatFontScale.coerceIn(0.8f, 1.5f)
             prefs[KEY_STATS_FOR_NERDS] = settings.showStatsForNerds
             prefs[KEY_AUTO_FRAME_RATE] = settings.autoFrameRateEnabled
+            prefs[KEY_TUNNELED_PLAYBACK] = settings.tunneledPlaybackEnabled
+            prefs[KEY_AUDIO_BOOST_DB] = settings.audioBoostDb.coerceIn(0, MAX_AUDIO_BOOST_DB)
+            prefs[KEY_SHOW_CLOCK] = settings.showClockOverlay
         }
     }
 
@@ -117,6 +123,7 @@ class DataStoreSettingsRepository(
 
     private companion object {
         const val LOW_RAM_THRESHOLD_BYTES = 2_350_000_000L
+        const val MAX_AUDIO_BOOST_DB = 12
         val KEY_EMOTE_MODE = stringPreferencesKey("emote_mode")
         val KEY_MAX_EMOTE_FPS = intPreferencesKey("max_emote_fps")
         val KEY_BUFFER_PROFILE = stringPreferencesKey("buffer_profile")
@@ -126,5 +133,8 @@ class DataStoreSettingsRepository(
         val KEY_CHAT_FONT_SCALE = floatPreferencesKey("chat_font_scale")
         val KEY_STATS_FOR_NERDS = booleanPreferencesKey("stats_for_nerds")
         val KEY_AUTO_FRAME_RATE = booleanPreferencesKey("auto_frame_rate")
+        val KEY_TUNNELED_PLAYBACK = booleanPreferencesKey("tunneled_playback")
+        val KEY_AUDIO_BOOST_DB = intPreferencesKey("audio_boost_db")
+        val KEY_SHOW_CLOCK = booleanPreferencesKey("show_clock_overlay")
     }
 }

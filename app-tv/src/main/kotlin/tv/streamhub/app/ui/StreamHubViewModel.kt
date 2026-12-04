@@ -10,9 +10,12 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel as CoroutineChannel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
@@ -21,6 +24,10 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
+import tv.streamhub.app.system.GitHubReleaseUpdater
+import tv.streamhub.app.system.NetworkConnectivityMonitor
+import tv.streamhub.app.system.OtaReleaseInfo
+import tv.streamhub.app.system.OtaUpdateUiState
 import tv.streamhub.core.domain.model.AppSettings
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.ChatDisplayMode
@@ -68,6 +75,8 @@ data class PlayerScreenCallbacks(
     val onToggleFavorite: () -> Unit,
     val onToggleStatsForNerds: () -> Unit,
     val onCycleChatDisplayMode: () -> Unit = {},
+    val onCycleAudioBoost: () -> Unit = {},
+    val onZapChannel: (Int) -> Unit = {},
     val onRetry: () -> Unit,
     val onClose: () -> Unit,
 )
@@ -108,12 +117,15 @@ class StreamHubViewModel(
     private val providers: List<StreamPlatformProvider>,
     internal val emoteRegistry: EmoteRegistry = InMemoryEmoteRegistry(),
     private val companionController: CompanionServerController? = null,
+    private val networkMonitor: NetworkConnectivityMonitor? = null,
+    internal val otaUpdater: GitHubReleaseUpdater? = null,
 ) : ViewModel() {
 
     private var chatJob: Job? = null
     private var resolveSourcesJob: Job? = null
     private var refreshJob: Job? = null
     private var searchJob: Job? = null
+    internal var otaJob: Job? = null
 
     private val selectedDestination = MutableStateFlow(TvDestination.LIVE)
     private val selectedHomePlatform = MutableStateFlow<Platform?>(null)
@@ -122,6 +134,14 @@ class StreamHubViewModel(
     private val activePlayback = MutableStateFlow<ActivePlaybackState?>(null)
     private val mutableActiveChatMessages = MutableStateFlow<List<ChatMessage>>(emptyList())
     val activeChatMessages: StateFlow<List<ChatMessage>> = mutableActiveChatMessages.asStateFlow()
+
+    internal val mutableOtaState = MutableStateFlow<OtaUpdateUiState>(OtaUpdateUiState.Idle)
+    val otaUpdateState: StateFlow<OtaUpdateUiState> = mutableOtaState.asStateFlow()
+
+    val isNetworkOnline: StateFlow<Boolean> =
+        networkMonitor?.isOnline ?: MutableStateFlow(true).asStateFlow()
+    val networkReconnectEvents: SharedFlow<Unit> =
+        networkMonitor?.reconnectEvents ?: MutableSharedFlow<Unit>().asSharedFlow()
 
     private val navAndCatalog = combine(
         selectedDestination,
@@ -165,6 +185,15 @@ class StreamHubViewModel(
         refreshCatalog()
         viewModelScope.launch {
             runCatching { emoteRegistry.loadGlobalEmotes() }
+        }
+        networkMonitor?.let { monitor ->
+            viewModelScope.launch {
+                monitor.reconnectEvents.collect {
+                    if (catalogState.value.liveStreams.isEmpty() || catalogState.value.errorMessage != null) {
+                        refreshCatalog()
+                    }
+                }
+            }
         }
         companionController?.let { controller ->
             viewModelScope.launch {
@@ -484,6 +513,103 @@ fun StreamHubViewModel.toggleAutoFrameRate() {
     val enabled = !uiState.value.settings.autoFrameRateEnabled
     viewModelScope.launch {
         settingsRepository.setAutoFrameRateEnabled(enabled)
+    }
+}
+
+fun StreamHubViewModel.toggleTunneledPlayback() {
+    viewModelScope.launch {
+        val current = settingsRepository.observeSettings().first()
+        settingsRepository.updateSettings(
+            current.copy(tunneledPlaybackEnabled = !current.tunneledPlaybackEnabled),
+        )
+    }
+}
+
+fun StreamHubViewModel.cycleAudioBoostDb() {
+    val steps = listOf(0, 3, 6, 9, 12)
+    viewModelScope.launch {
+        val current = settingsRepository.observeSettings().first()
+        val next = steps.firstOrNull { it > current.audioBoostDb } ?: 0
+        settingsRepository.updateSettings(current.copy(audioBoostDb = next))
+    }
+}
+
+fun StreamHubViewModel.toggleClockOverlay() {
+    viewModelScope.launch {
+        val current = settingsRepository.observeSettings().first()
+        settingsRepository.updateSettings(
+            current.copy(showClockOverlay = !current.showClockOverlay),
+        )
+    }
+}
+
+fun StreamHubViewModel.zapChannel(delta: Int): Boolean {
+    val current = uiState.value.activePlayback ?: return false
+    val favLive = uiState.value.favoriteLiveStreams
+    val pool = if (favLive.size >= 2 && favLive.any { it.channel.compositeKey == current.channel.compositeKey }) {
+        favLive
+    } else {
+        uiState.value.liveStreams.ifEmpty { favLive }
+    }
+    val next = resolveNextZappedStream(pool, current.channel.compositeKey, delta) ?: return false
+    openStream(next)
+    return true
+}
+
+internal fun resolveNextZappedStream(
+    streams: List<StreamInfo>,
+    currentCompositeKey: String,
+    delta: Int,
+): StreamInfo? {
+    if (streams.size < 2 || delta == 0) return null
+    val currentIdx = streams.indexOfFirst { it.channel.compositeKey == currentCompositeKey }
+    val targetIdx = if (currentIdx < 0) {
+        if (delta > 0) 0 else streams.lastIndex
+    } else {
+        (currentIdx + delta).mod(streams.size)
+    }
+    return streams.getOrNull(targetIdx)
+}
+
+fun StreamHubViewModel.checkForOtaUpdate() {
+    val updater = otaUpdater ?: return
+    otaJob?.cancel()
+    otaJob = viewModelScope.launch {
+        mutableOtaState.value = OtaUpdateUiState.Checking
+        updater.checkForUpdates().fold(
+            onSuccess = { release ->
+                mutableOtaState.value = if (release != null) {
+                    OtaUpdateUiState.Available(release)
+                } else {
+                    OtaUpdateUiState.UpToDate(updater.currentVersionName)
+                }
+            },
+            onFailure = { err ->
+                mutableOtaState.value = OtaUpdateUiState.Error(
+                    err.message ?: "Не удалось проверить обновления",
+                )
+            },
+        )
+    }
+}
+
+fun StreamHubViewModel.downloadOtaUpdate(release: OtaReleaseInfo) {
+    val updater = otaUpdater ?: return
+    otaJob?.cancel()
+    otaJob = viewModelScope.launch {
+        mutableOtaState.value = OtaUpdateUiState.Downloading(release, 0)
+        updater.downloadAndVerify(release) { percent ->
+            mutableOtaState.value = OtaUpdateUiState.Downloading(release, percent)
+        }.fold(
+            onSuccess = { apkFile ->
+                mutableOtaState.value = OtaUpdateUiState.ReadyToInstall(release, apkFile)
+            },
+            onFailure = { err ->
+                mutableOtaState.value = OtaUpdateUiState.Error(
+                    err.message ?: "Не удалось скачать обновление",
+                )
+            },
+        )
     }
 }
 

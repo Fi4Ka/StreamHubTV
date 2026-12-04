@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -33,6 +34,7 @@ import androidx.tv.material3.Tab
 import androidx.tv.material3.TabRow
 import androidx.tv.material3.Text
 import okhttp3.OkHttpClient
+import tv.streamhub.app.system.GitHubReleaseUpdater
 import tv.streamhub.core.chatui.ChatEmoteImageLoaders
 
 @Composable
@@ -61,6 +63,8 @@ fun StreamHubTvApp(
                 onToggleFavorite = { viewModel.toggleFavorite(activePlayback.channel) },
                 onToggleStatsForNerds = viewModel::toggleStatsForNerds,
                 onCycleChatDisplayMode = viewModel::cycleChatDisplayMode,
+                onCycleAudioBoost = viewModel::cycleAudioBoostDb,
+                onZapChannel = { delta -> viewModel.zapChannel(delta) },
                 onRetry = {
                     viewModel.openChannel(
                         channel = activePlayback.channel,
@@ -71,6 +75,7 @@ fun StreamHubTvApp(
                 onClose = viewModel::closePlayer,
             ),
             httpClient = httpClient,
+            networkReconnectEvents = viewModel.networkReconnectEvents,
             modifier = modifier,
         )
         return
@@ -144,20 +149,32 @@ private fun StreamHubDestinationContent(
             ),
         )
 
-        TvDestination.SETTINGS -> SettingsScreen(
-            settings = state.settings,
-            companion = state.companion,
-            callbacks = SettingsCallbacks(
-                onCycleEmoteMode = viewModel::cycleEmotePerformanceMode,
-                onCycleBufferProfile = viewModel::cycleBufferProfile,
-                onCycleChatDisplayMode = viewModel::cycleChatDisplayMode,
-                onCycleChatOpacity = viewModel::cycleChatOpacity,
-                onCycleChatFontScale = viewModel::cycleChatFontScale,
-                onToggleStatsForNerds = viewModel::toggleStatsForNerds,
-                onToggleAutoFrameRate = viewModel::toggleAutoFrameRate,
-                onToggleCompanionServer = viewModel::toggleCompanionServer,
-            ),
-        )
+        TvDestination.SETTINGS -> {
+            val context = LocalContext.current
+            val otaState by viewModel.otaUpdateState.collectAsStateWithLifecycle()
+            SettingsScreen(
+                settings = state.settings,
+                companion = state.companion,
+                otaState = otaState,
+                currentVersionName = viewModel.otaUpdater?.currentVersionName ?: "0.7.0",
+                callbacks = SettingsCallbacks(
+                    onCycleEmoteMode = viewModel::cycleEmotePerformanceMode,
+                    onCycleBufferProfile = viewModel::cycleBufferProfile,
+                    onCycleChatDisplayMode = viewModel::cycleChatDisplayMode,
+                    onCycleChatOpacity = viewModel::cycleChatOpacity,
+                    onCycleChatFontScale = viewModel::cycleChatFontScale,
+                    onToggleStatsForNerds = viewModel::toggleStatsForNerds,
+                    onToggleAutoFrameRate = viewModel::toggleAutoFrameRate,
+                    onToggleTunneledPlayback = viewModel::toggleTunneledPlayback,
+                    onCycleAudioBoost = viewModel::cycleAudioBoostDb,
+                    onToggleClockOverlay = viewModel::toggleClockOverlay,
+                    onToggleCompanionServer = viewModel::toggleCompanionServer,
+                    onCheckOtaUpdate = viewModel::checkForOtaUpdate,
+                    onDownloadOtaUpdate = viewModel::downloadOtaUpdate,
+                    onInstallOtaApk = { apk -> GitHubReleaseUpdater.launchApkInstaller(context, apk) },
+                ),
+            )
+        }
     }
 }
 
