@@ -58,6 +58,7 @@ import kotlinx.coroutines.flow.StateFlow
 import okhttp3.OkHttpClient
 import tv.streamhub.core.chatui.ChatOverlayPanel
 import tv.streamhub.core.chatui.ChatPanelOptions
+import tv.streamhub.core.domain.model.AdBreakBehavior
 import tv.streamhub.core.domain.model.ChatDisplayMode
 import tv.streamhub.core.domain.model.PlaybackContentKind
 import tv.streamhub.core.domain.model.PlayerBufferProfile
@@ -112,6 +113,7 @@ internal data class PlayerControlsModel(
     val httpClient: OkHttpClient?,
     val activeSubBar: PlayerSubBar,
     val resizeMode: VideoResizeMode,
+    val adBreakBehavior: AdBreakBehavior = AdBreakBehavior.DIM_10_PERCENT,
     val onActiveSubBarChange: (PlayerSubBar) -> Unit,
     val onCycleResizeMode: () -> Unit,
     val onCycleSleepTimer: () -> Unit,
@@ -229,14 +231,15 @@ fun PlayerScreen(
         settings.bufferProfile, controlsVisible, settings.audioBoostDb,
         settings.showClockOverlay, sleepDeadlineEpochMs, quickEmoteCodes, toastMessage,
         activeRaidAlert, interactiveEventPill, hasPreviousChannel, multistream,
-        hooks.multistreamCandidates, hooks.httpClient, activeSubBar, resizeMode, { activeSubBar = it },
+        hooks.multistreamCandidates, hooks.httpClient, activeSubBar, resizeMode,
+        settings.adBreakBehavior, { activeSubBar = it },
         { resizeMode = VideoResizeMode.entries[(resizeMode.ordinal + 1) % VideoResizeMode.entries.size] },
     ) { sleepDeadlineEpochMs = cycleSleepDeadlineEpochMs(sleepDeadlineEpochMs) }
     val effectiveTunneling = settings.tunneledPlaybackEnabled &&
         multistream.secondaryPlayback == null && settings.audioBoostDb == 0
     BindMultistreamAudioAndFocus(
         controller, multistream.secondaryPlayback, multistream.primaryAudioFocused,
-        controlsVisible, primaryControlFocus,
+        playerState.isAdBreakActive, settings.adBreakBehavior, controlsVisible, primaryControlFocus,
     )
     BindAutoFrameRate(
         afrApplier, playback.channel.compositeKey, settings.autoFrameRateEnabled,
@@ -303,12 +306,25 @@ private fun BindMultistreamAudioAndFocus(
     controller: StreamPlayerController,
     secondaryPlayback: ActivePlaybackState?,
     primaryAudioFocused: Boolean,
+    isAdBreakActive: Boolean,
+    adBreakBehavior: AdBreakBehavior,
     controlsVisible: Boolean,
     primaryControlFocus: FocusRequester,
 ) {
     var hadSecondary by remember { mutableStateOf(false) }
-    LaunchedEffect(controller, secondaryPlayback, primaryAudioFocused) {
-        controller.setVolume(if (secondaryPlayback == null || primaryAudioFocused) 1f else 0f)
+    LaunchedEffect(controller, secondaryPlayback, primaryAudioFocused, isAdBreakActive, adBreakBehavior) {
+        val baseVol = if (secondaryPlayback == null || primaryAudioFocused) 1f else 0f
+        val effectiveVol = if (isAdBreakActive && baseVol > 0f) {
+            when {
+                secondaryPlayback != null && adBreakBehavior != AdBreakBehavior.OFF -> 0f
+                adBreakBehavior == AdBreakBehavior.MUTE -> 0f
+                adBreakBehavior == AdBreakBehavior.DIM_10_PERCENT -> 0.10f
+                else -> baseVol
+            }
+        } else {
+            baseVol
+        }
+        controller.setVolume(effectiveVol)
     }
     LaunchedEffect(secondaryPlayback) {
         if (hadSecondary && secondaryPlayback == null && controlsVisible) {
@@ -543,13 +559,27 @@ private fun PlayerVideoContainer(
                     .align(Alignment.TopCenter)
                     .padding(top = 24.dp),
             )
-        } ?: controlsModel.toastMessage?.let { toast ->
+        } ?: if (controlsModel.playerState.isAdBreakActive && controlsModel.adBreakBehavior != AdBreakBehavior.OFF) {
+            val adText = when {
+                controlsModel.secondaryPlayback != null -> "🔇 Рекламная пауза • звук переключён на 2-е окно"
+                controlsModel.adBreakBehavior == AdBreakBehavior.MUTE -> "🔇 Рекламная пауза • звук выключен"
+                else -> "🔉 Рекламная пауза • громкость снижена до 10%"
+            }
             PlayerStatusBadge(
-                text = toast,
+                text = adText,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 24.dp),
             )
+        } else {
+            controlsModel.toastMessage?.let { toast ->
+                PlayerStatusBadge(
+                    text = toast,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 24.dp),
+                )
+            }
         }
 
         controlsModel.interactiveEventPill?.let { pillText ->
@@ -596,9 +626,11 @@ private fun PlayerVideoRow(
                 keepScreenOn = keepScreenOn,
                 resizeMode = controlsModel.resizeMode,
             )
+            val secondaryHasAudio = !ms.primaryAudioFocused ||
+                (controlsModel.playerState.isAdBreakActive && controlsModel.adBreakBehavior != AdBreakBehavior.OFF)
             SecondaryPlayerPane(
                 secondary = secondary,
-                isAudioFocused = !ms.primaryAudioFocused,
+                isAudioFocused = secondaryHasAudio,
                 httpClient = controlsModel.httpClient,
                 syncDeltaStepNonce = ms.syncStepNonce,
                 pendingSyncDeltaMs = ms.pendingSyncDeltaMs,
@@ -631,9 +663,11 @@ private fun PlayerVideoRow(
             )
         }
         if (secondary != null) {
+            val secondaryHasAudio = !ms.primaryAudioFocused ||
+                (controlsModel.playerState.isAdBreakActive && controlsModel.adBreakBehavior != AdBreakBehavior.OFF)
             SecondaryPlayerPane(
                 secondary = secondary,
-                isAudioFocused = !ms.primaryAudioFocused,
+                isAudioFocused = secondaryHasAudio,
                 httpClient = controlsModel.httpClient,
                 syncDeltaStepNonce = ms.syncStepNonce,
                 pendingSyncDeltaMs = ms.pendingSyncDeltaMs,

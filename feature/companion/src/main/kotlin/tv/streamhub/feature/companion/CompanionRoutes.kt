@@ -215,6 +215,7 @@ private fun Route.registerApiRoutes(ctx: CompanionRouteContext) {
     get("/diagnostics") { call.handleDiagnosticsExport(ctx) }
     get("/passport") { call.handleExportPassport(ctx) }
     post("/passport") { call.handleImportPassport(ctx) }
+    post("/settings/relay") { call.handleSetRelayUrl(ctx) }
 }
 
 private suspend fun ApplicationCall.handleGetState(ctx: CompanionRouteContext) {

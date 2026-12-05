@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Metadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
@@ -77,11 +78,26 @@ class StreamPlayerController(
     private var maxVideoFpsCap: Int? = null
     private var extraLiveOffsetMs: Long = 0L
     private var initialStartPositionMs: Long = 0L
+    private var adBreakExpireAtMs: Long = 0L
     private val timelineWindow = androidx.media3.common.Timeline.Window()
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             mutableUiState.update { it.copy(isPlaying = isPlaying) }
+        }
+
+        override fun onMetadata(metadata: Metadata) {
+            when (val signal = AdBreakDetector.inspectMetadata(metadata)) {
+                is AdBreakSignal.Started -> {
+                    adBreakExpireAtMs = System.currentTimeMillis() + signal.expectedDurationSec * 1_000L
+                    mutableUiState.update { it.copy(isAdBreakActive = true) }
+                }
+                AdBreakSignal.Ended -> {
+                    adBreakExpireAtMs = 0L
+                    mutableUiState.update { it.copy(isAdBreakActive = false) }
+                }
+                null -> Unit
+            }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -312,6 +328,8 @@ class StreamPlayerController(
         val pdtMs = resolveCurrentProgramDateTimeMs()
         val durationMs = exoPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
         val positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val adStillActive = adBreakExpireAtMs > 0L && System.currentTimeMillis() < adBreakExpireAtMs
+        if (!adStillActive && adBreakExpireAtMs > 0L) adBreakExpireAtMs = 0L
         mutableUiState.update {
             it.copy(
                 stats = buildStatsSnapshot(),
@@ -319,6 +337,7 @@ class StreamPlayerController(
                 currentPositionMs = positionMs,
                 durationMs = durationMs,
                 isSeekable = exoPlayer.isCurrentMediaItemSeekable,
+                isAdBreakActive = adStillActive,
             )
         }
     }
@@ -351,10 +370,12 @@ class StreamPlayerController(
     private fun prepareCurrentSource() {
         val source = sources.getOrNull(currentSourceIndex) ?: return
         extraLiveOffsetMs = 0L
+        adBreakExpireAtMs = 0L
         mutableUiState.update {
             it.copy(
                 isBuffering = true,
                 isRewoundBehindLive = false,
+                isAdBreakActive = false,
                 liveOffsetDeltaMs = 0L,
                 errorMessage = null,
                 activeSourceLabel = source.qualityLabel,

@@ -533,6 +533,15 @@
     </section>
 
     <section class="card">
+      <h2>Пользовательский HLS Relay / Proxy (BYO)</h2>
+      <p class="hint">Опционально: укажите свой self-hosted HLS-релей (https://.../{channel}.m3u8). Токены авторизации на релей не передаются; при ошибке ТВ автоматически вернётся на прямой поток.</p>
+      <form id="relayForm" class="row">
+        <input id="relayUrlInput" type="text" placeholder="https://my-relay.example/hls/{channel}.m3u8 (пусто = выкл)">
+        <button type="submit" class="secondary">Сохранить</button>
+      </form>
+    </section>
+
+    <section class="card">
       <h2>Токены авторизации (для чата)</h2>
       <p class="hint">Хранятся локально на ТВ (AES-GCM KeyStore) и никогда не отображаются повторно. Вводите токены только в доверенной домашней Wi-Fi сети.</p>
       <div id="tokensContainer" class="col"></div>
@@ -573,6 +582,8 @@
       const backupFileInput = document.getElementById("backupFileInput");
       const backupTextarea = document.getElementById("backupTextarea");
       const importBackupBtn = document.getElementById("importBackupBtn");
+      const relayForm = document.getElementById("relayForm");
+      const relayUrlInput = document.getElementById("relayUrlInput");
       const tokensContainer = document.getElementById("tokensContainer");
       const toastEl = document.getElementById("toast");
 
@@ -1207,6 +1218,24 @@
           const data = await res.json().catch(function () { return {}; });
           if (!res.ok) throw new Error(data.error || "Ошибка импорта паспорта (" + res.status + ")");
           showToast("Паспорт импортирован (" + (data.importedFavorites || 0) + " каналов)", false);
+          refreshStateAfterMutation();
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+
+      relayForm.addEventListener("submit", async function (e) {
+        e.preventDefault();
+        const relayUrl = relayUrlInput.value.trim();
+        try {
+          const res = await apiFetch("/api/settings/relay", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ relayUrl: relayUrl })
+          });
+          const data = await res.json().catch(function () { return {}; });
+          if (!res.ok) throw new Error(data.error || "Ошибка сохранения Relay (" + res.status + ")");
+          showToast(data.enabled ? "HLS Relay сохранён" : "HLS Relay отключён", false);
           refreshStateAfterMutation();
         } catch (err) {
           showToast(err.message, true);

@@ -31,6 +31,13 @@ enum class DnsOverHttpsMode {
 }
 
 @Serializable
+enum class AdBreakBehavior {
+    OFF,
+    DIM_10_PERCENT,
+    MUTE,
+}
+
+@Serializable
 data class AppSettings(
     val emotePerformanceMode: EmotePerformanceMode = EmotePerformanceMode.ANIMATED,
     val maxEmoteFps: Int = 24,
@@ -47,4 +54,6 @@ data class AppSettings(
     val hideChatBots: Boolean = true,
     val hideChatCommands: Boolean = false,
     val dnsOverHttpsMode: DnsOverHttpsMode = DnsOverHttpsMode.SYSTEM,
+    val adBreakBehavior: AdBreakBehavior = AdBreakBehavior.DIM_10_PERCENT,
+    val customHlsRelayUrl: String = "",
 )

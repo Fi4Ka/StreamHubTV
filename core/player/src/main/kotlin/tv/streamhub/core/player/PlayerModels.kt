@@ -56,6 +56,7 @@ data class PlayerUiState(
     val currentPositionMs: Long = 0L,
     val durationMs: Long = 0L,
     val isSeekable: Boolean = false,
+    val isAdBreakActive: Boolean = false,
     val errorMessage: String? = null,
     val activeSourceLabel: String = "",
     val qualities: List<VideoQualityOption> = listOf(VideoQualityOption.Auto),

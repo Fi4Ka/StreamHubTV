@@ -52,6 +52,7 @@ import androidx.tv.material3.Text
 import java.io.File
 import tv.streamhub.app.system.OtaReleaseInfo
 import tv.streamhub.app.system.OtaUpdateUiState
+import tv.streamhub.core.domain.model.AdBreakBehavior
 import tv.streamhub.core.domain.model.AppSettings
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.ChatDisplayMode
@@ -375,6 +376,8 @@ internal data class SettingsCallbacks(
     val onToggleHideChatBots: () -> Unit,
     val onToggleHideChatCommands: () -> Unit,
     val onCycleDnsMode: () -> Unit,
+    val onCycleAdBreakBehavior: () -> Unit = {},
+    val onClearCustomHlsRelay: () -> Unit = {},
     val onToggleCompanionServer: () -> Unit,
     val onCheckOtaUpdate: () -> Unit,
     val onDownloadOtaUpdate: (OtaReleaseInfo) -> Unit,
@@ -435,6 +438,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.settingsOptionItems(
 ) {
     chatAndEmoteSettingItems(settings = settings, callbacks = callbacks)
     playerAndSystemSettingItems(settings = settings, callbacks = callbacks)
+    networkAndAdSettingItems(settings = settings, callbacks = callbacks)
 }
 
 private fun androidx.compose.foundation.lazy.LazyListScope.chatAndEmoteSettingItems(
@@ -543,6 +547,12 @@ private fun androidx.compose.foundation.lazy.LazyListScope.playerAndSystemSettin
             onClick = callbacks.onToggleClockOverlay,
         )
     }
+}
+
+private fun androidx.compose.foundation.lazy.LazyListScope.networkAndAdSettingItems(
+    settings: AppSettings,
+    callbacks: SettingsCallbacks,
+) {
     item {
         SettingActionCard(
             title = "DNS-over-HTTPS (DoH)",
@@ -552,6 +562,27 @@ private fun androidx.compose.foundation.lazy.LazyListScope.playerAndSystemSettin
                 DnsOverHttpsMode.GOOGLE -> "Google (8.8.8.8)"
             },
             onClick = callbacks.onCycleDnsMode,
+        )
+    }
+    item {
+        SettingActionCard(
+            title = "Рекламные паузы в HLS (Auto-Mute / 2-е окно)",
+            value = when (settings.adBreakBehavior) {
+                AdBreakBehavior.DIM_10_PERCENT -> "Приглушать до 10% (2-е окно в Multistream)"
+                AdBreakBehavior.MUTE -> "Выключать звук (Mute)"
+                AdBreakBehavior.OFF -> "Без изменений"
+            },
+            onClick = callbacks.onCycleAdBreakBehavior,
+        )
+    }
+    item {
+        val relayLabel = settings.customHlsRelayUrl.trim().takeIf { it.isNotEmpty() }
+            ?.let { "Активен (OK = сбросить): ${it.take(36)}" }
+            ?: "Выключен (настраивается в QR-Компаньоне)"
+        SettingActionCard(
+            title = "Пользовательский HLS Relay / Proxy (BYO)",
+            value = relayLabel,
+            onClick = callbacks.onClearCustomHlsRelay,
         )
     }
 }

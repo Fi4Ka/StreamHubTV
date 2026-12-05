@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import tv.streamhub.app.system.OtaReleaseInfo
 import tv.streamhub.app.system.OtaUpdateUiState
+import tv.streamhub.core.domain.model.AdBreakBehavior
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.DnsOverHttpsMode
 import tv.streamhub.core.domain.model.StreamInfo
@@ -68,6 +69,24 @@ fun StreamHubViewModel.cycleDnsOverHttpsMode() {
         settingsRepository.updateSettings { current ->
             val next = modes[(current.dnsOverHttpsMode.ordinal + 1) % modes.size]
             current.copy(dnsOverHttpsMode = next)
+        }
+    }
+}
+
+fun StreamHubViewModel.cycleAdBreakBehavior() {
+    val modes = AdBreakBehavior.entries
+    viewModelScope.launch {
+        settingsRepository.updateSettings { current ->
+            val next = modes[(current.adBreakBehavior.ordinal + 1) % modes.size]
+            current.copy(adBreakBehavior = next)
+        }
+    }
+}
+
+fun StreamHubViewModel.clearCustomHlsRelayUrl() {
+    viewModelScope.launch {
+        settingsRepository.updateSettings { current ->
+            current.copy(customHlsRelayUrl = "")
         }
     }
 }

@@ -71,10 +71,11 @@ object CompanionBackupCodec {
         }
         var appliedSettings = sanitizedSettings
         settingsRepository.updateSettings { current ->
-            // Preserve device-local network/hardware flags (DoH & tunneled playback) on backup import (S9)
+            // Preserve device-local network/hardware flags (DoH, tunneling, custom relay) on backup import (S9)
             sanitizedSettings.copy(
                 dnsOverHttpsMode = current.dnsOverHttpsMode,
                 tunneledPlaybackEnabled = current.tunneledPlaybackEnabled,
+                customHlsRelayUrl = current.customHlsRelayUrl,
             ).also { appliedSettings = it }
         }
         return backup.copy(

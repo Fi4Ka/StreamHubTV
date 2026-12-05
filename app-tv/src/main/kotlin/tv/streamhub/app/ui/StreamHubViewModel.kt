@@ -51,6 +51,7 @@ import tv.streamhub.core.domain.repository.VodProgressRepository
 import tv.streamhub.core.domain.repository.WatchHistoryRepository
 import tv.streamhub.core.emotes.EmoteRegistry
 import tv.streamhub.core.emotes.InMemoryEmoteRegistry
+import tv.streamhub.core.network.CustomHlsRelayResolver
 import tv.streamhub.feature.companion.CompanionActiveChannel
 import tv.streamhub.feature.companion.CompanionPlayerAction
 import tv.streamhub.feature.companion.CompanionRemoteCommand
@@ -461,15 +462,25 @@ class StreamHubViewModel(
         }
 
         resolveSourcesJob = viewModelScope.launch {
+            val relaySource = CustomHlsRelayResolver.buildRelayPlaybackSource(
+                rawTemplate = uiState.value.settings.customHlsRelayUrl,
+                platform = channel.platform,
+                channelSlug = channel.canonicalId,
+            )
             provider.resolvePlaybackSources(channel)
-                .onSuccess { sources ->
+                .onSuccess { directSources ->
+                    val mergedSources = if (relaySource != null) {
+                        listOf(relaySource) + directSources
+                    } else {
+                        directSources
+                    }
                     activePlayback.update { currentPlayback ->
                         if (currentPlayback == null || currentPlayback.channel.compositeKey != channel.compositeKey) {
                             currentPlayback
                         } else {
                             currentPlayback.copy(
                                 isLoading = false,
-                                sources = sources,
+                                sources = mergedSources,
                                 errorMessage = null,
                             )
                         }

@@ -362,7 +362,7 @@ private fun SettingsDestinationHost(
         settings = state.settings,
         companion = state.companion,
         otaState = otaState,
-        currentVersionName = viewModel.otaUpdater?.currentVersionName ?: "1.0.0",
+        currentVersionName = viewModel.otaUpdater?.currentVersionName ?: "1.1.0",
         oauthState = oauthState,
         savedTwitchUsername = configuredNicknames[tv.streamhub.core.domain.model.Platform.TWITCH],
         oauthCallbacks = OAuthLoginCallbacks(
@@ -385,6 +385,8 @@ private fun SettingsDestinationHost(
             onToggleHideChatBots = viewModel::toggleHideChatBots,
             onToggleHideChatCommands = viewModel::toggleHideChatCommands,
             onCycleDnsMode = viewModel::cycleDnsOverHttpsMode,
+            onCycleAdBreakBehavior = viewModel::cycleAdBreakBehavior,
+            onClearCustomHlsRelay = viewModel::clearCustomHlsRelayUrl,
             onToggleCompanionServer = viewModel::toggleCompanionServer,
             onCheckOtaUpdate = viewModel::checkForOtaUpdate,
             onDownloadOtaUpdate = viewModel::downloadOtaUpdate,

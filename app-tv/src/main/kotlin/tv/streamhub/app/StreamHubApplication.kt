@@ -61,7 +61,7 @@ class AppContainer(application: Application) {
 
     private val currentVersionName: String = runCatching {
         application.packageManager.getPackageInfo(application.packageName, 0).versionName
-    }.getOrNull() ?: "1.0.0"
+    }.getOrNull() ?: "1.1.0"
 
     val diagnostics: AppDiagnosticsCollector = AppDiagnosticsCollector(currentVersionName)
 

@@ -63,6 +63,8 @@ class DataStoreSettingsRepository(
         hideChatBots = prefs[KEY_HIDE_CHAT_BOTS] ?: defaults.hideChatBots,
         hideChatCommands = prefs[KEY_HIDE_CHAT_COMMANDS] ?: defaults.hideChatCommands,
         dnsOverHttpsMode = prefs.readEnumOrDefault(KEY_DOH_MODE, defaults.dnsOverHttpsMode),
+        adBreakBehavior = prefs.readEnumOrDefault(KEY_AD_BREAK_BEHAVIOR, defaults.adBreakBehavior),
+        customHlsRelayUrl = prefs[KEY_CUSTOM_HLS_RELAY_URL] ?: defaults.customHlsRelayUrl,
     )
 
     private inline fun <reified T : Enum<T>> Preferences.readEnumOrDefault(
@@ -128,6 +130,8 @@ class DataStoreSettingsRepository(
         prefs[KEY_HIDE_CHAT_BOTS] = settings.hideChatBots
         prefs[KEY_HIDE_CHAT_COMMANDS] = settings.hideChatCommands
         prefs[KEY_DOH_MODE] = settings.dnsOverHttpsMode.name
+        prefs[KEY_AD_BREAK_BEHAVIOR] = settings.adBreakBehavior.name
+        prefs[KEY_CUSTOM_HLS_RELAY_URL] = settings.customHlsRelayUrl.trim()
     }
 
     private fun computeDefaultSettings(): AppSettings {
@@ -171,5 +175,7 @@ class DataStoreSettingsRepository(
         val KEY_HIDE_CHAT_BOTS = booleanPreferencesKey("hide_chat_bots")
         val KEY_HIDE_CHAT_COMMANDS = booleanPreferencesKey("hide_chat_commands")
         val KEY_DOH_MODE = stringPreferencesKey("doh_mode")
+        val KEY_AD_BREAK_BEHAVIOR = stringPreferencesKey("ad_break_behavior")
+        val KEY_CUSTOM_HLS_RELAY_URL = stringPreferencesKey("custom_hls_relay_url")
     }
 }
