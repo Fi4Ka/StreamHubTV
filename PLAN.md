@@ -69,3 +69,25 @@
 - [x] `:provider:vkvideo`, `:provider:twitch`, `:provider:kick`: `sendChatMessage(...)` с защитой от CRLF/JSON-инъекций и маппингом ошибок
 - [x] `:feature:companion`: `activeChannel` в `/api/state`, `POST /api/chat/send` (PIN + Host/Origin + лимит 500 символов) и карточка «Написать в чат ТВ» в `assets/companion/index.html`
 - [x] `:core:player` + `:app-tv`: SmartTube-стиль **AFR** (`DisplayRefreshMatcher` + `AutoFrameRateApplier` без понижения разрешения, авто-восстановление при выходе из плеера, переключатель в Настройках и строка `AFR` в Stats for Nerds)
+
+### Фаза 6. Релиз `v1.0.0` — Безопасность, Low-RAM полировка и флагманские фичи
+- [x] `v0.9.1`: фикс Multistream (`AudioFocus`, `MediaSession`, жёсткий лимит `720p30`, lifecycle `ON_STOP`/`ON_START`), fail-closed OTA (обязательный `SHA256SUMS.txt` + проверка подписи APK), deadline Sleep Timer, corruption handlers DataStore, startup DoH + `evictAll`, Companion WS hardening
+- [x] `v0.9.5`: постоянный `Row` без пересоздания `SurfaceView`, Audio-Only, Resize (`FIT`/`ZOOM`/`FILL`), OLED Pixel-Shift, анти-спам `×N` в чате, per-IP `PinGuard`, двухфазный поиск для YaOS/Salyut TV
+- [x] `v1.0.0-rc1`: **Multistream 2.0** (`80/20 PiP` ↔ `50/50 Split`, `⇄ Поменять`, **Co-Stream Sync** `Sync −1с` / `Авто Sync` по HLS PDT), **Unified Cross-Chat** (`[VK]`/`[TTV]`/`[KICK]`), **DVR Rewind 30с**, **`DynamicsProcessing` лимитер**, **Raid Radar & Event Pill**
+- [x] `v1.0.0` Final: **Zero-RAM Phone Offload Mode** (ретрансляция чата на телефон + очистка кэша ОЗУ ТВ), обновлённый диванный пульт, **Offline QR Passport (`SHP1:`)**, **`↩ Пред. канал`**, **Deep Links (`streamhub://watch/...`)**, полка **Android TV Home Screen** (`androidx.tvprovider`, GMS-free), R8-фикс `CompanionModuleFunction` для Ktor 3
+
+### Фаза 7 (`v1.1.0`). Паритет с топ-аналогами и 60fps TV UI
+- [ ] **7.1. 60fps TV UI & Zero-Jank Compose**
+  - Генерация **Baseline Profiles** (`:baselineprofile`) и `ProfileInstaller` для мгновенного холодного старта и плавного скролла 60fps без JIT-фризов
+  - Аннотации `@Immutable` / `@Stable` на UI-моделях, стабильные `key` + `contentType` в `LazyRow`/`LazyColumn`, точный Coil `Size(widthPx, heightPx)` под превью-карточки, `graphicsLayer` для фокуса и OLED Pixel-Shift, изоляция рекомпозиций чата и таймера сна
+- [ ] **7.2. VOD (записи стримов) + синхронизированный чат в записи + Клипы**
+  - `:core:domain`: модели `VodInfo`, `ClipInfo`, `VodChatMessage` и опциональные методы `getChannelVods`, `resolveVodSources`, `fetchVodChatChunk`, `getChannelClips` в `StreamPlatformProvider`
+  - `:provider:twitch` / `:provider:vkvideo` / `:provider:kick`: загрузка списка VOD и клипов канала, резолв HLS/MP4 потоков и чанковая подгрузка истории чата по таймкоду (`contentOffsetSeconds`)
+  - `:core:player` + `:core:storage` + `:app-tv`: D-Pad seek-bar (`±10с / ±60с`), сохранение позиции просмотра VOD в Room (`vod_progress`), синхронизированный replay-чат (с поддержкой seek и 7TV/BTTV/FFZ эмоутов), экран карточки канала со вкладками «Эфир / Записи / Клипы»
+- [ ] **7.3. OAuth-логин по QR / Device Code Flow + автоимпорт подписок**
+  - Реализация стандартного **OAuth 2.0 Device Authorization Grant (RFC 8628)** (QR-код + короткий код активации на экране ТВ + безопасный поллинг с `interval`/`slow_down`/`expired_token`) и OAuth-callback через локальный Компаньон для площадок без Device Flow
+  - Шифрованное хранение `access_token` / `refresh_token` в `AndroidKeyStore` (AES-GCM) с автоматическим обновлением токена
+  - Автоматический одноразовый или регулярный **импорт подписок (`Followed Channels`)** в локальное Избранное (без дублей) и автоматическое подключение токена к отправке сообщений в чат (без ручного копирования токенов)
+- [ ] **7.4. Управление рекламными вставками (Ad-Break UX + пользовательский HLS Proxy/Relay)**
+  - **Ad-Break Smart UX (встроенно):** распознавание HLS-меток `EXT-X-DATERANGE` / SCTE-35 (`stitched-ad`) в Media3 → настраиваемый **Auto-Mute / приглушение громкости** и индикатор паузы с мгновенным возвратом звука после завершения вставки; автопереключение звука на 2-е окно в Multistream
+  - **Пользовательский HLS Proxy / Relay URL (BYO Proxy):** настройка собственного self-hosted HTTP/HLS прокси-релея (по платформам, через Настройки ТВ или Компаньон) с валидацией URL и автоматическим fallback на прямой поток при сбое прокси (без захардкоженных сторонних серверов и без обхода DRM/paywall/CAPTCHA)
