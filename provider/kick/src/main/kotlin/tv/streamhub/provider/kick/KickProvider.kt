@@ -18,10 +18,12 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.WebSocket
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.ChatMessage
+import tv.streamhub.core.domain.model.ClipInfo
 import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.PlatformAuthToken
 import tv.streamhub.core.domain.model.PlaybackSource
 import tv.streamhub.core.domain.model.StreamInfo
+import tv.streamhub.core.domain.model.VodInfo
 import tv.streamhub.core.domain.provider.StreamPlatformProvider
 import tv.streamhub.core.network.NetworkClientFactory
 import java.io.IOException
@@ -206,6 +208,28 @@ class KickProvider(
             bearerToken = cleanToken,
             jsonBody = payloadJson,
         )
+    }.onFailure { if (it is CancellationException) throw it }
+
+    override suspend fun getChannelVods(channel: Channel, limit: Int): Result<List<VodInfo>> = runCatching {
+        val slug = channel.slug.ifBlank { channel.id }.trim().lowercase(Locale.ROOT)
+        if (slug.isEmpty()) return@runCatching emptyList()
+        val encoded = URLEncoder.encode(slug, UTF_8_NAME)
+        val raw = executeGet("${baseUrl.trimEnd('/')}/api/v2/channels/$encoded/videos")
+        KickVodAndClipExtractor.parseChannelVods(channel, raw, limit.coerceIn(1, 30))
+    }.onFailure { if (it is CancellationException) throw it }
+
+    override suspend fun resolveVodSources(vod: VodInfo): Result<List<PlaybackSource>> = runCatching {
+        val sources = KickVodAndClipExtractor.buildVodPlaybackSources(vod)
+        if (sources.isEmpty()) throw IOException("Поток записи Kick недоступен")
+        sources
+    }
+
+    override suspend fun getChannelClips(channel: Channel, limit: Int): Result<List<ClipInfo>> = runCatching {
+        val slug = channel.slug.ifBlank { channel.id }.trim().lowercase(Locale.ROOT)
+        if (slug.isEmpty()) return@runCatching emptyList()
+        val encoded = URLEncoder.encode(slug, UTF_8_NAME)
+        val raw = executeGet("${baseUrl.trimEnd('/')}/api/v2/channels/$encoded/clips?cursor=0&sort=view&time=month")
+        KickVodAndClipExtractor.parseChannelClips(channel, raw, limit.coerceIn(1, 30))
     }.onFailure { if (it is CancellationException) throw it }
 
     private suspend fun resolveBroadcasterUserId(channel: Channel): Long {

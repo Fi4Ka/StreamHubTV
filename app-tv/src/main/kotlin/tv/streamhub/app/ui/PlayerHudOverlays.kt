@@ -1,9 +1,16 @@
 package tv.streamhub.app.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -16,10 +23,13 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Button
 import androidx.tv.material3.Text
 import tv.streamhub.core.domain.model.ChatDisplayMode
+import tv.streamhub.core.domain.model.PlaybackContentKind
 import tv.streamhub.core.player.PlayerUiState
 import tv.streamhub.core.player.StreamPlayerController
 
 private const val CO_STREAM_SYNC_STEP_MS = 1_000L
+private const val VOD_SEEK_SHORT_MS = 10_000L
+private const val VOD_SEEK_LONG_MS = 60_000L
 
 @Composable
 internal fun PlayerHudButtonsRow(
@@ -53,21 +63,26 @@ internal fun PlayerHudButtonsRow(
                 modifier = Modifier.focusRequester(primaryControlFocus),
             ) { Text(text = if (playerState.isPlaying) "Пауза" else "Смотреть") }
         }
-        item(key = "hud_rewind", contentType = "hud_btn") {
-            Button(
-                onClick = {
-                    if (playerState.isRewoundBehindLive) {
-                        controller.returnToLiveEdge()
-                    } else {
-                        controller.rewindLive30s()
+        val isArchive = model.playback.contentKind != PlaybackContentKind.LIVE
+        if (isArchive) {
+            vodSeekHudItems(controller = controller)
+        } else {
+            item(key = "hud_rewind", contentType = "hud_btn") {
+                Button(
+                    onClick = {
+                        if (playerState.isRewoundBehindLive) {
+                            controller.returnToLiveEdge()
+                        } else {
+                            controller.rewindLive30s()
+                        }
+                    },
+                ) { Text(text = if (playerState.isRewoundBehindLive) "▶ В эфир" else "⟲ 30с") }
+            }
+            if (model.hasPreviousChannel) {
+                item(key = "hud_last_ch", contentType = "hud_btn") {
+                    Button(onClick = callbacks.onSwitchToLastChannel) {
+                        Text(text = "↩ Пред. канал")
                     }
-                },
-            ) { Text(text = if (playerState.isRewoundBehindLive) "▶ В эфир" else "⟲ 30с") }
-        }
-        if (model.hasPreviousChannel) {
-            item(key = "hud_last_ch", contentType = "hud_btn") {
-                Button(onClick = callbacks.onSwitchToLastChannel) {
-                    Text(text = "↩ Пред. канал")
                 }
             }
         }
@@ -84,20 +99,80 @@ internal fun PlayerHudButtonsRow(
         item(key = "hud_chat", contentType = "hud_btn") {
             Button(onClick = callbacks.onCycleChatDisplayMode) { Text(text = "Чат: $chatModeLabel") }
         }
-        item(key = "hud_react", contentType = "hud_btn") {
-            Button(onClick = onToggleQuickReactions) { Text(text = "Реакция") }
+        if (!isArchive) {
+            item(key = "hud_react", contentType = "hud_btn") {
+                Button(onClick = onToggleQuickReactions) { Text(text = "Реакция") }
+            }
+            item(key = "hud_profile", contentType = "hud_btn") {
+                Button(onClick = callbacks.onOpenChannelProfile) { Text(text = "VOD / Клипы") }
+            }
+            multistreamHudItems(
+                ms = model.multistream,
+                callbacks = callbacks,
+                onToggleSecondaryPicker = onToggleSecondaryPicker,
+            )
         }
-        multistreamHudItems(
-            ms = model.multistream,
-            callbacks = callbacks,
-            onToggleSecondaryPicker = onToggleSecondaryPicker,
-        )
         playerUtilityHudItems(
             model = model,
             controller = controller,
             callbacks = callbacks,
             onHideControls = onHideControls,
         )
+    }
+}
+
+private fun LazyListScope.vodSeekHudItems(controller: StreamPlayerController) {
+    item(key = "hud_seek_m60", contentType = "hud_btn") {
+        Button(onClick = { controller.seekByMs(-VOD_SEEK_LONG_MS) }) { Text(text = "⏪ −60с") }
+    }
+    item(key = "hud_seek_m10", contentType = "hud_btn") {
+        Button(onClick = { controller.seekByMs(-VOD_SEEK_SHORT_MS) }) { Text(text = "⏪ −10с") }
+    }
+    item(key = "hud_seek_p10", contentType = "hud_btn") {
+        Button(onClick = { controller.seekByMs(VOD_SEEK_SHORT_MS) }) { Text(text = "⏩ +10с") }
+    }
+    item(key = "hud_seek_p60", contentType = "hud_btn") {
+        Button(onClick = { controller.seekByMs(VOD_SEEK_LONG_MS) }) { Text(text = "⏩ +60с") }
+    }
+}
+
+@Composable
+internal fun VodSeekProgressBar(
+    positionMs: Long,
+    durationMs: Long,
+) {
+    val safeDur = durationMs.coerceAtLeast(1L)
+    val fraction = (positionMs.toFloat() / safeDur.toFloat()).coerceIn(0f, 1f)
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = formatDurationClock(positionMs / 1_000L),
+                color = Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = if (durationMs > 0L) formatDurationClock(durationMs / 1_000L) else "—",
+                color = Color(0xFFB4C0CE),
+                fontSize = 13.sp,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+                .background(Color(0x44FFFFFF), RoundedCornerShape(3.dp)),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(fraction)
+                    .fillMaxHeight()
+                    .background(Color(0xFF4C9AFF), RoundedCornerShape(3.dp)),
+            )
+        }
     }
 }
 

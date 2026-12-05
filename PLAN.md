@@ -80,7 +80,7 @@
 - [x] **7.1. 60fps TV UI & Zero-Jank Compose**
   - Генерация **Baseline Profiles** (`:baselineprofile`) и `ProfileInstaller` для мгновенного холодного старта и плавного скролла 60fps без JIT-фризов
   - Аннотации `@Immutable` / `@Stable` на UI-моделях, стабильные `key` + `contentType` в `LazyRow`/`LazyColumn`, точный Coil `Size(widthPx, heightPx)` под превью-карточки, `graphicsLayer` для фокуса и OLED Pixel-Shift, изоляция рекомпозиций чата и таймера сна
-- [ ] **7.2. VOD (записи стримов) + синхронизированный чат в записи + Клипы**
+- [x] **7.2. VOD (записи стримов) + синхронизированный чат в записи + Клипы**
   - `:core:domain`: модели `VodInfo`, `ClipInfo`, `VodChatMessage` и опциональные методы `getChannelVods`, `resolveVodSources`, `fetchVodChatChunk`, `getChannelClips` в `StreamPlatformProvider`
   - `:provider:twitch` / `:provider:vkvideo` / `:provider:kick`: загрузка списка VOD и клипов канала, резолв HLS/MP4 потоков и чанковая подгрузка истории чата по таймкоду (`contentOffsetSeconds`)
   - `:core:player` + `:core:storage` + `:app-tv`: D-Pad seek-bar (`±10с / ±60с`), сохранение позиции просмотра VOD в Room (`vod_progress`), синхронизированный replay-чат (с поддержкой seek и 7TV/BTTV/FFZ эмоутов), экран карточки канала со вкладками «Эфир / Записи / Клипы»

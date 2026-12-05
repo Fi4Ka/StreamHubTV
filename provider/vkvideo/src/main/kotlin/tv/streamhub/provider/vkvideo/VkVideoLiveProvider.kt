@@ -21,10 +21,12 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.WebSocket
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.ChatMessage
+import tv.streamhub.core.domain.model.ClipInfo
 import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.PlatformAuthToken
 import tv.streamhub.core.domain.model.PlaybackSource
 import tv.streamhub.core.domain.model.StreamInfo
+import tv.streamhub.core.domain.model.VodInfo
 import tv.streamhub.core.domain.provider.StreamPlatformProvider
 import tv.streamhub.core.network.NetworkClientFactory
 import java.io.IOException
@@ -183,6 +185,30 @@ class VkVideoLiveProvider(
             bearerToken = cleanToken,
             jsonBody = payloadJson,
         )
+    }.onFailure { if (it is CancellationException) throw it }
+
+    override suspend fun getChannelVods(channel: Channel, limit: Int): Result<List<VodInfo>> = runCatching {
+        val slug = channel.slug.ifBlank { channel.id }.trim()
+        if (slug.isEmpty()) return@runCatching emptyList()
+        val encoded = encodeSlugPath(slug)
+        val safeLimit = limit.coerceIn(1, 30)
+        val raw = executeGet("${baseUrl.trimEnd('/')}/blog/$encoded/public_video_stream/record/?limit=$safeLimit")
+        VkVodAndClipExtractor.parseChannelVods(channel, raw, safeLimit)
+    }.onFailure { if (it is CancellationException) throw it }
+
+    override suspend fun resolveVodSources(vod: VodInfo): Result<List<PlaybackSource>> = runCatching {
+        val sources = VkVodAndClipExtractor.buildVodPlaybackSources(vod)
+        if (sources.isEmpty()) throw IOException("Поток записи VK Видео Live недоступен")
+        sources
+    }
+
+    override suspend fun getChannelClips(channel: Channel, limit: Int): Result<List<ClipInfo>> = runCatching {
+        val slug = channel.slug.ifBlank { channel.id }.trim()
+        if (slug.isEmpty()) return@runCatching emptyList()
+        val encoded = encodeSlugPath(slug)
+        val safeLimit = limit.coerceIn(1, 30)
+        val raw = executeGet("${baseUrl.trimEnd('/')}/blog/$encoded/public_video_stream/clip/?limit=$safeLimit")
+        VkVodAndClipExtractor.parseChannelClips(channel, raw, safeLimit)
     }.onFailure { if (it is CancellationException) throw it }
 
     private fun encodeSlugPath(slug: String): String =

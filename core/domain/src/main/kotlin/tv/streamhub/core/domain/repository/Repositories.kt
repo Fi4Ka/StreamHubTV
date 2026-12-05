@@ -9,6 +9,7 @@ import tv.streamhub.core.domain.model.FavoriteChannel
 import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.PlatformAuthToken
 import tv.streamhub.core.domain.model.PlayerBufferProfile
+import tv.streamhub.core.domain.model.VodProgressEntry
 import tv.streamhub.core.domain.model.WatchHistoryEntry
 
 interface FavoritesRepository {
@@ -74,4 +75,10 @@ interface WatchHistoryRepository {
     suspend fun recordWatched(entry: WatchHistoryEntry)
 
     suspend fun clearHistory()
+}
+
+interface VodProgressRepository {
+    suspend fun getProgress(vodKey: String): VodProgressEntry?
+
+    suspend fun saveProgress(entry: VodProgressEntry)
 }

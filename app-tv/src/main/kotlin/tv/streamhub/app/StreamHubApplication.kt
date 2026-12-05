@@ -23,6 +23,7 @@ import tv.streamhub.core.domain.provider.StreamPlatformProvider
 import tv.streamhub.core.domain.repository.AuthTokenRepository
 import tv.streamhub.core.domain.repository.FavoritesRepository
 import tv.streamhub.core.domain.repository.SettingsRepository
+import tv.streamhub.core.domain.repository.VodProgressRepository
 import tv.streamhub.core.domain.repository.WatchHistoryRepository
 import tv.streamhub.core.emotes.DefaultEmoteRegistry
 import tv.streamhub.core.emotes.EmoteRegistry
@@ -48,6 +49,8 @@ class AppContainer(application: Application) {
     val favoritesRepository: FavoritesRepository = storage.favoritesRepository
 
     val watchHistoryRepository: WatchHistoryRepository = storage.watchHistoryRepository
+
+    val vodProgressRepository: VodProgressRepository = storage.vodProgressRepository
 
     val settingsRepository: SettingsRepository = storage.settingsRepository
 

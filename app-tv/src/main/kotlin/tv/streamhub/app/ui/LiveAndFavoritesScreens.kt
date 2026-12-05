@@ -301,12 +301,13 @@ internal fun FavoritesScreen(
     favorites: List<FavoriteChannel>,
     liveKeys: Set<String>,
     onWatchChannel: (Channel) -> Unit,
+    onOpenChannelProfile: (Channel) -> Unit = {},
     onRemoveFavorite: (Platform, String) -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         SectionHeader(
             title = "Избранные каналы (локально в Room)",
-            subtitle = "Работает без аккаунта • Выберите канал, чтобы открыть или удалить",
+            subtitle = "Работает без аккаунта • Выберите канал, чтобы открыть эфир, записи или удалить",
         )
         Spacer(modifier = Modifier.height(20.dp))
 
@@ -327,10 +328,12 @@ internal fun FavoritesScreen(
             ) {
                 items(favorites, key = { it.compositeKey }, contentType = { "favorite_card" }) { favorite ->
                     val isLive = favorite.compositeKey in liveKeys
+                    val channel = favorite.toChannel(isLive = isLive)
                     FavoriteManageCard(
                         favorite = favorite,
                         isLive = isLive,
-                        onWatch = { onWatchChannel(favorite.toChannel(isLive = isLive)) },
+                        onWatch = { onWatchChannel(channel) },
+                        onOpenProfile = { onOpenChannelProfile(channel) },
                         onRemove = { onRemoveFavorite(favorite.platform, favorite.channelId) },
                     )
                 }
@@ -344,6 +347,7 @@ private fun FavoriteManageCard(
     favorite: FavoriteChannel,
     isLive: Boolean,
     onWatch: () -> Unit,
+    onOpenProfile: () -> Unit,
     onRemove: () -> Unit,
 ) {
     Column(
@@ -375,10 +379,13 @@ private fun FavoriteManageCard(
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = onWatch) {
-                Text(text = if (isLive) "Смотреть" else "Открыть")
+                Text(text = if (isLive) "Эфир" else "Открыть")
+            }
+            Button(onClick = onOpenProfile) {
+                Text(text = "VOD")
             }
             Button(onClick = onRemove) {
-                Text(text = "Удалить")
+                Text(text = "✕")
             }
         }
     }

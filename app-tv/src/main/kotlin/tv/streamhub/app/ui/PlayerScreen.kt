@@ -59,6 +59,7 @@ import okhttp3.OkHttpClient
 import tv.streamhub.core.chatui.ChatOverlayPanel
 import tv.streamhub.core.chatui.ChatPanelOptions
 import tv.streamhub.core.domain.model.ChatDisplayMode
+import tv.streamhub.core.domain.model.PlaybackContentKind
 import tv.streamhub.core.domain.model.PlayerBufferProfile
 import tv.streamhub.core.domain.model.StreamInfo
 import tv.streamhub.core.player.AutoFrameRateApplier
@@ -252,14 +253,21 @@ fun PlayerScreen(
         activeSubBar, controlsVisible, hasError, primaryControlFocus,
         { activeSubBar = PlayerSubBar.NONE }, { controlsVisible = false }, callbacks.onClose,
     )
+    val isVodOrClip = playback.contentKind != PlaybackContentKind.LIVE
+    val onLeftAction = {
+        when {
+            isVodOrClip -> controller.seekByMs(-10_000L)
+            multistream.secondaryPlayback != null -> multistream.onToggleAudioFocus()
+        }
+    }
+    val onRewindAction = { if (isVodOrClip) controller.seekByMs(10_000L) else controller.rewindLive30s() }
     val rootModifier = modifier.fillMaxSize().background(Color.Black)
         .focusRequester(rootFocusRequester).focusable()
         .onPreviewKeyEvent { keyEvent ->
             if (keyEvent.type == KeyEventType.KeyDown) lastInteractionNonce++
             handlePlayerKeyEvent(
                 controlsVisible, keyEvent, { controlsVisible = true }, controller::togglePlayPause,
-                { if (multistream.secondaryPlayback != null) multistream.onToggleAudioFocus() },
-                { controller.rewindLive30s() }, callbacks,
+                { onLeftAction() }, { onRewindAction() }, callbacks,
             )
         }
     PlayerScreenLayout(
@@ -475,6 +483,15 @@ private fun BindPlayerHardwareAndSleep(
             }
         }
     }
+    LaunchedEffect(controller, controlsModel.playback.contentKind, controlsModel.playback.vodInfo?.compositeKey) {
+        if (controlsModel.playback.contentKind == PlaybackContentKind.LIVE) return@LaunchedEffect
+        while (true) {
+            controller.refreshStats()
+            val st = controller.uiState.value
+            callbacks.onVodPositionTick(st.currentPositionMs, st.durationMs)
+            delay(500L)
+        }
+    }
     LaunchedEffect(sleepDeadlineEpochMs) {
         val deadline = sleepDeadlineEpochMs ?: return@LaunchedEffect
         val remainingMs = (deadline - System.currentTimeMillis()).coerceAtLeast(0L)
@@ -644,8 +661,8 @@ private fun BindPlayerLifecycle(
     val hasError = (playback.errorMessage ?: controlsModel.playerState.errorMessage) != null
     val showStatsForNerds = controlsModel.showStatsForNerds
 
-    LaunchedEffect(controller, playback.sources) {
-        if (playback.sources.isNotEmpty()) controller.play(playback.sources)
+    LaunchedEffect(controller, playback.sources, playback.startPositionMs) {
+        if (playback.sources.isNotEmpty()) controller.play(playback.sources, playback.startPositionMs)
     }
     LaunchedEffect(controller, showStatsForNerds) {
         if (!showStatsForNerds) return@LaunchedEffect
@@ -853,6 +870,12 @@ private fun PlayerControlsOverlay(
             )
         }
         PlayerChannelHeader(playback = model.playback)
+        if (model.playback.contentKind != PlaybackContentKind.LIVE) {
+            VodSeekProgressBar(
+                positionMs = model.playerState.currentPositionMs,
+                durationMs = model.playerState.durationMs,
+            )
+        }
         PlayerHudButtonsRow(
             model = model,
             primaryControlFocus = primaryControlFocus,

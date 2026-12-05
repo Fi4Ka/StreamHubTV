@@ -59,6 +59,7 @@ fun StreamHubTvApp(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val configuredNicknames by viewModel.configuredNicknames.collectAsStateWithLifecycle()
+    val channelProfile by viewModel.channelProfile.collectAsStateWithLifecycle()
     val pendingDeepLink = pendingDeepLinkFlow?.collectAsStateWithLifecycle()?.value
     LaunchedEffect(pendingDeepLink) {
         val target = pendingDeepLink ?: return@LaunchedEffect
@@ -71,51 +72,29 @@ fun StreamHubTvApp(
     var initialTabFocusRequested by remember { mutableStateOf(false) }
 
     if (activePlayback != null) {
-        PlayerScreen(
-            playback = activePlayback,
-            chat = PlayerChatModel(
-                messagesFlow = viewModel.activeChatMessages,
-                emoteRegistry = viewModel.emoteRegistry,
-                settings = state.settings,
-                imageLoader = chatImageLoaders?.forMode(state.settings.emotePerformanceMode),
-                highlightNickname = configuredNicknames[activePlayback.channel.platform],
-            ),
-            isFavorite = activePlayback.channel.compositeKey in state.favoriteKeys,
-            callbacks = PlayerScreenCallbacks(
-                onToggleFavorite = { viewModel.toggleFavorite(activePlayback.channel) },
-                onToggleStatsForNerds = viewModel::toggleStatsForNerds,
-                onCycleChatDisplayMode = viewModel::cycleChatDisplayMode,
-                onCycleAudioBoost = viewModel::cycleAudioBoostDb,
-                onZapChannel = { delta -> viewModel.zapChannel(delta) },
-                onSwitchToLastChannel = { viewModel.switchToLastChannel() },
-                onSendQuickReaction = viewModel::sendQuickChatReaction,
-                onOpenSecondaryStream = viewModel::openSecondaryStream,
-                onCloseSecondaryStream = viewModel::closeSecondaryStream,
-                onSwapMultistreamWindows = viewModel::swapMultistreamWindows,
-                onToggleUnifiedCrossChat = viewModel::toggleUnifiedCrossChat,
-                onAcceptRaidAlert = viewModel::acceptRaidAlert,
-                onDismissRaidAlert = viewModel::dismissRaidAlert,
-                onRetry = {
-                    viewModel.openChannel(
-                        channel = activePlayback.channel,
-                        title = activePlayback.title,
-                        categoryName = activePlayback.categoryName,
-                    )
-                },
-                onClose = viewModel::closePlayer,
-            ),
-            hooks = PlayerRuntimeHooks(
-                httpClient = httpClient,
-                networkReconnectEvents = viewModel.networkReconnectEvents,
-                remotePlayerActions = viewModel.remotePlayerActions,
-                toastMessageFlow = viewModel.playerToastMessage,
-                secondaryPlaybackFlow = viewModel.secondaryPlayback,
-                unifiedCrossChatFlow = viewModel.unifiedCrossChatEnabled,
-                activeRaidAlertFlow = viewModel.activeRaidAlert,
-                interactiveEventPillFlow = viewModel.interactiveEventPill,
-                hasPreviousChannelFlow = viewModel.hasPreviousChannel,
-                multistreamCandidates = (state.favoriteLiveStreams + state.liveStreams)
-                    .distinctBy { it.channel.compositeKey },
+        ActivePlayerHost(
+            activePlayback = activePlayback,
+            state = state,
+            viewModel = viewModel,
+            chatImageLoaders = chatImageLoaders,
+            httpClient = httpClient,
+            highlightNickname = configuredNicknames[activePlayback.channel.platform],
+            modifier = modifier,
+        )
+        return
+    }
+
+    val activeProfile = channelProfile
+    if (activeProfile != null) {
+        ChannelProfileScreen(
+            profile = activeProfile,
+            isFavorite = activeProfile.channel.compositeKey in state.favoriteKeys,
+            callbacks = ChannelProfileCallbacks(
+                onWatchLive = { viewModel.openChannel(it) },
+                onToggleFavorite = viewModel::toggleFavorite,
+                onOpenVod = viewModel::openVod,
+                onOpenClip = viewModel::openClip,
+                onClose = viewModel::closeChannelProfile,
             ),
             modifier = modifier,
         )
@@ -129,6 +108,73 @@ fun StreamHubTvApp(
         tabFocusRequesters = tabFocusRequesters,
         shouldRequestInitialTabFocus = !initialTabFocusRequested,
         onInitialTabFocusApplied = { initialTabFocusRequested = true },
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun ActivePlayerHost(
+    activePlayback: ActivePlaybackState,
+    state: StreamHubUiState,
+    viewModel: StreamHubViewModel,
+    chatImageLoaders: ChatEmoteImageLoaders?,
+    httpClient: OkHttpClient?,
+    highlightNickname: String?,
+    modifier: Modifier = Modifier,
+) {
+    PlayerScreen(
+        playback = activePlayback,
+        chat = PlayerChatModel(
+            messagesFlow = viewModel.activeChatMessages,
+            emoteRegistry = viewModel.emoteRegistry,
+            settings = state.settings,
+            imageLoader = chatImageLoaders?.forMode(state.settings.emotePerformanceMode),
+            highlightNickname = highlightNickname,
+        ),
+        isFavorite = activePlayback.channel.compositeKey in state.favoriteKeys,
+        callbacks = PlayerScreenCallbacks(
+            onToggleFavorite = { viewModel.toggleFavorite(activePlayback.channel) },
+            onToggleStatsForNerds = viewModel::toggleStatsForNerds,
+            onCycleChatDisplayMode = viewModel::cycleChatDisplayMode,
+            onCycleAudioBoost = viewModel::cycleAudioBoostDb,
+            onZapChannel = { delta -> viewModel.zapChannel(delta) },
+            onSwitchToLastChannel = { viewModel.switchToLastChannel() },
+            onSendQuickReaction = viewModel::sendQuickChatReaction,
+            onOpenSecondaryStream = viewModel::openSecondaryStream,
+            onCloseSecondaryStream = viewModel::closeSecondaryStream,
+            onSwapMultistreamWindows = viewModel::swapMultistreamWindows,
+            onToggleUnifiedCrossChat = viewModel::toggleUnifiedCrossChat,
+            onAcceptRaidAlert = viewModel::acceptRaidAlert,
+            onDismissRaidAlert = viewModel::dismissRaidAlert,
+            onOpenChannelProfile = { viewModel.openChannelProfile(activePlayback.channel) },
+            onVodPositionTick = viewModel::onVodPositionTick,
+            onRetry = {
+                val vod = activePlayback.vodInfo
+                if (vod != null) {
+                    viewModel.openVod(vod)
+                } else {
+                    viewModel.openChannel(
+                        channel = activePlayback.channel,
+                        title = activePlayback.title,
+                        categoryName = activePlayback.categoryName,
+                    )
+                }
+            },
+            onClose = viewModel::closePlayer,
+        ),
+        hooks = PlayerRuntimeHooks(
+            httpClient = httpClient,
+            networkReconnectEvents = viewModel.networkReconnectEvents,
+            remotePlayerActions = viewModel.remotePlayerActions,
+            toastMessageFlow = viewModel.playerToastMessage,
+            secondaryPlaybackFlow = viewModel.secondaryPlayback,
+            unifiedCrossChatFlow = viewModel.unifiedCrossChatEnabled,
+            activeRaidAlertFlow = viewModel.activeRaidAlert,
+            interactiveEventPillFlow = viewModel.interactiveEventPill,
+            hasPreviousChannelFlow = viewModel.hasPreviousChannel,
+            multistreamCandidates = (state.favoriteLiveStreams + state.liveStreams)
+                .distinctBy { it.channel.compositeKey },
+        ),
         modifier = modifier,
     )
 }
@@ -280,6 +326,7 @@ private fun StreamHubDestinationContent(
                 favorites = state.favorites,
                 liveKeys = liveKeys,
                 onWatchChannel = { viewModel.openChannel(it) },
+                onOpenChannelProfile = viewModel::openChannelProfile,
                 onRemoveFavorite = viewModel::removeFavorite,
             )
         }
@@ -292,6 +339,7 @@ private fun StreamHubDestinationContent(
                 onSubmitSearch = viewModel::performSearch,
                 onSelectPlatform = viewModel::selectSearchPlatform,
                 onOpenChannel = { viewModel.openChannel(it) },
+                onOpenChannelProfile = viewModel::openChannelProfile,
                 onToggleFavorite = viewModel::toggleFavorite,
                 onOpenSettings = { viewModel.selectDestination(TvDestination.SETTINGS) },
             ),

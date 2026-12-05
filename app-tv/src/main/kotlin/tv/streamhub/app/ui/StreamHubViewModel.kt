@@ -37,14 +37,17 @@ import tv.streamhub.core.domain.model.DnsOverHttpsMode
 import tv.streamhub.core.domain.model.EmotePerformanceMode
 import tv.streamhub.core.domain.model.FavoriteChannel
 import tv.streamhub.core.domain.model.Platform
+import tv.streamhub.core.domain.model.PlaybackContentKind
 import tv.streamhub.core.domain.model.PlaybackSource
 import tv.streamhub.core.domain.model.PlayerBufferProfile
 import tv.streamhub.core.domain.model.StreamInfo
+import tv.streamhub.core.domain.model.VodInfo
 import tv.streamhub.core.domain.model.WatchHistoryEntry
 import tv.streamhub.core.domain.provider.StreamPlatformProvider
 import tv.streamhub.core.domain.repository.AuthTokenRepository
 import tv.streamhub.core.domain.repository.FavoritesRepository
 import tv.streamhub.core.domain.repository.SettingsRepository
+import tv.streamhub.core.domain.repository.VodProgressRepository
 import tv.streamhub.core.domain.repository.WatchHistoryRepository
 import tv.streamhub.core.emotes.EmoteRegistry
 import tv.streamhub.core.emotes.InMemoryEmoteRegistry
@@ -68,6 +71,9 @@ data class ActivePlaybackState(
     val isLoading: Boolean = true,
     val sources: List<PlaybackSource> = emptyList(),
     val errorMessage: String? = null,
+    val contentKind: PlaybackContentKind = PlaybackContentKind.LIVE,
+    val vodInfo: VodInfo? = null,
+    val startPositionMs: Long = 0L,
 )
 
 data class PlayerChatModel(
@@ -99,6 +105,8 @@ data class PlayerScreenCallbacks(
     val onToggleUnifiedCrossChat: () -> Unit = {},
     val onAcceptRaidAlert: () -> Unit = {},
     val onDismissRaidAlert: () -> Unit = {},
+    val onOpenChannelProfile: () -> Unit = {},
+    val onVodPositionTick: (Long, Long) -> Unit = { _, _ -> },
     val onRetry: () -> Unit,
     val onClose: () -> Unit,
 )
@@ -144,6 +152,7 @@ class StreamHubViewModel(
     internal val authTokenRepository: AuthTokenRepository? = null,
     internal val diagnostics: AppDiagnosticsCollector? = null,
     internal val watchHistoryRepository: WatchHistoryRepository? = null,
+    internal val vodProgressRepository: VodProgressRepository? = null,
     private val onDnsModeChanged: (DnsOverHttpsMode) -> Unit = {},
     internal val onClearTvEmoteCache: () -> Unit = {},
     private val onPublishHomeChannel: (List<StreamInfo>) -> Unit = {},
@@ -159,6 +168,9 @@ class StreamHubViewModel(
     internal var toastClearJob: Job? = null
     internal var raidClearJob: Job? = null
     internal var eventPillClearJob: Job? = null
+    internal var vodProfileJob: Job? = null
+    internal var vodReplayEngine: VodChatReplayEngine? = null
+    internal var lastSavedVodPosMs: Long = 0L
     internal var previousPlayback: ActivePlaybackState? = null
     internal var preOffloadChatMode: ChatDisplayMode = ChatDisplayMode.OVERLAY
 
@@ -168,6 +180,8 @@ class StreamHubViewModel(
     private val catalogState = MutableStateFlow(CatalogState())
     private val searchState = MutableStateFlow(SearchUiState())
     internal val activePlayback = MutableStateFlow<ActivePlaybackState?>(null)
+    internal val mutableChannelProfile = MutableStateFlow<ChannelProfileUiState?>(null)
+    val channelProfile: StateFlow<ChannelProfileUiState?> = mutableChannelProfile.asStateFlow()
     internal val mutableSecondaryPlayback = MutableStateFlow<ActivePlaybackState?>(null)
     val secondaryPlayback: StateFlow<ActivePlaybackState?> = mutableSecondaryPlayback.asStateFlow()
     internal val mutableHasPreviousChannel = MutableStateFlow(false)
@@ -417,6 +431,8 @@ class StreamHubViewModel(
         }
         chatJob?.cancel()
         resolveSourcesJob?.cancel()
+        vodReplayEngine = null
+        mutableChannelProfile.value = null
         mutableActiveChatMessages.value = emptyList()
         activePlayback.value = ActivePlaybackState(
             channel = channel,
@@ -491,6 +507,8 @@ class StreamHubViewModel(
         secondaryResolveJob = null
         raidClearJob?.cancel()
         eventPillClearJob?.cancel()
+        vodReplayEngine = null
+        lastSavedVodPosMs = 0L
         previousPlayback = null
         mutableHasPreviousChannel.value = false
         mutableSecondaryPlayback.value = null

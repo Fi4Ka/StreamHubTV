@@ -59,6 +59,7 @@ data class StreamInfo(
 enum class StreamProtocol {
     HLS,
     DASH,
+    MP4,
 }
 
 @Serializable

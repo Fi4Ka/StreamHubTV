@@ -8,13 +8,14 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [FavoriteChannelEntity::class, WatchHistoryEntity::class],
-    version = 3,
+    entities = [FavoriteChannelEntity::class, WatchHistoryEntity::class, VodProgressEntity::class],
+    version = 4,
     exportSchema = true,
 )
 abstract class StreamHubDatabase : RoomDatabase() {
     abstract fun favoriteChannelDao(): FavoriteChannelDao
     abstract fun watchHistoryDao(): WatchHistoryDao
+    abstract fun vodProgressDao(): VodProgressDao
 
     companion object {
         private const val DATABASE_NAME = "streamhub_tv.db"
@@ -47,12 +48,28 @@ abstract class StreamHubDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `vod_progress` (
+                        `vodKey` TEXT NOT NULL,
+                        `positionMs` INTEGER NOT NULL,
+                        `durationMs` INTEGER NOT NULL,
+                        `updatedAtEpochMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`vodKey`)
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
         fun create(context: Context): StreamHubDatabase = Room.databaseBuilder(
             context.applicationContext,
             StreamHubDatabase::class.java,
             DATABASE_NAME,
         )
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
             .build()
     }
 }

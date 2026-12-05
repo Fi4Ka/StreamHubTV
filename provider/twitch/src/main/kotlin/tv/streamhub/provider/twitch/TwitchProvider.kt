@@ -17,10 +17,13 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.WebSocket
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.ChatMessage
+import tv.streamhub.core.domain.model.ClipInfo
 import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.PlatformAuthToken
 import tv.streamhub.core.domain.model.PlaybackSource
 import tv.streamhub.core.domain.model.StreamInfo
+import tv.streamhub.core.domain.model.VodChatChunk
+import tv.streamhub.core.domain.model.VodInfo
 import tv.streamhub.core.domain.provider.StreamPlatformProvider
 import tv.streamhub.core.network.NetworkClientFactory
 import java.io.IOException
@@ -102,6 +105,44 @@ class TwitchProvider(
         text = text,
         authToken = authToken,
     )
+
+    override suspend fun getChannelVods(channel: Channel, limit: Int): Result<List<VodInfo>> = runCatching {
+        val login = channel.slug.ifBlank { channel.id }.trim().lowercase()
+        if (login.isEmpty()) return@runCatching emptyList()
+        val raw = executeGqlPost(TwitchVodAndClipExtractor.buildChannelVodsBody(login, limit.coerceIn(1, 30)))
+        TwitchVodAndClipExtractor.parseChannelVods(channel, raw)
+    }.onFailure { if (it is CancellationException) throw it }
+
+    override suspend fun resolveVodSources(vod: VodInfo): Result<List<PlaybackSource>> = runCatching {
+        val vodId = vod.id.trim()
+        if (vodId.isEmpty()) throw IOException("Не указан ID записи Twitch")
+        val raw = executeGqlPost(TwitchVodAndClipExtractor.buildVodPlaybackTokenBody(vodId))
+        val source = TwitchVodAndClipExtractor.parseVodPlaybackSource(
+            vodId = vodId,
+            rawJson = raw,
+            randomNonce = Random.nextInt(100_000, 1_000_000),
+            usherBaseUrl = usherBaseUrl,
+        ) ?: throw IOException("Не удалось получить HLS-поток для записи Twitch #$vodId")
+        listOf(source)
+    }.onFailure { if (it is CancellationException) throw it }
+
+    override suspend fun fetchVodChatChunk(
+        vod: VodInfo,
+        offsetSeconds: Long,
+        cursor: String?,
+    ): Result<VodChatChunk> = runCatching {
+        val raw = executeGqlPost(
+            TwitchVodAndClipExtractor.buildVodChatChunkBody(vod.id.trim(), offsetSeconds, cursor),
+        )
+        TwitchVodAndClipExtractor.parseVodChatChunk(vod, raw)
+    }.onFailure { if (it is CancellationException) throw it }
+
+    override suspend fun getChannelClips(channel: Channel, limit: Int): Result<List<ClipInfo>> = runCatching {
+        val login = channel.slug.ifBlank { channel.id }.trim().lowercase()
+        if (login.isEmpty()) return@runCatching emptyList()
+        val raw = executeGqlPost(TwitchVodAndClipExtractor.buildChannelClipsBody(login, limit.coerceIn(1, 30)))
+        TwitchVodAndClipExtractor.parseChannelClips(channel, raw)
+    }.onFailure { if (it is CancellationException) throw it }
 
     private suspend fun fetchChannelLiveStreamsBatch(logins: List<String>): List<StreamInfo> =
         runCatching {

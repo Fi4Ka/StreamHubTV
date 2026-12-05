@@ -17,6 +17,7 @@ import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.session.MediaSession
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -75,6 +76,7 @@ class StreamPlayerController(
     private var maxVideoHeightCap: Int? = null
     private var maxVideoFpsCap: Int? = null
     private var extraLiveOffsetMs: Long = 0L
+    private var initialStartPositionMs: Long = 0L
     private val timelineWindow = androidx.media3.common.Timeline.Window()
 
     private val playerListener = object : Player.Listener {
@@ -159,7 +161,10 @@ class StreamPlayerController(
         exoPlayer.addAnalyticsListener(analyticsListener)
     }
 
-    fun play(playbackSources: List<PlaybackSource>) {
+    fun play(
+        playbackSources: List<PlaybackSource>,
+        startPositionMs: Long = 0L,
+    ) {
         if (playbackSources.isEmpty()) {
             mutableUiState.update {
                 it.copy(
@@ -176,12 +181,29 @@ class StreamPlayerController(
         }
         currentSourceIndex = 0
         totalDroppedFrames = 0
+        initialStartPositionMs = startPositionMs.coerceAtLeast(0L)
         val resetParams = exoPlayer.trackSelectionParameters.buildUpon()
             .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
         applyVideoCapConstraints(resetParams, maxVideoHeightCap, maxVideoFpsCap)
         exoPlayer.trackSelectionParameters = resetParams.build()
         mutableUiState.update { it.copy(selectedQualityId = VideoQualityOption.AUTO_ID) }
         prepareCurrentSource()
+    }
+
+    fun seekByMs(deltaMs: Long): Boolean {
+        if (!exoPlayer.isCurrentMediaItemSeekable) return false
+        val duration = exoPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L }
+        val rawTarget = (exoPlayer.currentPosition + deltaMs).coerceAtLeast(0L)
+        val clamped = if (duration != null) rawTarget.coerceAtMost(duration) else rawTarget
+        exoPlayer.seekTo(clamped)
+        mutableUiState.update {
+            it.copy(
+                currentPositionMs = clamped,
+                durationMs = duration ?: it.durationMs,
+                isSeekable = true,
+            )
+        }
+        return true
     }
 
     fun toggleAudioOnly() {
@@ -288,10 +310,15 @@ class StreamPlayerController(
 
     fun refreshStats() {
         val pdtMs = resolveCurrentProgramDateTimeMs()
+        val durationMs = exoPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+        val positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
         mutableUiState.update {
             it.copy(
                 stats = buildStatsSnapshot(),
                 programDateTimeMs = pdtMs,
+                currentPositionMs = positionMs,
+                durationMs = durationMs,
+                isSeekable = exoPlayer.isCurrentMediaItemSeekable,
             )
         }
     }
@@ -335,6 +362,9 @@ class StreamPlayerController(
         }
         val mediaSource = buildLiveMediaSource(source, bufferProfile, okHttpClient, PLAYER_USER_AGENT)
         exoPlayer.setMediaSource(mediaSource)
+        if (initialStartPositionMs > 0L) {
+            exoPlayer.seekTo(initialStartPositionMs)
+        }
         exoPlayer.prepare()
         exoPlayer.playWhenReady = true
     }
@@ -503,6 +533,9 @@ private fun buildLiveMediaSource(
             .createMediaSource(mediaItem)
 
         StreamProtocol.DASH -> DashMediaSource.Factory(dataSourceFactory)
+            .createMediaSource(mediaItem)
+
+        StreamProtocol.MP4 -> ProgressiveMediaSource.Factory(dataSourceFactory)
             .createMediaSource(mediaItem)
     }
 }

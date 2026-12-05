@@ -3,10 +3,13 @@ package tv.streamhub.core.domain.provider
 import kotlinx.coroutines.flow.Flow
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.ChatMessage
+import tv.streamhub.core.domain.model.ClipInfo
 import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.PlatformAuthToken
 import tv.streamhub.core.domain.model.PlaybackSource
 import tv.streamhub.core.domain.model.StreamInfo
+import tv.streamhub.core.domain.model.VodChatChunk
+import tv.streamhub.core.domain.model.VodInfo
 
 /**
  * Isolated platform extractor contract inspired by NewPipeExtractor.
@@ -33,4 +36,24 @@ interface StreamPlatformProvider {
     ): Result<Unit> = Result.failure(
         UnsupportedOperationException("Отправка сообщений не поддерживается для ${platform.displayName}"),
     )
+
+    suspend fun getChannelVods(
+        channel: Channel,
+        limit: Int = 16,
+    ): Result<List<VodInfo>> = Result.success(emptyList())
+
+    suspend fun resolveVodSources(vod: VodInfo): Result<List<PlaybackSource>> = Result.failure(
+        UnsupportedOperationException("Воспроизведение VOD не поддерживается для ${platform.displayName}"),
+    )
+
+    suspend fun fetchVodChatChunk(
+        vod: VodInfo,
+        offsetSeconds: Long,
+        cursor: String? = null,
+    ): Result<VodChatChunk> = Result.success(VodChatChunk(emptyList()))
+
+    suspend fun getChannelClips(
+        channel: Channel,
+        limit: Int = 16,
+    ): Result<List<ClipInfo>> = Result.success(emptyList())
 }

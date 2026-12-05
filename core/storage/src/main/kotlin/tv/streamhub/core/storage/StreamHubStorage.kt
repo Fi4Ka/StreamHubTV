@@ -4,6 +4,7 @@ import android.content.Context
 import tv.streamhub.core.domain.repository.AuthTokenRepository
 import tv.streamhub.core.domain.repository.FavoritesRepository
 import tv.streamhub.core.domain.repository.SettingsRepository
+import tv.streamhub.core.domain.repository.VodProgressRepository
 import tv.streamhub.core.domain.repository.WatchHistoryRepository
 import tv.streamhub.core.storage.db.StreamHubDatabase
 
@@ -15,6 +16,9 @@ class StreamHubStorage(context: Context) {
 
     val watchHistoryRepository: WatchHistoryRepository =
         RoomWatchHistoryRepository(database.watchHistoryDao())
+
+    val vodProgressRepository: VodProgressRepository =
+        RoomVodProgressRepository(database.vodProgressDao())
 
     val settingsRepository: SettingsRepository =
         DataStoreSettingsRepository(context)

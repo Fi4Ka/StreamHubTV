@@ -68,6 +68,7 @@ internal data class SearchCallbacks(
     val onSubmitSearch: (String) -> Unit,
     val onSelectPlatform: (Platform?) -> Unit,
     val onOpenChannel: (Channel) -> Unit,
+    val onOpenChannelProfile: (Channel) -> Unit = {},
     val onToggleFavorite: (Channel) -> Unit,
     val onOpenSettings: () -> Unit,
 )
@@ -121,6 +122,7 @@ internal fun SearchScreen(
             search = search,
             favoriteKeys = favoriteKeys,
             onOpenChannel = callbacks.onOpenChannel,
+            onOpenChannelProfile = callbacks.onOpenChannelProfile,
             onToggleFavorite = callbacks.onToggleFavorite,
         )
     }
@@ -256,6 +258,7 @@ private fun SearchResultsContent(
     search: SearchUiState,
     favoriteKeys: Set<String>,
     onOpenChannel: (Channel) -> Unit,
+    onOpenChannelProfile: (Channel) -> Unit,
     onToggleFavorite: (Channel) -> Unit,
 ) {
     when {
@@ -292,6 +295,7 @@ private fun SearchResultsContent(
                         channel = channel,
                         isFavorite = channel.compositeKey in favoriteKeys,
                         onOpen = { onOpenChannel(channel) },
+                        onOpenProfile = { onOpenChannelProfile(channel) },
                         onToggleFavorite = { onToggleFavorite(channel) },
                     )
                 }
@@ -305,6 +309,7 @@ private fun SearchResultCard(
     channel: Channel,
     isFavorite: Boolean,
     onOpen: () -> Unit,
+    onOpenProfile: () -> Unit,
     onToggleFavorite: () -> Unit,
 ) {
     Column(
@@ -344,7 +349,10 @@ private fun SearchResultCard(
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = onOpen) {
-                Text(text = if (channel.isLive) "Смотреть" else "Открыть")
+                Text(text = if (channel.isLive) "Эфир" else "Открыть")
+            }
+            Button(onClick = onOpenProfile) {
+                Text(text = "VOD")
             }
             Button(onClick = onToggleFavorite) {
                 Text(text = if (isFavorite) "★" else "☆")

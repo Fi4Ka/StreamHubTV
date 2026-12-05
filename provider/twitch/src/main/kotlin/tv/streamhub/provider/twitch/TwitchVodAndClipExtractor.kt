@@ -1,0 +1,318 @@
+package tv.streamhub.provider.twitch
+
+import java.net.URLEncoder
+import java.util.Locale
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import tv.streamhub.core.domain.model.Channel
+import tv.streamhub.core.domain.model.ChatBadge
+import tv.streamhub.core.domain.model.ChatMessage
+import tv.streamhub.core.domain.model.ClipInfo
+import tv.streamhub.core.domain.model.Platform
+import tv.streamhub.core.domain.model.PlaybackSource
+import tv.streamhub.core.domain.model.StreamProtocol
+import tv.streamhub.core.domain.model.VodChatChunk
+import tv.streamhub.core.domain.model.VodChatMessage
+import tv.streamhub.core.domain.model.VodInfo
+import tv.streamhub.core.network.NetworkClientFactory
+
+internal object TwitchVodAndClipExtractor {
+    private val json: Json = NetworkClientFactory.defaultJson
+
+    private const val CHANNEL_VODS_GQL = """
+        query(${'$'}login: String!, ${'$'}limit: Int!) {
+          user(login: ${'$'}login) {
+            videos(first: ${'$'}limit, type: ARCHIVE, sort: TIME) {
+              edges {
+                node {
+                  id title lengthSeconds viewCount createdAt
+                  previewThumbnailURL(width: 640, height: 360)
+                  game { name }
+                }
+              }
+            }
+          }
+        }
+    """
+
+    private const val VOD_TOKEN_GQL = """
+        query(${'$'}vodId: ID!) {
+          videoPlaybackAccessToken(
+            id: ${'$'}vodId,
+            params: { platform: "web", playerBackend: "mediaplayer", playerType: "site" }
+          ) { value signature }
+        }
+    """
+
+    private const val VOD_COMMENTS_BY_OFFSET_GQL = """
+        query(${'$'}vodId: ID!, ${'$'}offset: Int!) {
+          video(id: ${'$'}vodId) {
+            comments(contentOffsetSeconds: ${'$'}offset) {
+              edges {
+                cursor
+                node {
+                  id contentOffsetSeconds
+                  commenter { displayName }
+                  message {
+                    userColor
+                    userBadges { setID }
+                    fragments { text }
+                  }
+                }
+              }
+              pageInfo { hasNextPage }
+            }
+          }
+        }
+    """
+
+    private const val VOD_COMMENTS_BY_CURSOR_GQL = """
+        query(${'$'}vodId: ID!, ${'$'}cursor: Cursor!) {
+          video(id: ${'$'}vodId) {
+            comments(after: ${'$'}cursor) {
+              edges {
+                cursor
+                node {
+                  id contentOffsetSeconds
+                  commenter { displayName }
+                  message {
+                    userColor
+                    userBadges { setID }
+                    fragments { text }
+                  }
+                }
+              }
+              pageInfo { hasNextPage }
+            }
+          }
+        }
+    """
+
+    private const val CHANNEL_CLIPS_GQL = """
+        query(${'$'}login: String!, ${'$'}limit: Int!) {
+          user(login: ${'$'}login) {
+            clips(first: ${'$'}limit, criteria: { period: LAST_30_DAYS }) {
+              edges {
+                node {
+                  id slug title viewCount durationSeconds createdAt
+                  thumbnailURL
+                  curator { displayName }
+                  videoQualities { sourceURL quality frameRate }
+                  playbackAccessToken(params: { platform: "web", playerType: "site" }) {
+                    signature value
+                  }
+                }
+              }
+            }
+          }
+        }
+    """
+
+    fun buildChannelVodsBody(login: String, limit: Int): String = json.encodeToString(
+        TwitchGqlRequest(
+            query = CHANNEL_VODS_GQL.trimIndent(),
+            variables = mapOf("login" to JsonPrimitive(login), "limit" to JsonPrimitive(limit)),
+        ),
+    )
+
+    fun buildVodPlaybackTokenBody(vodId: String): String = json.encodeToString(
+        TwitchGqlRequest(
+            query = VOD_TOKEN_GQL.trimIndent(),
+            variables = mapOf("vodId" to JsonPrimitive(vodId)),
+        ),
+    )
+
+    fun buildVodChatChunkBody(vodId: String, offsetSeconds: Long, cursor: String?): String {
+        val cleanCursor = cursor?.trim()?.takeIf { it.isNotEmpty() }
+        return if (cleanCursor != null) {
+            json.encodeToString(
+                TwitchGqlRequest(
+                    query = VOD_COMMENTS_BY_CURSOR_GQL.trimIndent(),
+                    variables = mapOf("vodId" to JsonPrimitive(vodId), "cursor" to JsonPrimitive(cleanCursor)),
+                ),
+            )
+        } else {
+            json.encodeToString(
+                TwitchGqlRequest(
+                    query = VOD_COMMENTS_BY_OFFSET_GQL.trimIndent(),
+                    variables = mapOf(
+                        "vodId" to JsonPrimitive(vodId),
+                        "offset" to JsonPrimitive(offsetSeconds.coerceAtLeast(0L).toInt()),
+                    ),
+                ),
+            )
+        }
+    }
+
+    fun buildChannelClipsBody(login: String, limit: Int): String = json.encodeToString(
+        TwitchGqlRequest(
+            query = CHANNEL_CLIPS_GQL.trimIndent(),
+            variables = mapOf("login" to JsonPrimitive(login), "limit" to JsonPrimitive(limit)),
+        ),
+    )
+
+    fun parseChannelVods(channel: Channel, rawJson: String): List<VodInfo> {
+        val root = parseObjectOrNull(rawJson) ?: return emptyList()
+        val edges = root.obj("data")?.obj("user")?.obj("videos")?.arr("edges") ?: return emptyList()
+        return edges.mapNotNull { edge ->
+            val node = (edge as? JsonObject)?.obj("node") ?: return@mapNotNull null
+            val id = node.str("id")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            VodInfo(
+                id = id,
+                platform = Platform.TWITCH,
+                channel = channel,
+                title = node.str("title").orEmpty().ifBlank { "Запись стрима" },
+                categoryName = node.obj("game")?.str("name").orEmpty(),
+                thumbnailUrl = normalizeTwitchThumb(node.str("previewThumbnailURL")),
+                durationSec = node.long("lengthSeconds") ?: 0L,
+                viewCount = node.int("viewCount") ?: 0,
+                createdAtLabel = node.str("createdAt").orEmpty().take(10),
+            )
+        }
+    }
+
+    fun parseVodPlaybackSource(
+        vodId: String,
+        rawJson: String,
+        randomNonce: Int,
+        usherBaseUrl: String,
+    ): PlaybackSource? {
+        val tokenObj = parseObjectOrNull(rawJson)?.obj("data")?.obj("videoPlaybackAccessToken")
+        val value = tokenObj?.str("value")?.takeIf { it.isNotBlank() }
+        val sig = tokenObj?.str("signature")?.takeIf { it.isNotBlank() }
+        if (value == null || sig == null) return null
+        val encodedToken = URLEncoder.encode(value, "UTF-8")
+        val encodedSig = URLEncoder.encode(sig, "UTF-8")
+        val url = "${usherBaseUrl.trimEnd('/')}/vod/$vodId.m3u8" +
+            "?allow_source=true&allow_audio_only=false&supported_codecs=h265,h264" +
+            "&platform=web&player=twitchweb&p=$randomNonce&sig=$encodedSig&token=$encodedToken"
+        return PlaybackSource(
+            url = url,
+            protocol = StreamProtocol.HLS,
+            qualityLabel = "Twitch VOD HLS",
+            headers = mapOf("Referer" to "https://www.twitch.tv/", "Origin" to "https://www.twitch.tv"),
+            isLowLatency = false,
+        )
+    }
+
+    fun parseVodChatChunk(vod: VodInfo, rawJson: String): VodChatChunk {
+        val root = parseObjectOrNull(rawJson) ?: return VodChatChunk(emptyList())
+        val commentsObj = root.obj("data")?.obj("video")?.obj("comments") ?: return VodChatChunk(emptyList())
+        val edges = commentsObj.arr("edges") ?: return VodChatChunk(emptyList())
+        val hasNext = commentsObj.obj("pageInfo")?.get("hasNextPage")?.jsonPrimitive?.contentOrNull == "true"
+        var lastCursor: String? = null
+        val items = edges.mapNotNull { edgeEl ->
+            val edge = edgeEl as? JsonObject ?: return@mapNotNull null
+            edge.str("cursor")?.takeIf { it.isNotBlank() }?.let { lastCursor = it }
+            parseVodCommentNode(vod, edge.obj("node"))
+        }
+        return VodChatChunk(
+            messages = items.sortedBy { it.offsetSeconds },
+            nextCursor = if (hasNext) lastCursor else null,
+        )
+    }
+
+    fun parseChannelClips(channel: Channel, rawJson: String): List<ClipInfo> {
+        val root = parseObjectOrNull(rawJson) ?: return emptyList()
+        val edges = root.obj("data")?.obj("user")?.obj("clips")?.arr("edges") ?: return emptyList()
+        return edges.mapNotNull { edgeEl ->
+            val node = (edgeEl as? JsonObject)?.obj("node") ?: return@mapNotNull null
+            val id = node.str("slug") ?: node.str("id") ?: return@mapNotNull null
+            val playbackUrl = resolveSignedClipUrl(node)
+            ClipInfo(
+                id = id,
+                platform = Platform.TWITCH,
+                channel = channel,
+                title = node.str("title").orEmpty().ifBlank { "Клип" },
+                creatorName = node.obj("curator")?.str("displayName").orEmpty(),
+                thumbnailUrl = node.str("thumbnailURL"),
+                durationSec = node.int("durationSeconds") ?: 0,
+                viewCount = node.int("viewCount") ?: 0,
+                createdAtLabel = node.str("createdAt").orEmpty().take(10),
+                playbackUrl = playbackUrl,
+            )
+        }.filter { !it.playbackUrl.isNullOrBlank() }
+    }
+
+    private fun parseObjectOrNull(raw: String): JsonObject? =
+        runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+}
+
+private fun parseVodCommentNode(vod: VodInfo, node: JsonObject?): VodChatMessage? {
+    val id = node?.str("id")?.takeIf { it.isNotBlank() }
+    val offsetSec = node?.long("contentOffsetSeconds")
+    val msgObj = node?.obj("message")
+    val text = msgObj?.arr("fragments")?.joinToString("") { frag ->
+        (frag as? JsonObject)?.str("text").orEmpty()
+    }?.trim().orEmpty()
+    if (id == null || offsetSec == null || text.isEmpty()) return null
+    val author = node.obj("commenter")?.str("displayName")?.takeIf { it.isNotBlank() } ?: "Зритель"
+    val colorHex = parseHexColor(msgObj?.str("userColor"))
+    val badges = msgObj?.arr("userBadges")?.mapNotNull { badgeEl ->
+        val setId = (badgeEl as? JsonObject)?.str("setID")?.lowercase(Locale.ROOT) ?: return@mapNotNull null
+        mapSimpleBadge(setId)
+    }.orEmpty()
+    return VodChatMessage(
+        offsetSeconds = offsetSec.coerceAtLeast(0L),
+        message = ChatMessage(
+            id = "vod_${vod.id}_$id",
+            platform = Platform.TWITCH,
+            channelId = vod.channel.canonicalId,
+            authorName = author,
+            authorColorHex = colorHex,
+            badges = badges,
+            text = text,
+            timestampEpochMs = offsetSec * 1_000L,
+        ),
+    )
+}
+
+private fun resolveSignedClipUrl(node: JsonObject): String? {
+    val sourceUrl = node.arr("videoQualities")?.firstNotNullOfOrNull { q ->
+        (q as? JsonObject)?.str("sourceURL")?.takeIf { it.startsWith("https://") }
+    } ?: return null
+    val tokenObj = node.obj("playbackAccessToken")
+    val sig = tokenObj?.str("signature")?.takeIf { it.isNotBlank() }
+    val token = tokenObj?.str("value")?.takeIf { it.isNotBlank() }
+    return if (sig != null && token != null) {
+        val sep = if ('?' in sourceUrl) "&" else "?"
+        "$sourceUrl${sep}sig=${URLEncoder.encode(sig, "UTF-8")}&token=${URLEncoder.encode(token, "UTF-8")}"
+    } else {
+        sourceUrl
+    }
+}
+
+private fun normalizeTwitchThumb(url: String?): String? =
+    url?.replace("%{width}", "640")?.replace("%{height}", "360")
+
+private fun parseHexColor(raw: String?): Long {
+    val hex = raw?.trim()?.removePrefix("#") ?: return 0xFFB8A9FF
+    return if (hex.length == 6) {
+        runCatching { 0xFF000000L or hex.toLong(16) }.getOrDefault(0xFFB8A9FF)
+    } else {
+        0xFFB8A9FF
+    }
+}
+
+private fun mapSimpleBadge(setId: String): ChatBadge? = when (setId) {
+    "broadcaster" -> ChatBadge("broadcaster", "HOST", "")
+    "moderator" -> ChatBadge("moderator", "MOD", "")
+    "vip" -> ChatBadge("vip", "VIP", "")
+    "subscriber", "founder" -> ChatBadge("subscriber", "SUB", "")
+    else -> null
+}
+
+private fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject
+private fun JsonObject.arr(key: String): JsonArray? = this[key] as? JsonArray
+private fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull
+private fun JsonObject.int(key: String): Int? = (this[key] as? JsonPrimitive)?.intOrNull
+private fun JsonObject.long(key: String): Long? = (this[key] as? JsonPrimitive)?.longOrNull
