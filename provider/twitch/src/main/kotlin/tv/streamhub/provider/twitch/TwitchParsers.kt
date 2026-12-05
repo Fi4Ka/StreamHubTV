@@ -23,7 +23,7 @@ internal object TwitchQueries {
     private val json: Json = NetworkClientFactory.defaultJson
 
     private const val STREAM_NODE_FIELDS = """
-        id title viewersCount createdAt broadcasterLanguage
+        id title viewersCount createdAt
         previewImageURL(width: 640, height: 360)
         game { name }
         broadcaster { id login displayName profileImageURL(width: 70) }
@@ -57,7 +57,7 @@ internal object TwitchQueries {
     """
 
     private const val GAME_STREAMS_LANG_GQL = """
-        query(${'$'}game: String!, ${'$'}limit: Int!, ${'$'}langs: [Language!]) {
+        query(${'$'}game: String!, ${'$'}limit: Int!, ${'$'}langs: [String!]) {
           game(name: ${'$'}game) {
             name
             streams(first: ${'$'}limit, options: { languages: ${'$'}langs, sort: VIEWER_COUNT }) {
@@ -185,14 +185,15 @@ internal object TwitchQueries {
 internal object TwitchParsers {
     private val json: Json = NetworkClientFactory.defaultJson
 
-    fun parseTopStreams(rawJson: String): List<StreamInfo> {
+    fun parseTopStreams(rawJson: String, defaultLanguage: String = ""): List<StreamInfo> {
         val response = json.decodeFromString<TwitchTopStreamsResponse>(rawJson)
         if (response.data == null && response.errors.isNotEmpty()) {
             throw java.io.IOException(response.errors.first().message.ifBlank { "Twitch GQL error" })
         }
         val edges = response.data?.game?.streams?.edges
             ?: response.data?.streams?.edges.orEmpty()
-        return edges.mapNotNull { edge -> mapStreamNode(edge.node) }
+        val fallbackLang = defaultLanguage.trim().lowercase(Locale.ROOT)
+        return edges.mapNotNull { edge -> mapStreamNode(edge.node, fallbackLang) }
     }
 
     fun parseSearchChannels(rawJson: String, limit: Int): List<Channel> {
@@ -252,7 +253,7 @@ internal object TwitchParsers {
         isLowLatency = true,
     )
 
-    private fun mapStreamNode(node: TwitchStreamNodeDto?): StreamInfo? {
+    private fun mapStreamNode(node: TwitchStreamNodeDto?, fallbackLanguage: String = ""): StreamInfo? {
         val broadcaster = node?.broadcaster ?: return null
         val channel = mapUserToChannel(broadcaster)?.copy(isLive = true) ?: return null
         return StreamInfo(
@@ -262,7 +263,7 @@ internal object TwitchParsers {
             viewerCount = node.viewersCount,
             thumbnailUrl = node.previewImageURL.takeIf { it.isNotBlank() },
             startedAtEpochMs = parseIsoTimestampMs(node.createdAt),
-            language = node.broadcasterLanguage.trim().lowercase(Locale.ROOT),
+            language = node.broadcasterLanguage.trim().lowercase(Locale.ROOT).ifEmpty { fallbackLanguage },
         )
     }
 

@@ -8,7 +8,7 @@ import tv.streamhub.core.domain.model.Platform
 class TwitchCatalogFilterTest {
 
     @Test
-    fun `buildTopStreamsBody encodes RU language and normalizes Counter-Strike 2 to Counter-Strike`() {
+    fun `buildTopStreamsBody encodes RU language as String list and normalizes Counter-Strike 2`() {
         val body = TwitchQueries.buildTopStreamsBody(
             limit = 24,
             language = "ru",
@@ -16,11 +16,12 @@ class TwitchCatalogFilterTest {
         )
         assertTrue(body.contains("\"game\":\"Counter-Strike\""))
         assertTrue(body.contains("\"langs\":[\"RU\"]"))
-        assertTrue(body.contains("broadcasterLanguage"))
+        assertTrue(body.contains("[String!]"))
+        assertTrue(!body.contains("broadcasterLanguage"))
     }
 
     @Test
-    fun `parseTopStreams reads game streams edges and broadcasterLanguage`() {
+    fun `parseTopStreams reads game streams edges and applies defaultLanguage`() {
         val raw = """
             {
               "data": {
@@ -33,26 +34,11 @@ class TwitchCatalogFilterTest {
                           "id": "101",
                           "title": "FACEIT 3500 ELO",
                           "viewersCount": 14500,
-                          "broadcasterLanguage": "ru",
                           "game": { "name": "Counter-Strike" },
                           "broadcaster": {
                             "id": "555",
                             "login": "cs2_pro_ru",
                             "displayName": "CS2ProRU"
-                          }
-                        }
-                      },
-                      {
-                        "node": {
-                          "id": "102",
-                          "title": "ESL Major Live",
-                          "viewersCount": 22000,
-                          "broadcasterLanguage": "en",
-                          "game": { "name": "Counter-Strike" },
-                          "broadcaster": {
-                            "id": "556",
-                            "login": "esl_cs",
-                            "displayName": "ESL_CS"
                           }
                         }
                       }
@@ -63,12 +49,11 @@ class TwitchCatalogFilterTest {
             }
         """.trimIndent()
 
-        val streams = TwitchParsers.parseTopStreams(raw)
-        assertEquals(2, streams.size)
+        val streams = TwitchParsers.parseTopStreams(raw, defaultLanguage = "ru")
+        assertEquals(1, streams.size)
         assertEquals(Platform.TWITCH, streams[0].channel.platform)
         assertEquals("cs2_pro_ru", streams[0].channel.slug)
         assertEquals("ru", streams[0].language)
         assertEquals("Counter-Strike", streams[0].categoryName)
-        assertEquals("en", streams[1].language)
     }
 }

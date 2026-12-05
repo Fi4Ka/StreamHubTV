@@ -54,7 +54,7 @@ class TwitchProvider(
         val rawResponse = executeGqlPost(
             TwitchQueries.buildTopStreamsBody(limit = safeLimit, language = language, category = category),
         )
-        TwitchParsers.parseTopStreams(rawResponse)
+        TwitchParsers.parseTopStreams(rawResponse, defaultLanguage = language.orEmpty())
     }.onFailure { if (it is CancellationException) throw it }
 
     override suspend fun searchChannels(query: String, limit: Int): Result<List<Channel>> = runCatching {
