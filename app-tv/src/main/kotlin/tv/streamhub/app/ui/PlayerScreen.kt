@@ -343,15 +343,17 @@ private fun PlayerScreenLayout(
                 modifier = Modifier.fillMaxSize(),
             )
             if (displayMode == ChatDisplayMode.OVERLAY) {
+                val isPipActive = controlsModel.secondaryPlayback != null &&
+                    controlsModel.multistream.layoutMode == MultistreamLayoutMode.PIP_80_20
                 LiveChatPanelHost(
                     chat = chat,
                     displayMode = ChatDisplayMode.OVERLAY,
                     showPlatformTag = showPlatformTag,
                     modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .padding(end = 24.dp)
+                        .align(if (isPipActive) Alignment.BottomEnd else Alignment.CenterEnd)
+                        .padding(end = 24.dp, bottom = if (isPipActive) 24.dp else 0.dp)
                         .width(380.dp)
-                        .fillMaxHeight(0.75f),
+                        .fillMaxHeight(if (isPipActive) 0.52f else 0.75f),
                 )
             }
         }

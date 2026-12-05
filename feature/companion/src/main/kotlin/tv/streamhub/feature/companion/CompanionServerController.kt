@@ -1,5 +1,7 @@
 package tv.streamhub.feature.companion
 
+import android.util.Log
+import io.ktor.server.application.Application
 import io.ktor.server.cio.CIO
 import io.ktor.server.engine.EmbeddedServer
 import io.ktor.server.engine.embeddedServer
@@ -197,6 +199,7 @@ class CompanionServerController(
                 )
                 scheduleIdleAutoStopLocked()
             }.onFailure { error ->
+                runCatching { Log.w("StreamHubCompanion", "Companion start failed", error) }
                 runCatching { createdEngine?.stop(STOP_GRACE_MS, STOP_TIMEOUT_MS) }
                 engineJob?.cancel()
                 engineJob = null
@@ -216,14 +219,9 @@ class CompanionServerController(
         val job = SupervisorJob()
         engineJob = job
         val engineScope = CoroutineScope(job + Dispatchers.IO + silentHandler)
-        return engineScope.embeddedServer(
-            factory = CIO,
-            port = port,
-            host = BIND_ALL_INTERFACES,
-            parentCoroutineContext = silentHandler,
-        ) {
-            attributes.put(CompanionWsHubAttrKey, wsHub)
-            configureCompanionRouting(
+        val moduleFn = CompanionModuleFunction { app ->
+            app.attributes.put(CompanionWsHubAttrKey, wsHub)
+            app.configureCompanionRouting(
                 favoritesRepository = favoritesRepository,
                 settingsRepository = settingsRepository,
                 authTokenRepository = authTokenRepository,
@@ -246,6 +244,13 @@ class CompanionServerController(
                 diagnosticsProvider = { diagnosticsRef.get().invoke() },
             )
         }
+        return engineScope.embeddedServer(
+            factory = CIO,
+            port = port,
+            host = BIND_ALL_INTERFACES,
+            parentCoroutineContext = silentHandler,
+            module = moduleFn,
+        )
     }
 
     fun stop() {
@@ -358,4 +363,17 @@ internal fun detectLocalIpv4Address(): String? {
     return addresses.firstOrNull { it.startsWith("192.168.") }
         ?: addresses.firstOrNull { it.startsWith("10.") || it.startsWith("172.") }
         ?: addresses.firstOrNull()
+}
+
+/**
+ * Dedicated single-constructor module wrapper kept from R8 lambda class merging.
+ * Works around Ktor 3.0.3 `CallableUtilsKt.executeModuleFunction` calling
+ * `Class.getDeclaredConstructors().single()` before falling back to `Function1.invoke`.
+ */
+internal class CompanionModuleFunction(
+    private val configure: (Application) -> Unit,
+) : (Application) -> Unit {
+    override fun invoke(application: Application) {
+        configure(application)
+    }
 }

@@ -23,14 +23,9 @@
 }
 
 # Ktor CIO, EmbeddedServer reflection (KTOR-7298) & Coroutines
--keep class io.ktor.server.cio.** { *; }
--keep class io.ktor.server.engine.** { *; }
--keep class io.ktor.server.websocket.** { *; }
--keep class io.ktor.server.routing.** { *; }
--keep class io.ktor.server.application.** { *; }
--keep class io.ktor.websocket.** { *; }
+-keep class io.ktor.** { *; }
 -keep class tv.streamhub.feature.companion.** { *; }
--keep class kotlin.reflect.jvm.internal.impl.** { *; }
+-keep class kotlin.reflect.** { *; }
 -dontwarn io.ktor.**
 -dontwarn kotlinx.coroutines.**
 -keepnames class kotlinx.coroutines.internal.MainDispatcherFactory {}
