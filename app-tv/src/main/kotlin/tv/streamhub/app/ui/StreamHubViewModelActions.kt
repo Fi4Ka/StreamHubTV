@@ -122,10 +122,14 @@ internal fun StreamHubViewModel.handleCompanionCommand(command: CompanionRemoteC
 private fun StreamHubViewModel.handleRemotePlayerControl(action: CompanionPlayerAction) {
     diagnostics?.record("Remote control: ${action.name}")
     when (action) {
-        CompanionPlayerAction.PLAY_PAUSE -> mutableRemotePlayerActions.tryEmit(action)
+        CompanionPlayerAction.PLAY_PAUSE,
+        CompanionPlayerAction.REWIND_30S,
+        -> mutableRemotePlayerActions.tryEmit(action)
         CompanionPlayerAction.CHAT_CYCLE -> cycleChatDisplayMode()
         CompanionPlayerAction.ZAP_PREV -> zapChannel(-1)
         CompanionPlayerAction.ZAP_NEXT -> zapChannel(1)
+        CompanionPlayerAction.LAST_CHANNEL -> switchToLastChannel()
+        CompanionPlayerAction.PHONE_OFFLOAD_TOGGLE -> togglePhoneOffloadChat()
         CompanionPlayerAction.STATS_TOGGLE -> toggleStatsForNerds()
         CompanionPlayerAction.AUDIO_BOOST -> cycleAudioBoostDb()
         CompanionPlayerAction.CLOSE_PLAYER -> closePlayer()

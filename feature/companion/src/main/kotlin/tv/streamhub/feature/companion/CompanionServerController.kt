@@ -7,6 +7,7 @@ import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.security.SecureRandom
 import java.util.Collections
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -24,7 +25,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import tv.streamhub.core.domain.model.Channel
+import tv.streamhub.core.domain.model.ChatMessage
 import tv.streamhub.core.domain.model.PlatformAuthToken
 import tv.streamhub.core.domain.repository.AuthTokenRepository
 import tv.streamhub.core.domain.repository.FavoritesRepository
@@ -86,6 +90,33 @@ class CompanionServerController(
         val previous = activeChannelRef.getAndSet(active)
         if (previous != active) {
             notifyStateChanged()
+        }
+    }
+
+    private val chatRelayJson = Json { encodeDefaults = true }
+
+    fun setPhoneOffloadEnabled(enabled: Boolean) {
+        mutableState.update { current ->
+            current.copy(phoneOffloadEnabled = enabled)
+        }
+        notifyStateChanged()
+    }
+
+    fun relayChatMessages(messages: List<ChatMessage>) {
+        val current = mutableState.value
+        if (!current.isRunning || current.connectedClients <= 0 || messages.isEmpty()) return
+        val dtos = messages.takeLast(MAX_RELAY_BATCH_MESSAGES).map { msg ->
+            CompanionChatMessageDto(
+                id = msg.id,
+                platform = msg.platform.shortBadge,
+                author = msg.authorName.take(40),
+                color = String.format(Locale.US, "#%06X", msg.authorColorHex.toInt() and 0xFFFFFF),
+                text = msg.text.take(300),
+            )
+        }
+        val payload = chatRelayJson.encodeToString(CompanionChatBatchEvent(messages = dtos))
+        controllerScope.launch {
+            wsHub.broadcastChatBatch(payload)
         }
     }
 
@@ -293,6 +324,7 @@ class CompanionServerController(
         private const val STOP_GRACE_MS = 300L
         private const val STOP_TIMEOUT_MS = 1_000L
         private const val IDLE_AUTO_STOP_MS = 10 * 60_000L
+        private const val MAX_RELAY_BATCH_MESSAGES = 25
     }
 }
 

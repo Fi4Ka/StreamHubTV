@@ -105,6 +105,7 @@ internal data class PlayerControlsModel(
     val toastMessage: String?,
     val activeRaidAlert: RaidAlertInfo?,
     val interactiveEventPill: String?,
+    val hasPreviousChannel: Boolean,
     val multistream: MultistreamStateModel,
     val multistreamCandidates: List<StreamInfo>,
     val httpClient: OkHttpClient?,
@@ -138,6 +139,7 @@ data class PlayerRuntimeHooks(
     val unifiedCrossChatFlow: StateFlow<Boolean>? = null,
     val activeRaidAlertFlow: StateFlow<RaidAlertInfo?>? = null,
     val interactiveEventPillFlow: StateFlow<String?>? = null,
+    val hasPreviousChannelFlow: StateFlow<Boolean>? = null,
     val multistreamCandidates: List<StreamInfo> = emptyList(),
 )
 
@@ -208,6 +210,7 @@ fun PlayerScreen(
     val toastMessage = hooks.toastMessageFlow?.collectAsStateWithLifecycle()?.value
     val activeRaidAlert = hooks.activeRaidAlertFlow?.collectAsStateWithLifecycle()?.value
     val interactiveEventPill = hooks.interactiveEventPillFlow?.collectAsStateWithLifecycle()?.value
+    val hasPreviousChannel = hooks.hasPreviousChannelFlow?.collectAsStateWithLifecycle()?.value ?: false
     val multistream = rememberMultistreamUiState(controller, hooks, playerState.programDateTimeMs)
     val afrApplier = remember(context) { context.findActivity()?.window?.let(::AutoFrameRateApplier) }
     var appliedDisplayHz by remember { mutableStateOf<Float?>(null) }
@@ -225,17 +228,15 @@ fun PlayerScreen(
         settings.chatDisplayMode, settings.autoFrameRateEnabled, appliedDisplayHz,
         settings.bufferProfile, controlsVisible, settings.audioBoostDb,
         settings.showClockOverlay, sleepRemainingSec, quickEmoteCodes, toastMessage,
-        activeRaidAlert, interactiveEventPill, multistream, hooks.multistreamCandidates,
-        hooks.httpClient, activeSubBar, resizeMode, { activeSubBar = it },
+        activeRaidAlert, interactiveEventPill, hasPreviousChannel, multistream,
+        hooks.multistreamCandidates, hooks.httpClient, activeSubBar, resizeMode, { activeSubBar = it },
         { resizeMode = VideoResizeMode.entries[(resizeMode.ordinal + 1) % VideoResizeMode.entries.size] },
     ) {
         sleepDeadlineEpochMs = cycleSleepDeadlineEpochMs(sleepDeadlineEpochMs)
         sleepRemainingSec = computeSleepRemainingSeconds(sleepDeadlineEpochMs)
     }
     val effectiveTunneling = settings.tunneledPlaybackEnabled &&
-        multistream.secondaryPlayback == null &&
-        settings.audioBoostDb == 0
-
+        multistream.secondaryPlayback == null && settings.audioBoostDb == 0
     BindMultistreamAudioAndFocus(
         controller, multistream.secondaryPlayback, multistream.primaryAudioFocused,
         controlsVisible, primaryControlFocus,
@@ -256,12 +257,8 @@ fun PlayerScreen(
         activeSubBar, controlsVisible, hasError, primaryControlFocus,
         { activeSubBar = PlayerSubBar.NONE }, { controlsVisible = false }, callbacks.onClose,
     )
-
-    val rootModifier = modifier
-        .fillMaxSize()
-        .background(Color.Black)
-        .focusRequester(rootFocusRequester)
-        .focusable()
+    val rootModifier = modifier.fillMaxSize().background(Color.Black)
+        .focusRequester(rootFocusRequester).focusable()
         .onPreviewKeyEvent { keyEvent ->
             if (keyEvent.type == KeyEventType.KeyDown) lastInteractionNonce++
             handlePlayerKeyEvent(
@@ -270,7 +267,6 @@ fun PlayerScreen(
                 { controller.rewindLive30s() }, callbacks,
             )
         }
-
     PlayerScreenLayout(
         controller, chat, controlsModel, primaryControlFocus, callbacks,
         { activeSubBar = PlayerSubBar.NONE; controlsVisible = false }, rootModifier,
@@ -476,7 +472,11 @@ private fun BindPlayerHardwareAndSleep(
     LaunchedEffect(hooks.remotePlayerActions, controller) {
         val actions = hooks.remotePlayerActions ?: return@LaunchedEffect
         actions.collect { action ->
-            if (action == CompanionPlayerAction.PLAY_PAUSE) controller.togglePlayPause()
+            when (action) {
+                CompanionPlayerAction.PLAY_PAUSE -> controller.togglePlayPause()
+                CompanionPlayerAction.REWIND_30S -> controller.rewindLive30s()
+                else -> Unit
+            }
         }
     }
     LaunchedEffect(sleepDeadlineEpochMs) {

@@ -8,8 +8,10 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import tv.streamhub.core.domain.model.Channel
+import tv.streamhub.core.domain.model.ChatDisplayMode
 import tv.streamhub.core.domain.model.ChatMessage
 import tv.streamhub.core.domain.model.StreamInfo
+import tv.streamhub.core.domain.model.WatchHistoryEntry
 import tv.streamhub.core.domain.provider.StreamPlatformProvider
 
 fun StreamHubViewModel.openSecondaryStream(stream: StreamInfo) {
@@ -131,6 +133,71 @@ fun StreamHubViewModel.dismissRaidAlert() {
     mutableActiveRaidAlert.value = null
 }
 
+fun StreamHubViewModel.switchToLastChannel(): Boolean {
+    val target = previousPlayback ?: return false
+    openChannel(
+        channel = target.channel,
+        title = target.title,
+        categoryName = target.categoryName,
+    )
+    showTransientPlayerToast("↩ ${target.channel.displayName}")
+    return true
+}
+
+fun StreamHubViewModel.togglePhoneOffloadChat() {
+    val controller = companionController ?: return
+    val enableOffload = !controller.state.value.phoneOffloadEnabled
+    controller.setPhoneOffloadEnabled(enableOffload)
+    if (enableOffload) {
+        val currentMode = uiState.value.settings.chatDisplayMode
+        if (currentMode != ChatDisplayMode.HIDDEN) {
+            preOffloadChatMode = currentMode
+        }
+        viewModelScope.launch {
+            settingsRepository.setChatDisplayMode(ChatDisplayMode.HIDDEN)
+        }
+        onClearTvEmoteCache()
+        diagnostics?.record("Zero-RAM Phone Offload enabled")
+        showTransientPlayerToast("Чат выгружен на телефон (ОЗУ ТВ очищено)")
+    } else {
+        val restoredMode = if (preOffloadChatMode == ChatDisplayMode.HIDDEN) {
+            ChatDisplayMode.OVERLAY
+        } else {
+            preOffloadChatMode
+        }
+        viewModelScope.launch {
+            settingsRepository.setChatDisplayMode(restoredMode)
+        }
+        diagnostics?.record("Zero-RAM Phone Offload disabled")
+        showTransientPlayerToast("Чат возвращён на экран ТВ")
+    }
+}
+
+internal fun StreamHubViewModel.recordWatchHistoryAsync(
+    channel: Channel,
+    title: String,
+    categoryName: String,
+) {
+    val historyRepo = watchHistoryRepository ?: return
+    viewModelScope.launch {
+        runCatching {
+            historyRepo.recordWatched(
+                WatchHistoryEntry(
+                    platform = channel.platform,
+                    channelId = channel.id,
+                    slug = channel.slug,
+                    displayName = channel.displayName,
+                    title = title,
+                    categoryName = categoryName,
+                    avatarUrl = channel.avatarUrl,
+                    lastWatchedAtEpochMs = System.currentTimeMillis(),
+                    externalUserId = channel.externalUserId,
+                ),
+            )
+        }
+    }
+}
+
 private fun StreamHubViewModel.startSecondaryCrossChat(
     provider: StreamPlatformProvider,
     channel: Channel,
@@ -159,6 +226,7 @@ private fun StreamHubViewModel.startSecondaryCrossChat(
         val activeSecondary = mutableSecondaryPlayback.value
         val match = activeSecondary != null && activeSecondary.channel.compositeKey == channel.compositeKey
         if (match && mutableUnifiedCrossChat.value) {
+            companionController?.relayChatMessages(batch)
             mutableActiveChatMessages.update { current ->
                 mergeChatMessageBatch(current, batch, StreamHubViewModel.MAX_CHAT_MESSAGES)
             }

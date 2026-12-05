@@ -69,6 +69,13 @@ internal fun PlayerHudButtonsRow(
                 },
             ) { Text(text = if (playerState.isRewoundBehindLive) "▶ В эфир" else "⟲ 30с") }
         }
+        if (model.hasPreviousChannel) {
+            item {
+                Button(onClick = callbacks.onSwitchToLastChannel) {
+                    Text(text = "↩ Пред. канал")
+                }
+            }
+        }
         item {
             Button(onClick = { nextVideoQualityId(playerState)?.let(controller::selectQuality) }) {
                 Text(text = "Качество: $activeQualityLabel")

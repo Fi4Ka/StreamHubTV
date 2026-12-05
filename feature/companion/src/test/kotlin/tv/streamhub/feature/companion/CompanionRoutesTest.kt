@@ -706,6 +706,79 @@ class CompanionRoutesTest {
             )
             assertTrue(settingsRepo.observeSettings().first().tunneledPlaybackEnabled)
         }
+
+    @Test
+    fun `passport export and import roundtrips via HTTP API and accepts v1 remote actions`() = testApplication {
+        val harness = TestCompanionHarness()
+        harness.favoritesRepo.addFavorite(
+            FavoriteChannel(Platform.TWITCH, "shroud", "shroud", "shroud"),
+        )
+        harness.favoritesRepo.addFavorite(
+            FavoriteChannel(Platform.VK_VIDEO, "c_a_k_e", "c_a_k_e", "CAKE"),
+        )
+        harness.settingsRepo.updateSettings {
+            it.copy(
+                bufferProfile = PlayerBufferProfile.LOW_LATENCY,
+                chatDisplayMode = ChatDisplayMode.SIDEBAR,
+                dnsOverHttpsMode = tv.streamhub.core.domain.model.DnsOverHttpsMode.GOOGLE,
+            )
+        }
+        application { harness.configure(this) }
+
+        val exportRes = client.get("/api/passport") {
+            header("X-Companion-Pin", harness.pin)
+        }
+        assertEquals(HttpStatusCode.OK, exportRes.status)
+        val exportObj = json.parseToJsonElement(exportRes.bodyAsText()).jsonObject
+        val passport = exportObj.getValue("passport").jsonPrimitive.content
+        assertTrue(passport.startsWith("SHP1:"))
+        assertEquals(2, exportObj.getValue("favoritesCount").jsonPrimitive.int)
+
+        // Wipe favorites and switch settings, then re-import passport
+        harness.favoritesRepo.removeFavorite(Platform.TWITCH, "shroud")
+        harness.favoritesRepo.removeFavorite(Platform.VK_VIDEO, "c_a_k_e")
+        harness.settingsRepo.updateSettings {
+            it.copy(
+                bufferProfile = PlayerBufferProfile.LOW_RAM_1_5GB,
+                dnsOverHttpsMode = tv.streamhub.core.domain.model.DnsOverHttpsMode.CLOUDFLARE,
+            )
+        }
+
+        val importRes = client.post("/api/passport") {
+            header("X-Companion-Pin", harness.pin)
+            contentType(ContentType.Application.Json)
+            setBody("""{"passport":"$passport"}""")
+        }
+        assertEquals(HttpStatusCode.OK, importRes.status)
+        assertEquals(2, harness.favoritesRepo.observeFavorites().first().size)
+        val restoredSettings = harness.settingsRepo.observeSettings().first()
+        assertEquals(PlayerBufferProfile.LOW_LATENCY, restoredSettings.bufferProfile)
+        // Device-local DoH mode must be preserved!
+        assertEquals(
+            tv.streamhub.core.domain.model.DnsOverHttpsMode.CLOUDFLARE,
+            restoredSettings.dnsOverHttpsMode,
+        )
+
+        // Verify v1.0.0 remote control actions
+        for (actionName in listOf("LAST_CHANNEL", "REWIND_30S", "PHONE_OFFLOAD_TOGGLE")) {
+            val ctrlRes = client.post("/api/remote/control") {
+                header("X-Companion-Pin", harness.pin)
+                contentType(ContentType.Application.Json)
+                setBody("""{"action":"$actionName"}""")
+            }
+            assertEquals(HttpStatusCode.Accepted, ctrlRes.status)
+        }
+        assertEquals(
+            listOf(
+                CompanionPlayerAction.LAST_CHANNEL,
+                CompanionPlayerAction.REWIND_30S,
+                CompanionPlayerAction.PHONE_OFFLOAD_TOGGLE,
+            ),
+            harness.emittedCommands
+                .filterIsInstance<CompanionRemoteCommand.PlayerControl>()
+                .map { it.action },
+        )
+    }
 }
 
 private class TestCompanionHarness(

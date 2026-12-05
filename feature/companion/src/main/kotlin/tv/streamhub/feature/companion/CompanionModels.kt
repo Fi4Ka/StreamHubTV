@@ -18,8 +18,11 @@ enum class CompanionPlayerAction {
     CHAT_CYCLE,
     ZAP_PREV,
     ZAP_NEXT,
+    LAST_CHANNEL,
+    REWIND_30S,
     STATS_TOGGLE,
     AUDIO_BOOST,
+    PHONE_OFFLOAD_TOGGLE,
     CLOSE_PLAYER,
 }
 
@@ -48,6 +51,7 @@ data class CompanionServerState(
     val sessionPin: String = "",
     val qrMatrix: QrCodeMatrix? = null,
     val connectedClients: Int = 0,
+    val phoneOffloadEnabled: Boolean = false,
     val lastEventMessage: String? = null,
     val errorMessage: String? = null,
 ) {

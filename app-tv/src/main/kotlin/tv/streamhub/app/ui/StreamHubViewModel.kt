@@ -91,6 +91,7 @@ data class PlayerScreenCallbacks(
     val onCycleChatDisplayMode: () -> Unit = {},
     val onCycleAudioBoost: () -> Unit = {},
     val onZapChannel: (Int) -> Unit = {},
+    val onSwitchToLastChannel: () -> Unit = {},
     val onSendQuickReaction: (String) -> Unit = {},
     val onOpenSecondaryStream: (StreamInfo) -> Unit = {},
     val onCloseSecondaryStream: () -> Unit = {},
@@ -137,13 +138,15 @@ class StreamHubViewModel(
     internal val settingsRepository: SettingsRepository,
     internal val providers: List<StreamPlatformProvider>,
     internal val emoteRegistry: EmoteRegistry = InMemoryEmoteRegistry(),
-    private val companionController: CompanionServerController? = null,
+    internal val companionController: CompanionServerController? = null,
     private val networkMonitor: NetworkConnectivityMonitor? = null,
     internal val otaUpdater: GitHubReleaseUpdater? = null,
     internal val authTokenRepository: AuthTokenRepository? = null,
     internal val diagnostics: AppDiagnosticsCollector? = null,
-    private val watchHistoryRepository: WatchHistoryRepository? = null,
+    internal val watchHistoryRepository: WatchHistoryRepository? = null,
     private val onDnsModeChanged: (DnsOverHttpsMode) -> Unit = {},
+    internal val onClearTvEmoteCache: () -> Unit = {},
+    private val onPublishHomeChannel: (List<StreamInfo>) -> Unit = {},
 ) : ViewModel() {
 
     private var chatJob: Job? = null
@@ -156,6 +159,8 @@ class StreamHubViewModel(
     internal var toastClearJob: Job? = null
     internal var raidClearJob: Job? = null
     internal var eventPillClearJob: Job? = null
+    internal var previousPlayback: ActivePlaybackState? = null
+    internal var preOffloadChatMode: ChatDisplayMode = ChatDisplayMode.OVERLAY
 
     private val selectedDestination = MutableStateFlow(TvDestination.LIVE)
     private val selectedHomePlatform = MutableStateFlow<Platform?>(null)
@@ -165,6 +170,8 @@ class StreamHubViewModel(
     internal val activePlayback = MutableStateFlow<ActivePlaybackState?>(null)
     internal val mutableSecondaryPlayback = MutableStateFlow<ActivePlaybackState?>(null)
     val secondaryPlayback: StateFlow<ActivePlaybackState?> = mutableSecondaryPlayback.asStateFlow()
+    internal val mutableHasPreviousChannel = MutableStateFlow(false)
+    val hasPreviousChannel: StateFlow<Boolean> = mutableHasPreviousChannel.asStateFlow()
 
     internal val mutableActiveChatMessages = MutableStateFlow<List<ChatMessage>>(emptyList())
     val activeChatMessages: StateFlow<List<ChatMessage>> = mutableActiveChatMessages.asStateFlow()
@@ -385,12 +392,16 @@ class StreamHubViewModel(
                 .getOrDefault(emptyList())
             val liveFavorites = loadLiveFavorites(providers, favorites)
 
+            val sortedLiveFavorites = liveFavorites.sortedByDescending { it.viewerCount }
             catalogState.value = CatalogState(
                 liveStreams = topStreams,
-                favoriteLiveStreams = liveFavorites.sortedByDescending { it.viewerCount },
+                favoriteLiveStreams = sortedLiveFavorites,
                 isRefreshing = false,
                 errorMessage = if (topStreams.isEmpty()) lastError else null,
             )
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { onPublishHomeChannel(sortedLiveFavorites) }
+            }
         }
     }
 
@@ -399,6 +410,11 @@ class StreamHubViewModel(
         title: String = channel.displayName,
         categoryName: String = "",
     ) {
+        val current = activePlayback.value
+        if (current != null && current.channel.compositeKey != channel.compositeKey) {
+            previousPlayback = current
+            mutableHasPreviousChannel.value = true
+        }
         chatJob?.cancel()
         resolveSourcesJob?.cancel()
         mutableActiveChatMessages.value = emptyList()
@@ -410,25 +426,7 @@ class StreamHubViewModel(
         )
         companionController?.setActiveChannel(CompanionActiveChannel(channel, title))
         diagnostics?.record("Open channel: ${channel.platform.shortBadge}/${channel.slug}")
-        watchHistoryRepository?.let { historyRepo ->
-            viewModelScope.launch {
-                runCatching {
-                    historyRepo.recordWatched(
-                        WatchHistoryEntry(
-                            platform = channel.platform,
-                            channelId = channel.id,
-                            slug = channel.slug,
-                            displayName = channel.displayName,
-                            title = title,
-                            categoryName = categoryName,
-                            avatarUrl = channel.avatarUrl,
-                            lastWatchedAtEpochMs = System.currentTimeMillis(),
-                            externalUserId = channel.externalUserId,
-                        ),
-                    )
-                }
-            }
-        }
+        recordWatchHistoryAsync(channel, title, categoryName)
 
         val provider = providers.firstOrNull { it.platform == channel.platform }
         if (provider == null) {
@@ -444,11 +442,11 @@ class StreamHubViewModel(
         resolveSourcesJob = viewModelScope.launch {
             provider.resolvePlaybackSources(channel)
                 .onSuccess { sources ->
-                    activePlayback.update { current ->
-                        if (current == null || current.channel.compositeKey != channel.compositeKey) {
-                            current
+                    activePlayback.update { currentPlayback ->
+                        if (currentPlayback == null || currentPlayback.channel.compositeKey != channel.compositeKey) {
+                            currentPlayback
                         } else {
-                            current.copy(
+                            currentPlayback.copy(
                                 isLoading = false,
                                 sources = sources,
                                 errorMessage = null,
@@ -457,11 +455,11 @@ class StreamHubViewModel(
                     }
                 }
                 .onFailure { err ->
-                    activePlayback.update { current ->
-                        if (current == null || current.channel.compositeKey != channel.compositeKey) {
-                            current
+                    activePlayback.update { currentPlayback ->
+                        if (currentPlayback == null || currentPlayback.channel.compositeKey != channel.compositeKey) {
+                            currentPlayback
                         } else {
-                            current.copy(
+                            currentPlayback.copy(
                                 isLoading = false,
                                 errorMessage = err.localizedMessage ?: "Не удалось получить поток трансляции",
                             )
@@ -478,6 +476,7 @@ class StreamHubViewModel(
             activePlayback = activePlayback,
             activeChatMessages = mutableActiveChatMessages,
             onHighlightMessage = ::handleChatHighlightMessage,
+            onRelayChatBatch = { batch -> companionController?.relayChatMessages(batch) },
         )
     }
 
@@ -492,6 +491,8 @@ class StreamHubViewModel(
         secondaryResolveJob = null
         raidClearJob?.cancel()
         eventPillClearJob?.cancel()
+        previousPlayback = null
+        mutableHasPreviousChannel.value = false
         mutableSecondaryPlayback.value = null
         mutableActiveRaidAlert.value = null
         mutableInteractiveEventPill.value = null
@@ -627,6 +628,7 @@ private fun startChatCollection(
     activePlayback: MutableStateFlow<ActivePlaybackState?>,
     activeChatMessages: MutableStateFlow<List<ChatMessage>>,
     onHighlightMessage: (ChatMessage) -> Unit = {},
+    onRelayChatBatch: (List<ChatMessage>) -> Unit = {},
 ): Job = scope.launch {
     launch {
         runCatching { emoteRegistry.loadChannelEmotes(channel) }
@@ -654,6 +656,7 @@ private fun startChatCollection(
         }
         val currentPlayback = activePlayback.value
         if (currentPlayback != null && currentPlayback.channel.compositeKey == channel.compositeKey) {
+            onRelayChatBatch(batch)
             batch.forEach { msg ->
                 if (msg.raidTargetSlug != null || msg.isSystemHighlight) {
                     onHighlightMessage(msg)

@@ -17,6 +17,7 @@ import okhttp3.OkHttpClient
 import tv.streamhub.app.system.AppDiagnosticsCollector
 import tv.streamhub.app.system.GitHubReleaseUpdater
 import tv.streamhub.app.system.NetworkConnectivityMonitor
+import tv.streamhub.app.system.TvHomeChannelPublisher
 import tv.streamhub.core.chatui.ChatEmoteImageLoaders
 import tv.streamhub.core.domain.provider.StreamPlatformProvider
 import tv.streamhub.core.domain.repository.AuthTokenRepository
@@ -56,9 +57,11 @@ class AppContainer(application: Application) {
 
     private val currentVersionName: String = runCatching {
         application.packageManager.getPackageInfo(application.packageName, 0).versionName
-    }.getOrNull() ?: "1.0.0-rc1"
+    }.getOrNull() ?: "1.0.0"
 
     val diagnostics: AppDiagnosticsCollector = AppDiagnosticsCollector(currentVersionName)
+
+    val tvHomeChannelPublisher: TvHomeChannelPublisher = TvHomeChannelPublisher(application)
 
     val emoteRegistry: EmoteRegistry = DefaultEmoteRegistry(
         httpClient = sharedHttpClient,

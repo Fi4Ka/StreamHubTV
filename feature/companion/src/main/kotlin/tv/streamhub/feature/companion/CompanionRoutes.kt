@@ -47,12 +47,12 @@ private const val MAX_CHAT_SEND_CHARS = 500
 private const val MAX_DISPLAY_NAME_CHARS = 80
 private const val MAX_SEARCH_QUERY_CHARS = 120
 
-private val routeJson = Json {
+internal val routeJson = Json {
     ignoreUnknownKeys = true
     encodeDefaults = true
 }
 
-private class CompanionRouteContext(
+internal class CompanionRouteContext(
     val favoritesRepository: FavoritesRepository,
     val settingsRepository: SettingsRepository,
     val authTokenRepository: AuthTokenRepository,
@@ -213,6 +213,8 @@ private fun Route.registerApiRoutes(ctx: CompanionRouteContext) {
     post("/remote/control") { call.handleRemoteControl(ctx) }
     post("/chat/send") { call.handleSendChat(ctx) }
     get("/diagnostics") { call.handleDiagnosticsExport(ctx) }
+    get("/passport") { call.handleExportPassport(ctx) }
+    post("/passport") { call.handleImportPassport(ctx) }
 }
 
 private suspend fun ApplicationCall.handleGetState(ctx: CompanionRouteContext) {
@@ -545,13 +547,13 @@ private fun unwrapBackupJson(rawBody: String): String {
     }
 }
 
-private sealed interface JsonBodyOutcome<out T> {
+internal sealed interface JsonBodyOutcome<out T> {
     data class Ok<T>(val value: T) : JsonBodyOutcome<T>
     data object InvalidJson : JsonBodyOutcome<Nothing>
     data object PayloadTooLargeResponded : JsonBodyOutcome<Nothing>
 }
 
-private suspend inline fun <reified T> ApplicationCall.receiveBoundedJson(): JsonBodyOutcome<T> =
+internal suspend inline fun <reified T> ApplicationCall.receiveBoundedJson(): JsonBodyOutcome<T> =
     when (val bodyResult = receiveBoundedUtf8Text()) {
         BoundedBodyResult.PayloadTooLarge -> {
             respondJson(HttpStatusCode.PayloadTooLarge, ErrorResponse("Payload too large (max 512 KB)"))
@@ -563,7 +565,7 @@ private suspend inline fun <reified T> ApplicationCall.receiveBoundedJson(): Jso
         }
     }
 
-private suspend inline fun <reified T> ApplicationCall.respondJson(
+internal suspend inline fun <reified T> ApplicationCall.respondJson(
     status: HttpStatusCode,
     body: T,
 ) {

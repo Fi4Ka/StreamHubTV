@@ -329,6 +329,35 @@
       font-size: 13px;
     }
 
+    .live-chat-feed {
+      max-height: 220px;
+      overflow-y: auto;
+      padding: 8px 10px;
+      border-radius: 10px;
+      background: #090d12;
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      font-size: 13px;
+      line-height: 1.35;
+    }
+
+    .live-chat-line {
+      word-break: break-word;
+    }
+
+    .live-chat-plat {
+      display: inline-block;
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-size: 10px;
+      font-weight: 700;
+      margin-right: 4px;
+      background: rgba(76, 154, 255, 0.2);
+      color: var(--accent);
+    }
+
     .fav-actions {
       display: flex;
       gap: 6px;
@@ -427,29 +456,35 @@
     </section>
 
     <section id="chatCard" class="card">
-      <h2>Написать в чат ТВ</h2>
+      <h2>Второй экран: живой чат и отправка</h2>
       <div id="chatChannelInfo" class="col">
-        <p class="hint">Откройте любой стрим на ТВ, чтобы отправлять сообщения в чат.</p>
+        <p class="hint">Откройте любой стрим на ТВ, чтобы видеть живой чат и отправлять сообщения.</p>
       </div>
+      <div id="liveChatFeed" class="live-chat-feed" style="display: none;"></div>
       <form id="chatForm" class="row" style="display: none;">
-        <input id="chatInput" type="text" maxlength="500" placeholder="Сообщение в чат (до 500 символов)">
+        <input id="chatInput" type="text" maxlength="500" placeholder="Сообщение в чат (или диктовка клавиатурой)">
         <button id="chatSendBtn" type="submit">Отправить</button>
       </form>
       <div id="chatEmotesStrip" class="emote-strip" style="display: none;"></div>
+      <button type="button" class="secondary small" data-remote-action="PHONE_OFFLOAD_TOGGLE">
+        📱 Разгрузить ТВ (выгрузить чат на телефон)
+      </button>
     </section>
 
     <section id="remoteCard" class="card">
-      <h2>Пульт ТВ</h2>
+      <h2>Диванный пульт ТВ</h2>
       <p class="hint">Управление открытым плеером на ТВ по локальному Wi-Fi.</p>
       <div class="remote-grid">
         <button type="button" class="secondary" data-remote-action="ZAP_PREV">⏮ Канал -</button>
         <button type="button" data-remote-action="PLAY_PAUSE">⏯ Пауза</button>
         <button type="button" class="secondary" data-remote-action="ZAP_NEXT">⏭ Канал +</button>
-        <button type="button" class="secondary" data-remote-action="CHAT_CYCLE">💬 Чат</button>
+        <button type="button" class="secondary" data-remote-action="LAST_CHANNEL">↩ Пред.</button>
+        <button type="button" class="secondary" data-remote-action="REWIND_30S">⟲ 30с</button>
+        <button type="button" class="secondary" data-remote-action="CHAT_CYCLE">💬 Чат ТВ</button>
         <button type="button" class="secondary" data-remote-action="AUDIO_BOOST">🔊 Звук +дБ</button>
         <button type="button" class="secondary" data-remote-action="STATS_TOGGLE">📊 Stats</button>
+        <button type="button" class="danger" data-remote-action="CLOSE_PLAYER">✖ Выйти</button>
       </div>
-      <button type="button" class="danger small" data-remote-action="CLOSE_PLAYER">✖ Закрыть плеер на ТВ</button>
     </section>
 
     <section class="card">
@@ -488,8 +523,12 @@
         <label class="file-label" for="backupFileInput">Выбрать файл</label>
         <input id="backupFileInput" class="file-input-hidden" type="file" accept=".json,application/json">
       </div>
+      <div class="row">
+        <button id="exportPassportBtn" type="button" class="secondary small">🪪 Код-паспорт (SHP1)</button>
+        <button id="importPassportBtn" type="button" class="secondary small">Импорт SHP1</button>
+      </div>
       <button id="downloadDiagBtn" type="button" class="secondary small">Скачать диагностику (без токенов)</button>
-      <textarea id="backupTextarea" placeholder='Вставьте JSON бэкапа или выберите файл выше...'></textarea>
+      <textarea id="backupTextarea" placeholder='Вставьте JSON бэкапа, код SHP1:... или выберите файл выше...'></textarea>
       <button id="importBackupBtn" type="button">Импортировать JSON</button>
     </section>
 
@@ -529,6 +568,8 @@
       const platformSelect = document.getElementById("platformSelect");
       const favoritesList = document.getElementById("favoritesList");
       const downloadBackupBtn = document.getElementById("downloadBackupBtn");
+      const exportPassportBtn = document.getElementById("exportPassportBtn");
+      const importPassportBtn = document.getElementById("importPassportBtn");
       const backupFileInput = document.getElementById("backupFileInput");
       const backupTextarea = document.getElementById("backupTextarea");
       const importBackupBtn = document.getElementById("importBackupBtn");
@@ -776,9 +817,36 @@
           wsText.textContent = "Подключено к ТВ";
         };
 
-        ws.onmessage = function () {
+        ws.onmessage = function (ev) {
+          try {
+            const payload = JSON.parse(ev.data || "{}");
+            if (payload && payload.type === "chat_batch" && Array.isArray(payload.messages)) {
+              appendLiveChatMessages(payload.messages);
+              return;
+            }
+          } catch (_) {}
           loadState();
         };
+
+      function appendLiveChatMessages(messages) {
+        const feed = document.getElementById("liveChatFeed");
+        if (!feed || !messages.length) return;
+        feed.style.display = "flex";
+        messages.forEach(function (m) {
+          const line = document.createElement("div");
+          line.className = "live-chat-line";
+          const safeColor = /^#[0-9a-fA-F]{6}$/.test(m.color || "") ? m.color : "#ffffff";
+          line.innerHTML =
+            '<span class="live-chat-plat">' + escapeHtml(m.platform || "") + '</span>' +
+            '<strong style="color:' + safeColor + '">' + escapeHtml(m.author || "") + ':</strong> ' +
+            '<span>' + escapeHtml(m.text || "") + '</span>';
+          feed.appendChild(line);
+        });
+        while (feed.children.length > 120) {
+          feed.removeChild(feed.firstChild);
+        }
+        feed.scrollTop = feed.scrollHeight;
+      }
 
         ws.onclose = function () {
           wsPill.className = "ws-pill error";
@@ -1082,11 +1150,14 @@
         chatInput.focus();
       });
 
-      remoteCard.addEventListener("click", async function (e) {
+      document.addEventListener("click", async function (e) {
         const btn = e.target.closest("button[data-remote-action]");
         if (!btn) return;
         const action = btn.getAttribute("data-remote-action");
         if (!action) return;
+        if (navigator.vibrate) {
+          try { navigator.vibrate(12); } catch (_) {}
+        }
         try {
           const res = await apiFetch("/api/remote/control", {
             method: "POST",
@@ -1099,6 +1170,46 @@
           showToast("Команда отправлена на ТВ", false);
         } catch (err) {
           showToast(err.message || "Ошибка команды пульта", true);
+        }
+      });
+
+      exportPassportBtn.addEventListener("click", async function () {
+        if (!currentPin) {
+          showToast("Сначала введите PIN-код", true);
+          return;
+        }
+        try {
+          const res = await apiFetch("/api/passport");
+          if (!res.ok) throw new Error("Не удалось получить паспорт (" + res.status + ")");
+          const data = await res.json();
+          backupTextarea.value = data.passport || "";
+          if (navigator.clipboard && data.passport) {
+            try { await navigator.clipboard.writeText(data.passport); } catch (_) {}
+          }
+          showToast("Офлайн-паспорт SHP1 создан (" + (data.favoritesCount || 0) + " каналов)", false);
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+
+      importPassportBtn.addEventListener("click", async function () {
+        const raw = backupTextarea.value.trim();
+        if (!raw || !raw.startsWith("SHP1:")) {
+          showToast("Вставьте строку паспорта, начинающуюся с SHP1:", true);
+          return;
+        }
+        try {
+          const res = await apiFetch("/api/passport", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ passport: raw })
+          });
+          const data = await res.json().catch(function () { return {}; });
+          if (!res.ok) throw new Error(data.error || "Ошибка импорта паспорта (" + res.status + ")");
+          showToast("Паспорт импортирован (" + (data.importedFavorites || 0) + " каналов)", false);
+          refreshStateAfterMutation();
+        } catch (err) {
+          showToast(err.message, true);
         }
       });
 

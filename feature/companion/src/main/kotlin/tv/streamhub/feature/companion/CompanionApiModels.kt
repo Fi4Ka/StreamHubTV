@@ -101,6 +101,32 @@ internal data class AcceptedResponse(
 )
 
 @Serializable
+internal data class PassportRequest(
+    val passport: String = "",
+)
+
+@Serializable
+internal data class PassportResponse(
+    val passport: String,
+    val favoritesCount: Int,
+)
+
+@Serializable
+internal data class CompanionChatMessageDto(
+    val id: String,
+    val platform: String,
+    val author: String,
+    val color: String,
+    val text: String,
+)
+
+@Serializable
+internal data class CompanionChatBatchEvent(
+    val type: String = "chat_batch",
+    val messages: List<CompanionChatMessageDto>,
+)
+
+@Serializable
 internal data class ErrorResponse(
     val error: String,
 )
@@ -145,11 +171,20 @@ internal class CompanionWsHub(
     }
 
     suspend fun broadcastStateUpdated() {
+        broadcastTextPayload(STATE_UPDATED_PAYLOAD)
+    }
+
+    suspend fun broadcastChatBatch(payloadJson: String) {
+        if (sessions.isEmpty()) return
+        broadcastTextPayload(payloadJson)
+    }
+
+    private suspend fun broadcastTextPayload(payload: String) {
         val snapshot = sessions.toList()
         snapshot.forEach { session ->
             val sent = withTimeoutOrNull(SEND_TIMEOUT_MS) {
                 runCatching {
-                    session.send(Frame.Text(STATE_UPDATED_PAYLOAD))
+                    session.send(Frame.Text(payload))
                 }.isSuccess
             } == true
             if (!sent) {

@@ -13,8 +13,8 @@ android {
         applicationId = "tv.streamhub.app"
         minSdk = 23
         targetSdk = 35
-        versionCode = 12
-        versionName = "1.0.0-rc1"
+        versionCode = 13
+        versionName = "1.0.0"
     }
 
     val releaseKeystorePath = System.getenv("SIGNING_KEYSTORE_PATH")
@@ -113,6 +113,7 @@ dependencies {
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.foundation)
     implementation(libs.androidx.tv.material)
+    implementation(libs.androidx.tvprovider)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
 

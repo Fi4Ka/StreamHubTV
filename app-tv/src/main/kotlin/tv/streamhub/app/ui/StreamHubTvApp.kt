@@ -38,10 +38,12 @@ import androidx.tv.material3.Tab
 import androidx.tv.material3.TabRow
 import androidx.tv.material3.Text
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import tv.streamhub.app.system.GitHubReleaseUpdater
 import tv.streamhub.core.chatui.ChatEmoteImageLoaders
+import tv.streamhub.core.domain.model.Channel
 
 private const val EXIT_CONFIRM_TIMEOUT_MS = 2_500L
 private const val TAB_FOCUS_DEBOUNCE_MS = 120L
@@ -52,9 +54,17 @@ fun StreamHubTvApp(
     modifier: Modifier = Modifier,
     chatImageLoaders: ChatEmoteImageLoaders? = null,
     httpClient: OkHttpClient? = null,
+    pendingDeepLinkFlow: StateFlow<Channel?>? = null,
+    onConsumeDeepLink: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val configuredNicknames by viewModel.configuredNicknames.collectAsStateWithLifecycle()
+    val pendingDeepLink = pendingDeepLinkFlow?.collectAsStateWithLifecycle()?.value
+    LaunchedEffect(pendingDeepLink) {
+        val target = pendingDeepLink ?: return@LaunchedEffect
+        onConsumeDeepLink()
+        viewModel.openChannel(target)
+    }
     val activePlayback = state.activePlayback
     val liveHubListState = rememberLazyListState()
     val tabFocusRequesters = remember { List(TvDestination.entries.size) { FocusRequester() } }
@@ -77,6 +87,7 @@ fun StreamHubTvApp(
                 onCycleChatDisplayMode = viewModel::cycleChatDisplayMode,
                 onCycleAudioBoost = viewModel::cycleAudioBoostDb,
                 onZapChannel = { delta -> viewModel.zapChannel(delta) },
+                onSwitchToLastChannel = { viewModel.switchToLastChannel() },
                 onSendQuickReaction = viewModel::sendQuickChatReaction,
                 onOpenSecondaryStream = viewModel::openSecondaryStream,
                 onCloseSecondaryStream = viewModel::closeSecondaryStream,
@@ -102,6 +113,7 @@ fun StreamHubTvApp(
                 unifiedCrossChatFlow = viewModel.unifiedCrossChatEnabled,
                 activeRaidAlertFlow = viewModel.activeRaidAlert,
                 interactiveEventPillFlow = viewModel.interactiveEventPill,
+                hasPreviousChannelFlow = viewModel.hasPreviousChannel,
                 multistreamCandidates = (state.favoriteLiveStreams + state.liveStreams)
                     .distinctBy { it.channel.compositeKey },
             ),
@@ -300,7 +312,7 @@ private fun SettingsDestinationHost(
         settings = state.settings,
         companion = state.companion,
         otaState = otaState,
-        currentVersionName = viewModel.otaUpdater?.currentVersionName ?: "1.0.0-rc1",
+        currentVersionName = viewModel.otaUpdater?.currentVersionName ?: "1.0.0",
         callbacks = SettingsCallbacks(
             onCycleEmoteMode = viewModel::cycleEmotePerformanceMode,
             onCycleBufferProfile = viewModel::cycleBufferProfile,
