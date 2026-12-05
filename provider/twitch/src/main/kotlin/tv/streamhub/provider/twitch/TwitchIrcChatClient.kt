@@ -272,6 +272,7 @@ internal class TwitchIrcChatClient(
         try {
             for (rawLine in incomingPrivMsgLines) {
                 val parsed = TwitchIrcParser.parsePrivMsg(channelId = channelId, rawLine = rawLine)
+                    ?: TwitchIrcParser.parseUserNotice(channelId = channelId, rawLine = rawLine)
                 if (parsed != null && seenIds.markSeen(parsed.id)) {
                     onMessage(parsed)
                 }
@@ -365,7 +366,7 @@ internal class TwitchIrcChatClient(
                     line.isEmpty() -> Unit
                     TwitchIrcParser.isPing(line) -> webSocket.send(TwitchIrcParser.buildPongReply(line))
                     line.contains(" JOIN #$login") -> joinConfirmed.set(true)
-                    line.contains(" PRIVMSG ") -> {
+                    line.contains(" PRIVMSG ") || line.contains(" USERNOTICE ") -> {
                         joinConfirmed.set(true)
                         incomingPrivMsgLines.trySend(line)
                     }

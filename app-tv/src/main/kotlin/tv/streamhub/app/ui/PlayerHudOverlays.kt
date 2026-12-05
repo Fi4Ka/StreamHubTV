@@ -1,0 +1,201 @@
+package tv.streamhub.app.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.tv.material3.Button
+import androidx.tv.material3.Text
+import tv.streamhub.core.domain.model.ChatDisplayMode
+import tv.streamhub.core.player.PlayerUiState
+import tv.streamhub.core.player.StreamPlayerController
+
+private const val CO_STREAM_SYNC_STEP_MS = 1_000L
+
+@Composable
+internal fun PlayerHudButtonsRow(
+    model: PlayerControlsModel,
+    primaryControlFocus: FocusRequester,
+    controller: StreamPlayerController,
+    callbacks: PlayerScreenCallbacks,
+    onToggleQuickReactions: () -> Unit,
+    onToggleSecondaryPicker: () -> Unit,
+    onHideControls: () -> Unit,
+) {
+    val playerState = model.playerState
+    val activeQualityLabel = playerState.qualities
+        .firstOrNull { it.id == playerState.selectedQualityId }?.label ?: "Авто"
+    val chatModeLabel = mapChatDisplayModeLabel(model.chatDisplayMode)
+    val sleepLabel = if (model.sleepTimerRemainingSec > 0) {
+        formatSleepCountdown(model.sleepTimerRemainingSec)
+    } else {
+        "Выкл"
+    }
+
+    LazyRow(
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        model.activeRaidAlert?.let { raid ->
+            item {
+                Button(onClick = callbacks.onAcceptRaidAlert) {
+                    Text(text = "🚀 В рейд: ${raid.targetDisplayName}")
+                }
+            }
+        }
+        item {
+            Button(
+                onClick = controller::togglePlayPause,
+                modifier = Modifier.focusRequester(primaryControlFocus),
+            ) { Text(text = if (playerState.isPlaying) "Пауза" else "Смотреть") }
+        }
+        item {
+            Button(
+                onClick = {
+                    if (playerState.isRewoundBehindLive) {
+                        controller.returnToLiveEdge()
+                    } else {
+                        controller.rewindLive30s()
+                    }
+                },
+            ) { Text(text = if (playerState.isRewoundBehindLive) "▶ В эфир" else "⟲ 30с") }
+        }
+        item {
+            Button(onClick = { nextVideoQualityId(playerState)?.let(controller::selectQuality) }) {
+                Text(text = "Качество: $activeQualityLabel")
+            }
+        }
+        item {
+            Button(onClick = callbacks.onToggleFavorite) {
+                Text(text = if (model.isFavorite) "★ В избранном" else "☆ В избранное")
+            }
+        }
+        item { Button(onClick = callbacks.onCycleChatDisplayMode) { Text(text = "Чат: $chatModeLabel") } }
+        item { Button(onClick = onToggleQuickReactions) { Text(text = "Реакция") } }
+        multistreamHudItems(
+            ms = model.multistream,
+            callbacks = callbacks,
+            onToggleSecondaryPicker = onToggleSecondaryPicker,
+        )
+        playerUtilityHudItems(
+            model = model,
+            controller = controller,
+            callbacks = callbacks,
+            sleepLabel = sleepLabel,
+            onHideControls = onHideControls,
+        )
+    }
+}
+
+private fun LazyListScope.multistreamHudItems(
+    ms: MultistreamStateModel,
+    callbacks: PlayerScreenCallbacks,
+    onToggleSecondaryPicker: () -> Unit,
+) {
+    if (ms.secondaryPlayback == null) {
+        item { Button(onClick = onToggleSecondaryPicker) { Text(text = "2 окна") } }
+        return
+    }
+    item { Button(onClick = ms.onCycleLayoutMode) { Text(text = "Макет: ${ms.layoutMode.label}") } }
+    item {
+        Button(onClick = ms.onToggleAudioFocus) {
+            Text(text = if (ms.primaryAudioFocused) "Звук: 1-е" else "Звук: 2-е")
+        }
+    }
+    item { Button(onClick = callbacks.onSwapMultistreamWindows) { Text(text = "⇄ Поменять") } }
+    item {
+        Button(onClick = callbacks.onToggleUnifiedCrossChat) {
+            Text(text = if (ms.unifiedCrossChatEnabled) "Кросс-чат: ВКЛ" else "Кросс-чат: ВЫКЛ")
+        }
+    }
+    item {
+        Button(onClick = { ms.onNudgeSecondarySyncMs(CO_STREAM_SYNC_STEP_MS) }) {
+            Text(text = "Sync −1с")
+        }
+    }
+    item { Button(onClick = ms.onAutoSyncPdt) { Text(text = "Авто Sync") } }
+    item { Button(onClick = callbacks.onCloseSecondaryStream) { Text(text = "Закрыть 2-е") } }
+}
+
+private fun LazyListScope.playerUtilityHudItems(
+    model: PlayerControlsModel,
+    controller: StreamPlayerController,
+    callbacks: PlayerScreenCallbacks,
+    sleepLabel: String,
+    onHideControls: () -> Unit,
+) {
+    val playerState = model.playerState
+    item {
+        Button(onClick = controller::toggleAudioOnly) {
+            Text(text = if (playerState.isAudioOnly) "Режим: Радио" else "Только звук")
+        }
+    }
+    item { Button(onClick = model.onCycleResizeMode) { Text(text = "Экран: ${model.resizeMode.label}") } }
+    item {
+        Button(onClick = callbacks.onCycleAudioBoost) {
+            Text(text = if (model.audioBoostDb > 0) "Звук: +${model.audioBoostDb} дБ" else "Звук: 0 дБ")
+        }
+    }
+    item { Button(onClick = model.onCycleSleepTimer) { Text(text = "Сон: $sleepLabel") } }
+    item {
+        Button(onClick = callbacks.onToggleStatsForNerds) {
+            Text(text = if (model.showStatsForNerds) "Stats: ВКЛ" else "Stats: ВЫКЛ")
+        }
+    }
+    item { Button(onClick = onHideControls) { Text(text = "Скрыть HUD") } }
+    item { Button(onClick = callbacks.onClose) { Text(text = "Выйти") } }
+}
+
+private fun mapChatDisplayModeLabel(mode: ChatDisplayMode): String = when (mode) {
+    ChatDisplayMode.OVERLAY -> "Оверлей"
+    ChatDisplayMode.SIDEBAR -> "Сбоку"
+    ChatDisplayMode.HIDDEN -> "Скрыт"
+}
+
+private fun nextVideoQualityId(playerState: PlayerUiState): String? {
+    val options = playerState.qualities
+    if (options.isEmpty()) return null
+    val idx = options.indexOfFirst { it.id == playerState.selectedQualityId }
+    return options[(idx + 1) % options.size].id
+}
+
+@Composable
+internal fun PlayerChannelHeader(playback: ActivePlaybackState) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        PlatformBadgeChip(
+            text = playback.channel.platform.shortBadge,
+            accentColor = Color(playback.channel.platform.accentColorHex),
+        )
+        Text(
+            text = playback.channel.displayName,
+            color = Color.White,
+            fontSize = 22.sp,
+            fontWeight = FontWeight.Bold,
+        )
+        if (playback.categoryName.isNotBlank()) {
+            Text(
+                text = "• ${playback.categoryName}",
+                color = Color(0xFFB4C0CE),
+                fontSize = 15.sp,
+            )
+        }
+    }
+    Text(
+        text = playback.title,
+        color = Color(0xFFE6EDF3),
+        fontSize = 16.sp,
+        maxLines = 1,
+    )
+}

@@ -74,6 +74,8 @@ class StreamPlayerController(
     private var totalDroppedFrames: Int = 0
     private var maxVideoHeightCap: Int? = null
     private var maxVideoFpsCap: Int? = null
+    private var extraLiveOffsetMs: Long = 0L
+    private val timelineWindow = androidx.media3.common.Timeline.Window()
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -190,6 +192,40 @@ class StreamPlayerController(
         mutableUiState.update { it.copy(isAudioOnly = nextEnabled) }
     }
 
+    fun rewindLive30s(): Boolean {
+        val currentPos = exoPlayer.currentPosition
+        if (!exoPlayer.isCurrentMediaItemSeekable || currentPos <= MIN_REWINDABLE_POS_MS) {
+            return false
+        }
+        val targetPos = (currentPos - HIGHLIGHT_REWIND_MS).coerceAtLeast(0L)
+        exoPlayer.seekTo(targetPos)
+        exoPlayer.setPlaybackSpeed(1f)
+        mutableUiState.update { it.copy(isRewoundBehindLive = true) }
+        return true
+    }
+
+    fun returnToLiveEdge(fastCatchup: Boolean = false) {
+        if (fastCatchup && mutableUiState.value.isRewoundBehindLive) {
+            exoPlayer.setPlaybackSpeed(FAST_CATCHUP_SPEED)
+            return
+        }
+        exoPlayer.setPlaybackSpeed(1f)
+        if (exoPlayer.isCurrentMediaItemLive) {
+            exoPlayer.seekToDefaultPosition()
+        }
+        mutableUiState.update { it.copy(isRewoundBehindLive = false, liveOffsetDeltaMs = 0L) }
+    }
+
+    fun adjustLiveOffsetMs(deltaMs: Long) {
+        val nextOffset = (extraLiveOffsetMs + deltaMs).coerceIn(MIN_SYNC_OFFSET_MS, MAX_SYNC_OFFSET_MS)
+        extraLiveOffsetMs = nextOffset
+        mutableUiState.update { it.copy(liveOffsetDeltaMs = nextOffset) }
+        if (exoPlayer.isCurrentMediaItemSeekable && deltaMs != 0L) {
+            val shifted = (exoPlayer.currentPosition - deltaMs).coerceAtLeast(0L)
+            exoPlayer.seekTo(shifted)
+        }
+    }
+
     fun togglePlayPause() {
         if (exoPlayer.isPlaying) {
             exoPlayer.pause()
@@ -251,7 +287,13 @@ class StreamPlayerController(
     }
 
     fun refreshStats() {
-        mutableUiState.update { it.copy(stats = buildStatsSnapshot()) }
+        val pdtMs = resolveCurrentProgramDateTimeMs()
+        mutableUiState.update {
+            it.copy(
+                stats = buildStatsSnapshot(),
+                programDateTimeMs = pdtMs,
+            )
+        }
     }
 
     fun pause() {
@@ -260,6 +302,7 @@ class StreamPlayerController(
 
     fun resumeToLiveEdge() {
         if (sources.isEmpty()) return
+        exoPlayer.setPlaybackSpeed(1f)
         if (exoPlayer.isCurrentMediaItemLive) {
             exoPlayer.seekToDefaultPosition()
         }
@@ -267,6 +310,7 @@ class StreamPlayerController(
         if (exoPlayer.playbackState == Player.STATE_IDLE) {
             exoPlayer.prepare()
         }
+        mutableUiState.update { it.copy(isRewoundBehindLive = false) }
     }
 
     fun release() {
@@ -279,65 +323,30 @@ class StreamPlayerController(
 
     private fun prepareCurrentSource() {
         val source = sources.getOrNull(currentSourceIndex) ?: return
+        extraLiveOffsetMs = 0L
         mutableUiState.update {
             it.copy(
                 isBuffering = true,
+                isRewoundBehindLive = false,
+                liveOffsetDeltaMs = 0L,
                 errorMessage = null,
                 activeSourceLabel = source.qualityLabel,
             )
         }
-        val mediaSource = createMediaSource(source)
+        val mediaSource = buildLiveMediaSource(source, bufferProfile, okHttpClient, PLAYER_USER_AGENT)
         exoPlayer.setMediaSource(mediaSource)
         exoPlayer.prepare()
         exoPlayer.playWhenReady = true
     }
 
-    private fun createMediaSource(source: PlaybackSource): MediaSource {
-        val dataSourceFactory: DataSource.Factory = if (okHttpClient != null) {
-            OkHttpDataSource.Factory(okHttpClient)
-                .setUserAgent(PLAYER_USER_AGENT)
-                .apply {
-                    if (source.headers.isNotEmpty()) {
-                        setDefaultRequestProperties(source.headers)
-                    }
-                }
-        } else {
-            DefaultHttpDataSource.Factory()
-                .setAllowCrossProtocolRedirects(true)
-                .setConnectTimeoutMs(15_000)
-                .setReadTimeoutMs(20_000)
-                .setUserAgent(PLAYER_USER_AGENT)
-                .apply {
-                    if (source.headers.isNotEmpty()) {
-                        setDefaultRequestProperties(source.headers)
-                    }
-                }
-        }
-
-        val baseTargetMs = PlayerBufferConfig.liveTargetOffsetMsFor(bufferProfile)
-        val targetOffsetMs = if (source.isLowLatency) {
-            baseTargetMs
-        } else {
-            baseTargetMs.coerceAtLeast(PlayerBufferConfig.LIVE_OFFSET_BALANCED_MS)
-        }
-        val mediaItem = MediaItem.Builder()
-            .setUri(source.url)
-            .setLiveConfiguration(
-                MediaItem.LiveConfiguration.Builder()
-                    .setTargetOffsetMs(targetOffsetMs)
-                    .setMinPlaybackSpeed(PlayerBufferConfig.LIVE_CATCHUP_MIN_SPEED)
-                    .setMaxPlaybackSpeed(PlayerBufferConfig.LIVE_CATCHUP_MAX_SPEED)
-                    .build(),
-            )
-            .build()
-        return when (source.protocol) {
-            StreamProtocol.HLS -> HlsMediaSource.Factory(dataSourceFactory)
-                .setAllowChunklessPreparation(true)
-                .createMediaSource(mediaItem)
-
-            StreamProtocol.DASH -> DashMediaSource.Factory(dataSourceFactory)
-                .createMediaSource(mediaItem)
-        }
+    private fun resolveCurrentProgramDateTimeMs(): Long? {
+        val timeline = exoPlayer.currentTimeline
+        if (timeline.isEmpty) return null
+        val windowIdx = exoPlayer.currentMediaItemIndex
+        if (windowIdx !in 0 until timeline.windowCount) return null
+        timeline.getWindow(windowIdx, timelineWindow)
+        val startMs = timelineWindow.windowStartTimeMs
+        return if (startMs != C.TIME_UNSET && startMs > 0L) startMs + exoPlayer.currentPosition else null
     }
 
     private fun buildStatsSnapshot(): PlayerStatsSnapshot {
@@ -366,6 +375,26 @@ class StreamPlayerController(
         private const val HIGH_FPS_THRESHOLD = 48f
         private const val FPS_BUCKET_HIGH = 60
         private const val FPS_BUCKET_STANDARD = 30
+        private const val HIGHLIGHT_REWIND_MS = 30_000L
+        private const val MIN_REWINDABLE_POS_MS = 4_000L
+        private const val FAST_CATCHUP_SPEED = 1.25f
+        private const val MIN_SYNC_OFFSET_MS = -15_000L
+        private const val MAX_SYNC_OFFSET_MS = 15_000L
+
+        fun computeCoStreamSyncDeltaMs(
+            primaryPdtMs: Long?,
+            secondaryPdtMs: Long?,
+        ): Long? {
+            if (primaryPdtMs == null || secondaryPdtMs == null) return null
+            val rawDelta = secondaryPdtMs - primaryPdtMs
+            return if (kotlin.math.abs(rawDelta) < SYNC_DEADBAND_MS) {
+                0L
+            } else {
+                rawDelta.coerceIn(MIN_SYNC_OFFSET_MS, MAX_SYNC_OFFSET_MS)
+            }
+        }
+
+        private const val SYNC_DEADBAND_MS = 400L
 
         internal fun normalizeFpsBucket(frameRate: Float): Int? = when {
             frameRate <= 0f -> null
@@ -421,6 +450,60 @@ class StreamPlayerController(
             val base = if (fpsBucket != null) "${heightPx}p${fpsBucket}" else "${heightPx}p"
             return if (bitrateKbps > 0) "$base (${bitrateKbps} kbps)" else base
         }
+    }
+}
+
+@OptIn(UnstableApi::class)
+private fun buildLiveMediaSource(
+    source: PlaybackSource,
+    bufferProfile: PlayerBufferProfile,
+    okHttpClient: OkHttpClient?,
+    userAgent: String,
+): MediaSource {
+    val dataSourceFactory: DataSource.Factory = if (okHttpClient != null) {
+        OkHttpDataSource.Factory(okHttpClient)
+            .setUserAgent(userAgent)
+            .apply {
+                if (source.headers.isNotEmpty()) {
+                    setDefaultRequestProperties(source.headers)
+                }
+            }
+    } else {
+        DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(20_000)
+            .setUserAgent(userAgent)
+            .apply {
+                if (source.headers.isNotEmpty()) {
+                    setDefaultRequestProperties(source.headers)
+                }
+            }
+    }
+
+    val baseTargetMs = PlayerBufferConfig.liveTargetOffsetMsFor(bufferProfile)
+    val targetOffsetMs = if (source.isLowLatency) {
+        baseTargetMs
+    } else {
+        baseTargetMs.coerceAtLeast(PlayerBufferConfig.LIVE_OFFSET_BALANCED_MS)
+    }
+    val mediaItem = MediaItem.Builder()
+        .setUri(source.url)
+        .setLiveConfiguration(
+            MediaItem.LiveConfiguration.Builder()
+                .setTargetOffsetMs(targetOffsetMs)
+                .setMinPlaybackSpeed(PlayerBufferConfig.LIVE_CATCHUP_MIN_SPEED)
+                .setMaxPlaybackSpeed(PlayerBufferConfig.LIVE_CATCHUP_MAX_SPEED)
+                .build(),
+        )
+        .build()
+    return when (source.protocol) {
+        StreamProtocol.HLS -> HlsMediaSource.Factory(dataSourceFactory)
+            .setAllowChunklessPreparation(true)
+            .createMediaSource(mediaItem)
+
+        StreamProtocol.DASH -> DashMediaSource.Factory(dataSourceFactory)
+            .createMediaSource(mediaItem)
     }
 }
 

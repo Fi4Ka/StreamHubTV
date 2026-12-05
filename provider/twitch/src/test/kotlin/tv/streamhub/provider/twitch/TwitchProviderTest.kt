@@ -20,6 +20,7 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import tv.streamhub.core.domain.model.Channel
@@ -376,6 +377,29 @@ class TwitchProviderTest {
             assertEquals("PRIVMSG #bratishkinoff :KappaJOIN #hack", socket.sentFrames[4])
             assertTrue(socket.closed)
         }
+
+    @Test
+    fun `TwitchIrcParser parses USERNOTICE raid and announcement events for Raid Radar and Event Pill`() {
+        val raidLine =
+            "@id=raid-1;msg-id=raid;msg-param-login=shroud;msg-param-displayName=shroud;" +
+                "msg-param-viewerCount=4200;tmi-sent-ts=1796220500000 " +
+                ":tmi.twitch.tv USERNOTICE #bratishkinoff"
+        val raidMsg = TwitchIrcParser.parseUserNotice("bratishkinoff", raidLine)
+        assertNotNull(raidMsg)
+        assertEquals("shroud", raidMsg?.raidTargetSlug)
+        assertEquals("shroud", raidMsg?.raidTargetDisplayName)
+        assertEquals(4200, raidMsg?.raidViewerCount)
+        assertTrue(raidMsg?.isSystemHighlight == true)
+
+        val announceLine =
+            "@id=ann-1;msg-id=announcement;display-name=Moderator;color=#00FF7F;tmi-sent-ts=1796220501000 " +
+                ":tmi.twitch.tv USERNOTICE #bratishkinoff :Счёт карты 1:1, скоро Mirage!"
+        val annMsg = TwitchIrcParser.parseUserNotice("bratishkinoff", announceLine)
+        assertNotNull(annMsg)
+        assertEquals("Moderator", annMsg?.authorName)
+        assertEquals("Счёт карты 1:1, скоро Mirage!", annMsg?.text)
+        assertTrue(annMsg?.isSystemHighlight == true)
+    }
 
     @Test
     fun `sendChatMessage surfaces post-send Twitch NOTICE rejections such as slowmode or subsonly`() = runTest {

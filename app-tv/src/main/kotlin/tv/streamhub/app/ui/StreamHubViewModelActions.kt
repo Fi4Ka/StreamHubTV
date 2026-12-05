@@ -3,7 +3,6 @@ package tv.streamhub.app.ui
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import tv.streamhub.app.system.OtaReleaseInfo
 import tv.streamhub.app.system.OtaUpdateUiState
@@ -71,50 +70,6 @@ fun StreamHubViewModel.cycleDnsOverHttpsMode() {
             current.copy(dnsOverHttpsMode = next)
         }
     }
-}
-
-fun StreamHubViewModel.openSecondaryStream(stream: StreamInfo) {
-    secondaryResolveJob?.cancel()
-    val channel = stream.channel
-    mutableSecondaryPlayback.value = ActivePlaybackState(
-        channel = channel,
-        title = stream.title,
-        categoryName = stream.categoryName,
-        isLoading = true,
-    )
-    diagnostics?.record("Multistream open: ${channel.platform.shortBadge}/${channel.slug}")
-    val provider = providers.firstOrNull { it.platform == channel.platform }
-    if (provider == null) {
-        mutableSecondaryPlayback.update { it?.copy(isLoading = false, errorMessage = "Провайдер не найден") }
-        return
-    }
-    secondaryResolveJob = viewModelScope.launch {
-        provider.resolvePlaybackSources(channel)
-            .onSuccess { sources ->
-                mutableSecondaryPlayback.update { cur ->
-                    if (cur == null || cur.channel.compositeKey != channel.compositeKey) {
-                        cur
-                    } else {
-                        cur.copy(isLoading = false, sources = sources, errorMessage = null)
-                    }
-                }
-            }
-            .onFailure { err ->
-                mutableSecondaryPlayback.update { cur ->
-                    if (cur == null || cur.channel.compositeKey != channel.compositeKey) {
-                        cur
-                    } else {
-                        cur.copy(isLoading = false, errorMessage = err.localizedMessage ?: "Ошибка 2-го окна")
-                    }
-                }
-            }
-    }
-}
-
-fun StreamHubViewModel.closeSecondaryStream() {
-    secondaryResolveJob?.cancel()
-    secondaryResolveJob = null
-    mutableSecondaryPlayback.value = null
 }
 
 fun StreamHubViewModel.zapChannel(delta: Int): Boolean {
@@ -204,7 +159,7 @@ fun StreamHubViewModel.sendQuickChatReaction(text: String) {
     }
 }
 
-private fun StreamHubViewModel.showTransientPlayerToast(message: String) {
+internal fun StreamHubViewModel.showTransientPlayerToast(message: String) {
     toastClearJob?.cancel()
     mutablePlayerToast.value = message
     toastClearJob = viewModelScope.launch {

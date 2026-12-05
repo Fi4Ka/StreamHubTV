@@ -52,6 +52,9 @@ internal fun SecondaryPlayerPane(
     isAudioFocused: Boolean,
     httpClient: OkHttpClient?,
     modifier: Modifier = Modifier,
+    syncDeltaStepNonce: Int = 0,
+    pendingSyncDeltaMs: Long = 0L,
+    onProgramDateTimeUpdate: (Long?) -> Unit = {},
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val controller = remember(httpClient) {
@@ -77,6 +80,14 @@ internal fun SecondaryPlayerPane(
     }
     LaunchedEffect(controller, isAudioFocused) {
         controller.setVolume(if (isAudioFocused) 1f else 0f)
+    }
+    LaunchedEffect(controller, syncDeltaStepNonce) {
+        if (syncDeltaStepNonce > 0 && pendingSyncDeltaMs != 0L) {
+            controller.adjustLiveOffsetMs(pendingSyncDeltaMs)
+        }
+    }
+    LaunchedEffect(playerState.programDateTimeMs) {
+        onProgramDateTimeUpdate(playerState.programDateTimeMs)
     }
     BindSecondaryPlayerLifecycle(controller = controller)
 

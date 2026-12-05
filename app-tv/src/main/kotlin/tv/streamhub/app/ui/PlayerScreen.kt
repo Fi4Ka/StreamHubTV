@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
@@ -61,18 +62,33 @@ import tv.streamhub.core.domain.model.ChatDisplayMode
 import tv.streamhub.core.domain.model.PlayerBufferProfile
 import tv.streamhub.core.domain.model.StreamInfo
 import tv.streamhub.core.player.AutoFrameRateApplier
+import tv.streamhub.core.player.MultistreamLayoutMode
 import tv.streamhub.core.player.PlayerUiState
 import tv.streamhub.core.player.StreamPlayerController
 import tv.streamhub.core.player.VideoResizeMode
 import tv.streamhub.feature.companion.CompanionPlayerAction
 
-private enum class PlayerSubBar {
+internal enum class PlayerSubBar {
     NONE,
     QUICK_REACTIONS,
     SECONDARY_PICKER,
 }
 
-private data class PlayerControlsModel(
+internal data class MultistreamStateModel(
+    val secondaryPlayback: ActivePlaybackState?,
+    val layoutMode: MultistreamLayoutMode,
+    val primaryAudioFocused: Boolean,
+    val unifiedCrossChatEnabled: Boolean,
+    val syncStepNonce: Int,
+    val pendingSyncDeltaMs: Long,
+    val onCycleLayoutMode: () -> Unit,
+    val onToggleAudioFocus: () -> Unit,
+    val onNudgeSecondarySyncMs: (Long) -> Unit,
+    val onAutoSyncPdt: () -> Unit,
+    val onSecondaryPdtChanged: (Long?) -> Unit,
+)
+
+internal data class PlayerControlsModel(
     val playback: ActivePlaybackState,
     val playerState: PlayerUiState,
     val isFavorite: Boolean,
@@ -87,17 +103,22 @@ private data class PlayerControlsModel(
     val sleepTimerRemainingSec: Int,
     val quickReactionEmoteCodes: List<String>,
     val toastMessage: String?,
-    val secondaryPlayback: ActivePlaybackState?,
-    val primaryAudioFocused: Boolean,
+    val activeRaidAlert: RaidAlertInfo?,
+    val interactiveEventPill: String?,
+    val multistream: MultistreamStateModel,
     val multistreamCandidates: List<StreamInfo>,
     val httpClient: OkHttpClient?,
     val activeSubBar: PlayerSubBar,
     val resizeMode: VideoResizeMode,
     val onActiveSubBarChange: (PlayerSubBar) -> Unit,
     val onCycleResizeMode: () -> Unit,
-    val onToggleAudioFocus: () -> Unit,
     val onCycleSleepTimer: () -> Unit,
-)
+) {
+    val secondaryPlayback: ActivePlaybackState?
+        get() = multistream.secondaryPlayback
+    val primaryAudioFocused: Boolean
+        get() = multistream.primaryAudioFocused
+}
 
 private val RevealControlsKeys = setOf(
     Key.DirectionCenter,
@@ -114,8 +135,55 @@ data class PlayerRuntimeHooks(
     val remotePlayerActions: SharedFlow<CompanionPlayerAction>? = null,
     val toastMessageFlow: StateFlow<String?>? = null,
     val secondaryPlaybackFlow: StateFlow<ActivePlaybackState?>? = null,
+    val unifiedCrossChatFlow: StateFlow<Boolean>? = null,
+    val activeRaidAlertFlow: StateFlow<RaidAlertInfo?>? = null,
+    val interactiveEventPillFlow: StateFlow<String?>? = null,
     val multistreamCandidates: List<StreamInfo> = emptyList(),
 )
+
+@Composable
+private fun rememberMultistreamUiState(
+    controller: StreamPlayerController,
+    hooks: PlayerRuntimeHooks,
+    primaryPdtMs: Long?,
+): MultistreamStateModel {
+    val secondaryPlayback = hooks.secondaryPlaybackFlow?.collectAsStateWithLifecycle()?.value
+    val unifiedCrossChat = hooks.unifiedCrossChatFlow?.collectAsStateWithLifecycle()?.value ?: true
+    var layoutMode by remember { mutableStateOf(MultistreamLayoutMode.PIP_80_20) }
+    var primaryAudioFocused by remember { mutableStateOf(true) }
+    var syncStepNonce by remember { mutableIntStateOf(0) }
+    var pendingSyncDeltaMs by remember { mutableStateOf(0L) }
+    var secondaryPdtMs by remember { mutableStateOf<Long?>(null) }
+
+    return MultistreamStateModel(
+        secondaryPlayback = secondaryPlayback,
+        layoutMode = layoutMode,
+        primaryAudioFocused = primaryAudioFocused,
+        unifiedCrossChatEnabled = unifiedCrossChat,
+        syncStepNonce = syncStepNonce,
+        pendingSyncDeltaMs = pendingSyncDeltaMs,
+        onCycleLayoutMode = {
+            layoutMode = MultistreamLayoutMode.entries[(layoutMode.ordinal + 1) % MultistreamLayoutMode.entries.size]
+        },
+        onToggleAudioFocus = { primaryAudioFocused = !primaryAudioFocused },
+        onNudgeSecondarySyncMs = { delta ->
+            pendingSyncDeltaMs = delta
+            syncStepNonce += 1
+        },
+        onAutoSyncPdt = {
+            val delta = StreamPlayerController.computeCoStreamSyncDeltaMs(primaryPdtMs, secondaryPdtMs)
+            if (delta != null && delta != 0L) {
+                if (delta > 0L) {
+                    pendingSyncDeltaMs = delta
+                    syncStepNonce += 1
+                } else {
+                    controller.adjustLiveOffsetMs(-delta)
+                }
+            }
+        },
+        onSecondaryPdtChanged = { secondaryPdtMs = it },
+    )
+}
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -138,12 +206,13 @@ fun PlayerScreen(
         chat.emoteRegistry.listAvailableEmotes(limit = 10).map { it.code }
     }
     val toastMessage = hooks.toastMessageFlow?.collectAsStateWithLifecycle()?.value
-    val secondaryPlayback = hooks.secondaryPlaybackFlow?.collectAsStateWithLifecycle()?.value
+    val activeRaidAlert = hooks.activeRaidAlertFlow?.collectAsStateWithLifecycle()?.value
+    val interactiveEventPill = hooks.interactiveEventPillFlow?.collectAsStateWithLifecycle()?.value
+    val multistream = rememberMultistreamUiState(controller, hooks, playerState.programDateTimeMs)
     val afrApplier = remember(context) { context.findActivity()?.window?.let(::AutoFrameRateApplier) }
     var appliedDisplayHz by remember { mutableStateOf<Float?>(null) }
     var sleepDeadlineEpochMs by remember { mutableStateOf<Long?>(null) }
     var sleepRemainingSec by remember { mutableIntStateOf(0) }
-    var primaryAudioFocused by remember { mutableStateOf(true) }
     var controlsVisible by remember { mutableStateOf(true) }
     var activeSubBar by remember { mutableStateOf(PlayerSubBar.NONE) }
     var resizeMode by remember { mutableStateOf(VideoResizeMode.FIT) }
@@ -156,20 +225,20 @@ fun PlayerScreen(
         settings.chatDisplayMode, settings.autoFrameRateEnabled, appliedDisplayHz,
         settings.bufferProfile, controlsVisible, settings.audioBoostDb,
         settings.showClockOverlay, sleepRemainingSec, quickEmoteCodes, toastMessage,
-        secondaryPlayback, primaryAudioFocused, hooks.multistreamCandidates, hooks.httpClient,
-        activeSubBar, resizeMode, { activeSubBar = it },
+        activeRaidAlert, interactiveEventPill, multistream, hooks.multistreamCandidates,
+        hooks.httpClient, activeSubBar, resizeMode, { activeSubBar = it },
         { resizeMode = VideoResizeMode.entries[(resizeMode.ordinal + 1) % VideoResizeMode.entries.size] },
-        { primaryAudioFocused = !primaryAudioFocused },
     ) {
         sleepDeadlineEpochMs = cycleSleepDeadlineEpochMs(sleepDeadlineEpochMs)
         sleepRemainingSec = computeSleepRemainingSeconds(sleepDeadlineEpochMs)
     }
     val effectiveTunneling = settings.tunneledPlaybackEnabled &&
-        secondaryPlayback == null &&
+        multistream.secondaryPlayback == null &&
         settings.audioBoostDb == 0
 
     BindMultistreamAudioAndFocus(
-        controller, secondaryPlayback, primaryAudioFocused, controlsVisible, primaryControlFocus,
+        controller, multistream.secondaryPlayback, multistream.primaryAudioFocused,
+        controlsVisible, primaryControlFocus,
     )
     BindAutoFrameRate(
         afrApplier, playback.channel.compositeKey, settings.autoFrameRateEnabled,
@@ -197,8 +266,8 @@ fun PlayerScreen(
             if (keyEvent.type == KeyEventType.KeyDown) lastInteractionNonce++
             handlePlayerKeyEvent(
                 controlsVisible, keyEvent, { controlsVisible = true }, controller::togglePlayPause,
-                { if (secondaryPlayback != null) primaryAudioFocused = !primaryAudioFocused },
-                callbacks,
+                { if (multistream.secondaryPlayback != null) multistream.onToggleAudioFocus() },
+                { controller.rewindLive30s() }, callbacks,
             )
         }
 
@@ -261,6 +330,8 @@ private fun PlayerScreenLayout(
     modifier: Modifier = Modifier,
 ) {
     val displayMode = chat.settings.chatDisplayMode
+    val showPlatformTag = controlsModel.secondaryPlayback != null &&
+        controlsModel.multistream.unifiedCrossChatEnabled
     Row(modifier = modifier) {
         Box(
             modifier = Modifier
@@ -279,6 +350,7 @@ private fun PlayerScreenLayout(
                 LiveChatPanelHost(
                     chat = chat,
                     displayMode = ChatDisplayMode.OVERLAY,
+                    showPlatformTag = showPlatformTag,
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
                         .padding(end = 24.dp)
@@ -291,6 +363,7 @@ private fun PlayerScreenLayout(
             LiveChatPanelHost(
                 chat = chat,
                 displayMode = ChatDisplayMode.SIDEBAR,
+                showPlatformTag = showPlatformTag,
                 modifier = Modifier
                     .width(380.dp)
                     .fillMaxHeight(),
@@ -303,6 +376,7 @@ private fun PlayerScreenLayout(
 private fun LiveChatPanelHost(
     chat: PlayerChatModel,
     displayMode: ChatDisplayMode,
+    showPlatformTag: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val messages by chat.messagesFlow.collectAsStateWithLifecycle()
@@ -318,6 +392,7 @@ private fun LiveChatPanelHost(
             hideBots = settings.hideChatBots,
             hideCommands = settings.hideChatCommands,
             highlightNickname = chat.highlightNickname,
+            showPlatformTag = showPlatformTag,
         ),
         imageLoader = chat.imageLoader,
         modifier = modifier,
@@ -330,6 +405,7 @@ private fun handlePlayerKeyEvent(
     onRevealControls: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onToggleMultistreamAudio: () -> Unit,
+    onRewind30s: () -> Unit,
     callbacks: PlayerScreenCallbacks,
 ): Boolean {
     if (keyEvent.type != KeyEventType.KeyDown) return false
@@ -344,6 +420,10 @@ private fun handlePlayerKeyEvent(
         }
         Key.MediaPlayPause -> {
             onTogglePlayPause()
+            true
+        }
+        Key.MediaRewind -> {
+            onRewind30s()
             true
         }
         Key.Info -> {
@@ -450,12 +530,28 @@ private fun PlayerVideoContainer(
             )
         }
 
-        controlsModel.toastMessage?.let { toast ->
+        controlsModel.activeRaidAlert?.let { raid ->
+            RaidRadarBanner(
+                raid = raid,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 24.dp),
+            )
+        } ?: controlsModel.toastMessage?.let { toast ->
             PlayerStatusBadge(
                 text = toast,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 24.dp),
+            )
+        }
+
+        controlsModel.interactiveEventPill?.let { pillText ->
+            InteractiveEventPill(
+                text = pillText,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 74.dp),
             )
         }
 
@@ -484,12 +580,36 @@ private fun PlayerVideoRow(
     controller: StreamPlayerController,
     controlsModel: PlayerControlsModel,
 ) {
-    val secondary = controlsModel.secondaryPlayback
+    val ms = controlsModel.multistream
+    val secondary = ms.secondaryPlayback
     val keepScreenOn = controlsModel.playerState.isPlaying
+    if (secondary != null && ms.layoutMode == MultistreamLayoutMode.PIP_80_20) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            PlayerVideoSurface(
+                controller = controller,
+                keepScreenOn = keepScreenOn,
+                resizeMode = controlsModel.resizeMode,
+            )
+            SecondaryPlayerPane(
+                secondary = secondary,
+                isAudioFocused = !ms.primaryAudioFocused,
+                httpClient = controlsModel.httpClient,
+                syncDeltaStepNonce = ms.syncStepNonce,
+                pendingSyncDeltaMs = ms.pendingSyncDeltaMs,
+                onProgramDateTimeUpdate = ms.onSecondaryPdtChanged,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 20.dp, end = 20.dp)
+                    .width(336.dp)
+                    .height(189.dp),
+            )
+        }
+        return
+    }
     Row(modifier = Modifier.fillMaxSize()) {
         val primaryBorder = when {
             secondary == null -> Color.Transparent
-            controlsModel.primaryAudioFocused -> Color(0xFF53FC18)
+            ms.primaryAudioFocused -> Color(0xFF53FC18)
             else -> Color(0x44FFFFFF)
         }
         Box(
@@ -507,8 +627,11 @@ private fun PlayerVideoRow(
         if (secondary != null) {
             SecondaryPlayerPane(
                 secondary = secondary,
-                isAudioFocused = !controlsModel.primaryAudioFocused,
+                isAudioFocused = !ms.primaryAudioFocused,
                 httpClient = controlsModel.httpClient,
+                syncDeltaStepNonce = ms.syncStepNonce,
+                pendingSyncDeltaMs = ms.pendingSyncDeltaMs,
+                onProgramDateTimeUpdate = ms.onSecondaryPdtChanged,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight(),
@@ -767,121 +890,4 @@ private fun PlayerControlsOverlay(
             onHideControls = onHideControls,
         )
     }
-}
-
-@Composable
-private fun PlayerHudButtonsRow(
-    model: PlayerControlsModel,
-    primaryControlFocus: FocusRequester,
-    controller: StreamPlayerController,
-    callbacks: PlayerScreenCallbacks,
-    onToggleQuickReactions: () -> Unit,
-    onToggleSecondaryPicker: () -> Unit,
-    onHideControls: () -> Unit,
-) {
-    val playerState = model.playerState
-    val activeQualityLabel = playerState.qualities
-        .firstOrNull { it.id == playerState.selectedQualityId }?.label ?: "Авто"
-    val chatModeLabel = when (model.chatDisplayMode) {
-        ChatDisplayMode.OVERLAY -> "Оверлей"
-        ChatDisplayMode.SIDEBAR -> "Сбоку"
-        ChatDisplayMode.HIDDEN -> "Скрыт"
-    }
-    val sleepLabel = if (model.sleepTimerRemainingSec > 0) {
-        formatSleepCountdown(model.sleepTimerRemainingSec)
-    } else {
-        "Выкл"
-    }
-
-    LazyRow(
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        item {
-            Button(
-                onClick = controller::togglePlayPause,
-                modifier = Modifier.focusRequester(primaryControlFocus),
-            ) { Text(text = if (playerState.isPlaying) "Пауза" else "Смотреть") }
-        }
-        item {
-            Button(onClick = { nextVideoQualityId(playerState)?.let(controller::selectQuality) }) {
-                Text(text = "Качество: $activeQualityLabel")
-            }
-        }
-        item {
-            Button(onClick = callbacks.onToggleFavorite) {
-                Text(text = if (model.isFavorite) "★ В избранном" else "☆ В избранное")
-            }
-        }
-        item { Button(onClick = callbacks.onCycleChatDisplayMode) { Text(text = "Чат: $chatModeLabel") } }
-        item { Button(onClick = onToggleQuickReactions) { Text(text = "Реакция") } }
-        if (model.secondaryPlayback == null) {
-            item { Button(onClick = onToggleSecondaryPicker) { Text(text = "2 окна") } }
-        } else {
-            item {
-                Button(onClick = model.onToggleAudioFocus) {
-                    Text(text = if (model.primaryAudioFocused) "Звук: Левый" else "Звук: Правый")
-                }
-            }
-            item { Button(onClick = callbacks.onCloseSecondaryStream) { Text(text = "Закрыть 2-е") } }
-        }
-        item {
-            Button(onClick = controller::toggleAudioOnly) {
-                Text(text = if (playerState.isAudioOnly) "Режим: Радио" else "Только звук")
-            }
-        }
-        item { Button(onClick = model.onCycleResizeMode) { Text(text = "Экран: ${model.resizeMode.label}") } }
-        item {
-            Button(onClick = callbacks.onCycleAudioBoost) {
-                Text(text = if (model.audioBoostDb > 0) "Звук: +${model.audioBoostDb} дБ" else "Звук: 0 дБ")
-            }
-        }
-        item { Button(onClick = model.onCycleSleepTimer) { Text(text = "Сон: $sleepLabel") } }
-        item {
-            Button(onClick = callbacks.onToggleStatsForNerds) {
-                Text(text = if (model.showStatsForNerds) "Stats: ВКЛ" else "Stats: ВЫКЛ")
-            }
-        }
-        item { Button(onClick = onHideControls) { Text(text = "Скрыть HUD") } }
-        item { Button(onClick = callbacks.onClose) { Text(text = "Выйти") } }
-    }
-}
-
-private fun nextVideoQualityId(playerState: PlayerUiState): String? {
-    val options = playerState.qualities
-    if (options.isEmpty()) return null
-    val idx = options.indexOfFirst { it.id == playerState.selectedQualityId }
-    return options[(idx + 1) % options.size].id
-}
-
-@Composable
-private fun PlayerChannelHeader(playback: ActivePlaybackState) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        PlatformBadgeChip(
-            text = playback.channel.platform.shortBadge,
-            accentColor = Color(playback.channel.platform.accentColorHex),
-        )
-        Text(
-            text = playback.channel.displayName,
-            color = Color.White,
-            fontSize = 22.sp,
-            fontWeight = FontWeight.Bold,
-        )
-        if (playback.categoryName.isNotBlank()) {
-            Text(
-                text = "• ${playback.categoryName}",
-                color = Color(0xFFB4C0CE),
-                fontSize = 15.sp,
-            )
-        }
-    }
-    Text(
-        text = playback.title,
-        color = Color(0xFFE6EDF3),
-        fontSize = 16.sp,
-        maxLines = 1,
-    )
 }

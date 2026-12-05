@@ -78,6 +78,13 @@ data class PlayerChatModel(
     val highlightNickname: String? = null,
 )
 
+data class RaidAlertInfo(
+    val platform: Platform,
+    val targetSlug: String,
+    val targetDisplayName: String,
+    val viewerCount: Int,
+)
+
 data class PlayerScreenCallbacks(
     val onToggleFavorite: () -> Unit,
     val onToggleStatsForNerds: () -> Unit,
@@ -87,6 +94,10 @@ data class PlayerScreenCallbacks(
     val onSendQuickReaction: (String) -> Unit = {},
     val onOpenSecondaryStream: (StreamInfo) -> Unit = {},
     val onCloseSecondaryStream: () -> Unit = {},
+    val onSwapMultistreamWindows: () -> Unit = {},
+    val onToggleUnifiedCrossChat: () -> Unit = {},
+    val onAcceptRaidAlert: () -> Unit = {},
+    val onDismissRaidAlert: () -> Unit = {},
     val onRetry: () -> Unit,
     val onClose: () -> Unit,
 )
@@ -136,24 +147,36 @@ class StreamHubViewModel(
 ) : ViewModel() {
 
     private var chatJob: Job? = null
+    internal var secondaryChatJob: Job? = null
     private var resolveSourcesJob: Job? = null
     internal var secondaryResolveJob: Job? = null
     private var refreshJob: Job? = null
     private var searchJob: Job? = null
     internal var otaJob: Job? = null
     internal var toastClearJob: Job? = null
+    internal var raidClearJob: Job? = null
+    internal var eventPillClearJob: Job? = null
 
     private val selectedDestination = MutableStateFlow(TvDestination.LIVE)
     private val selectedHomePlatform = MutableStateFlow<Platform?>(null)
     internal val selectedHomeCategory = MutableStateFlow<String?>(null)
     private val catalogState = MutableStateFlow(CatalogState())
     private val searchState = MutableStateFlow(SearchUiState())
-    private val activePlayback = MutableStateFlow<ActivePlaybackState?>(null)
+    internal val activePlayback = MutableStateFlow<ActivePlaybackState?>(null)
     internal val mutableSecondaryPlayback = MutableStateFlow<ActivePlaybackState?>(null)
     val secondaryPlayback: StateFlow<ActivePlaybackState?> = mutableSecondaryPlayback.asStateFlow()
 
-    private val mutableActiveChatMessages = MutableStateFlow<List<ChatMessage>>(emptyList())
+    internal val mutableActiveChatMessages = MutableStateFlow<List<ChatMessage>>(emptyList())
     val activeChatMessages: StateFlow<List<ChatMessage>> = mutableActiveChatMessages.asStateFlow()
+
+    internal val mutableUnifiedCrossChat = MutableStateFlow(true)
+    val unifiedCrossChatEnabled: StateFlow<Boolean> = mutableUnifiedCrossChat.asStateFlow()
+
+    internal val mutableActiveRaidAlert = MutableStateFlow<RaidAlertInfo?>(null)
+    val activeRaidAlert: StateFlow<RaidAlertInfo?> = mutableActiveRaidAlert.asStateFlow()
+
+    internal val mutableInteractiveEventPill = MutableStateFlow<String?>(null)
+    val interactiveEventPill: StateFlow<String?> = mutableInteractiveEventPill.asStateFlow()
 
     val watchHistory: StateFlow<List<WatchHistoryEntry>> =
         (watchHistoryRepository?.observeHistory(limit = 12) ?: MutableStateFlow(emptyList()))
@@ -454,17 +477,24 @@ class StreamHubViewModel(
             emoteRegistry = emoteRegistry,
             activePlayback = activePlayback,
             activeChatMessages = mutableActiveChatMessages,
+            onHighlightMessage = ::handleChatHighlightMessage,
         )
     }
 
     fun closePlayer() {
         chatJob?.cancel()
         chatJob = null
+        secondaryChatJob?.cancel()
+        secondaryChatJob = null
         resolveSourcesJob?.cancel()
         resolveSourcesJob = null
         secondaryResolveJob?.cancel()
         secondaryResolveJob = null
+        raidClearJob?.cancel()
+        eventPillClearJob?.cancel()
         mutableSecondaryPlayback.value = null
+        mutableActiveRaidAlert.value = null
+        mutableInteractiveEventPill.value = null
         mutableActiveChatMessages.value = emptyList()
         activePlayback.value = null
         companionController?.setActiveChannel(null)
@@ -596,6 +626,7 @@ private fun startChatCollection(
     emoteRegistry: EmoteRegistry,
     activePlayback: MutableStateFlow<ActivePlaybackState?>,
     activeChatMessages: MutableStateFlow<List<ChatMessage>>,
+    onHighlightMessage: (ChatMessage) -> Unit = {},
 ): Job = scope.launch {
     launch {
         runCatching { emoteRegistry.loadChannelEmotes(channel) }
@@ -623,11 +654,28 @@ private fun startChatCollection(
         }
         val currentPlayback = activePlayback.value
         if (currentPlayback != null && currentPlayback.channel.compositeKey == channel.compositeKey) {
+            batch.forEach { msg ->
+                if (msg.raidTargetSlug != null || msg.isSystemHighlight) {
+                    onHighlightMessage(msg)
+                }
+            }
             activeChatMessages.update { currentMessages ->
-                (currentMessages + batch).takeLast(StreamHubViewModel.MAX_CHAT_MESSAGES)
+                mergeChatMessageBatch(currentMessages, batch, StreamHubViewModel.MAX_CHAT_MESSAGES)
             }
         }
     }
+}
+
+internal fun mergeChatMessageBatch(
+    existing: List<ChatMessage>,
+    incoming: List<ChatMessage>,
+    maxMessages: Int,
+): List<ChatMessage> {
+    if (incoming.isEmpty()) return existing
+    val existingIds = existing.mapTo(HashSet(existing.size + incoming.size)) { it.id }
+    val uniqueIncoming = incoming.filter { existingIds.add(it.id) }
+    if (uniqueIncoming.isEmpty()) return existing
+    return (existing + uniqueIncoming).takeLast(maxMessages)
 }
 
 private suspend fun loadLiveFavorites(

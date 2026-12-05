@@ -60,6 +60,7 @@ data class ChatPanelOptions(
     val hideBots: Boolean = true,
     val hideCommands: Boolean = false,
     val highlightNickname: String? = null,
+    val showPlatformTag: Boolean = false,
 )
 
 @Composable
@@ -116,8 +117,7 @@ fun ChatOverlayPanel(
                         emoteRevision = emoteRevision,
                         emoteMode = emoteMode,
                         imageLoader = resolvedImageLoader,
-                        fontScale = options.fontScale,
-                        highlightNickname = options.highlightNickname,
+                        options = options,
                     )
                 }
             }
@@ -149,15 +149,15 @@ private fun ChatMessageItem(
     emoteRevision: Int,
     emoteMode: EmotePerformanceMode,
     imageLoader: ImageLoader,
-    fontScale: Float,
-    highlightNickname: String?,
+    options: ChatPanelOptions,
 ) {
     val message = item.message
     val repeatCount = item.repeatCount
+    val fontScale = options.fontScale
     val tokens = remember(message.id, message.text, message.emotes, emoteRevision) {
         emoteRegistry.tokenize(message.text, message.emotes)
     }
-    val rendered = remember(message.id, repeatCount, tokens, emoteMode, fontScale) {
+    val rendered = remember(message.id, repeatCount, tokens, emoteMode, fontScale, options.showPlatformTag) {
         buildRenderedMessage(
             message = message,
             repeatCount = repeatCount,
@@ -165,18 +165,22 @@ private fun ChatMessageItem(
             emoteMode = emoteMode,
             imageLoader = imageLoader,
             fontScale = fontScale,
+            showPlatformTag = options.showPlatformTag,
         )
     }
-    val isMentioned = remember(message.id, message.text, highlightNickname) {
-        ChatMessageFilter.mentionsUser(message.text, highlightNickname)
+    val isMentioned = remember(message.id, message.text, options.highlightNickname) {
+        ChatMessageFilter.mentionsUser(message.text, options.highlightNickname)
     }
-    val itemModifier = if (isMentioned) {
-        Modifier
+    val itemModifier = when {
+        message.isSystemHighlight -> Modifier
+            .fillMaxWidth()
+            .background(Color(0x334C9AFF), RoundedCornerShape(6.dp))
+            .padding(horizontal = 6.dp, vertical = 3.dp)
+        isMentioned -> Modifier
             .fillMaxWidth()
             .background(Color(0x33D29922), RoundedCornerShape(6.dp))
             .padding(horizontal = 6.dp, vertical = 3.dp)
-    } else {
-        Modifier.fillMaxWidth()
+        else -> Modifier.fillMaxWidth()
     }
 
     Column(modifier = itemModifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -213,12 +217,23 @@ private fun buildRenderedMessage(
     emoteMode: EmotePerformanceMode,
     imageLoader: ImageLoader,
     fontScale: Float,
+    showPlatformTag: Boolean = false,
 ): RenderedChatMessage {
     val inlineContent = mutableMapOf<String, InlineTextContent>()
     val badgeSize = (16f * fontScale).sp
     val emoteSize = (22f * fontScale).sp
 
     val text = buildAnnotatedString {
+        if (showPlatformTag) {
+            withStyle(
+                SpanStyle(
+                    color = Color(message.platform.accentColorHex),
+                    fontWeight = FontWeight.Bold,
+                ),
+            ) {
+                append("[${message.platform.shortBadge}] ")
+            }
+        }
         if (emoteMode != EmotePerformanceMode.DISABLED) {
             appendBadges(
                 badges = message.badges,

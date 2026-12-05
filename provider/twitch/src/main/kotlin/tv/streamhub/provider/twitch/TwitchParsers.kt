@@ -216,6 +216,57 @@ internal object TwitchParsers {
     private val FRACTIONAL_SECONDS_REGEX = Regex("\\.\\d+Z$")
 }
 
+private fun buildTwitchRaidNotice(
+    channelId: String,
+    id: String,
+    tags: Map<String, String>,
+    timestampMs: Long,
+): ChatMessage? {
+    val targetSlug = tags["msg-param-login"]?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+        ?: return null
+    val targetDisplay = tags["msg-param-displayName"]?.trim()?.takeIf { it.isNotEmpty() } ?: targetSlug
+    val viewers = tags["msg-param-viewerCount"]?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+    val viewersSuffix = if (viewers > 0) " ($viewers зр.)" else ""
+    return ChatMessage(
+        id = id,
+        platform = Platform.TWITCH,
+        channelId = channelId,
+        authorName = targetDisplay,
+        authorColorHex = 0xFF9146FF,
+        text = "🚀 Рейд: $targetDisplay$viewersSuffix",
+        timestampEpochMs = timestampMs,
+        isSystemHighlight = true,
+        raidTargetSlug = targetSlug,
+        raidTargetDisplayName = targetDisplay,
+        raidViewerCount = viewers,
+    )
+}
+
+private fun buildTwitchAnnouncementNotice(
+    channelId: String,
+    id: String,
+    tags: Map<String, String>,
+    remainder: String,
+    timestampMs: Long,
+    colorHex: Long,
+    badges: List<tv.streamhub.core.domain.model.ChatBadge>,
+): ChatMessage? {
+    val body = remainder.substringAfter(" USERNOTICE ", "").substringAfter(" :", "").trim()
+    if (body.isEmpty()) return null
+    val author = tags["display-name"]?.trim()?.takeIf { it.isNotEmpty() } ?: "Анонс"
+    return ChatMessage(
+        id = id,
+        platform = Platform.TWITCH,
+        channelId = channelId,
+        authorName = author,
+        authorColorHex = colorHex,
+        badges = badges,
+        text = body,
+        timestampEpochMs = timestampMs,
+        isSystemHighlight = true,
+    )
+}
+
 private fun mapTwitchUserResponseToLiveStream(response: TwitchUserResponse): StreamInfo? {
     val user = response.data?.user ?: return null
     val stream = user.stream ?: return null
@@ -311,6 +362,32 @@ internal object TwitchIrcParser {
             replyParentAuthor = replyAuthor,
             replyParentText = replyText,
         )
+    }
+
+    fun parseUserNotice(
+        channelId: String,
+        rawLine: String,
+        fallbackTimestampMs: Long = System.currentTimeMillis(),
+    ): ChatMessage? {
+        val cleaned = rawLine.trimEnd('\r', '\n')
+        val (tags, remainder) = splitTagsSection(cleaned)
+        if (!remainder.contains(" USERNOTICE ")) return null
+        val msgIdTag = tags["msg-id"]?.lowercase(Locale.ROOT) ?: return null
+        val timestampMs = tags["tmi-sent-ts"]?.toLongOrNull() ?: fallbackTimestampMs
+        val id = tags["id"]?.takeIf { it.isNotBlank() } ?: "ttv_un_${timestampMs}_${msgIdTag.hashCode()}"
+        return when (msgIdTag) {
+            "raid" -> buildTwitchRaidNotice(channelId, id, tags, timestampMs)
+            "announcement" -> buildTwitchAnnouncementNotice(
+                channelId = channelId,
+                id = id,
+                tags = tags,
+                remainder = remainder,
+                timestampMs = timestampMs,
+                colorHex = parseHexColor(tags["color"]) ?: 0xFF4C9AFF,
+                badges = parseTwitchRoleBadges(tags["badges"]),
+            )
+            else -> null
+        }
     }
 
     private fun splitTagsSection(line: String): Pair<Map<String, String>, String> {

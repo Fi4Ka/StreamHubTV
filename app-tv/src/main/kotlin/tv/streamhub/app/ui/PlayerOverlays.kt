@@ -243,6 +243,46 @@ private fun StatLine(label: String, value: String) {
 }
 
 @Composable
+internal fun RaidRadarBanner(
+    raid: RaidAlertInfo,
+    modifier: Modifier = Modifier,
+) {
+    val viewersText = if (raid.viewerCount > 0) " (${raid.viewerCount} зр.)" else ""
+    Box(
+        modifier = modifier
+            .background(Color(0xE6301B5A), RoundedCornerShape(10.dp))
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+    ) {
+        Text(
+            text = "🚀 Рейд → ${raid.targetDisplayName}$viewersText • Откройте HUD → «Перейти в рейд»",
+            color = Color.White,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
+@Composable
+internal fun InteractiveEventPill(
+    text: String,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .background(Color(0xD9162844), RoundedCornerShape(10.dp))
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+    ) {
+        Text(
+            text = "📌 $text",
+            color = Color(0xFFE6EDF3),
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 2,
+        )
+    }
+}
+
+@Composable
 internal fun PlayerStatusBadge(text: String, modifier: Modifier = Modifier) {
     Box(
         modifier = modifier

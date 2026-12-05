@@ -80,6 +80,10 @@ fun StreamHubTvApp(
                 onSendQuickReaction = viewModel::sendQuickChatReaction,
                 onOpenSecondaryStream = viewModel::openSecondaryStream,
                 onCloseSecondaryStream = viewModel::closeSecondaryStream,
+                onSwapMultistreamWindows = viewModel::swapMultistreamWindows,
+                onToggleUnifiedCrossChat = viewModel::toggleUnifiedCrossChat,
+                onAcceptRaidAlert = viewModel::acceptRaidAlert,
+                onDismissRaidAlert = viewModel::dismissRaidAlert,
                 onRetry = {
                     viewModel.openChannel(
                         channel = activePlayback.channel,
@@ -95,6 +99,9 @@ fun StreamHubTvApp(
                 remotePlayerActions = viewModel.remotePlayerActions,
                 toastMessageFlow = viewModel.playerToastMessage,
                 secondaryPlaybackFlow = viewModel.secondaryPlayback,
+                unifiedCrossChatFlow = viewModel.unifiedCrossChatEnabled,
+                activeRaidAlertFlow = viewModel.activeRaidAlert,
+                interactiveEventPillFlow = viewModel.interactiveEventPill,
                 multistreamCandidates = (state.favoriteLiveStreams + state.liveStreams)
                     .distinctBy { it.channel.compositeKey },
             ),
@@ -293,7 +300,7 @@ private fun SettingsDestinationHost(
         settings = state.settings,
         companion = state.companion,
         otaState = otaState,
-        currentVersionName = viewModel.otaUpdater?.currentVersionName ?: "0.9.5",
+        currentVersionName = viewModel.otaUpdater?.currentVersionName ?: "1.0.0-rc1",
         callbacks = SettingsCallbacks(
             onCycleEmoteMode = viewModel::cycleEmotePerformanceMode,
             onCycleBufferProfile = viewModel::cycleBufferProfile,

@@ -112,6 +112,10 @@ data class ChatMessage(
     val isAction: Boolean = false,
     val replyParentAuthor: String? = null,
     val replyParentText: String? = null,
+    val isSystemHighlight: Boolean = false,
+    val raidTargetSlug: String? = null,
+    val raidTargetDisplayName: String? = null,
+    val raidViewerCount: Int? = null,
 )
 
 @Serializable
