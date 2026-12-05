@@ -1,0 +1,184 @@
+package tv.streamhub.app.ui
+
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import tv.streamhub.core.domain.model.Platform
+import tv.streamhub.core.domain.model.PlatformAuthToken
+import tv.streamhub.feature.companion.QrMatrixGenerator
+import tv.streamhub.provider.twitch.DeviceTokenPollResult
+import tv.streamhub.provider.twitch.TwitchDeviceAuthClient
+
+fun StreamHubViewModel.startTwitchQrLogin() {
+    val authClient = twitchAuthClient ?: return
+    val tokenRepo = authTokenRepository ?: return
+    oauthJob?.cancel()
+    oauthJob = viewModelScope.launch {
+        mutableTwitchOAuthState.value = TwitchOAuthUiState.RequestingCode
+        val session = authClient.requestDeviceCode().getOrElse { err ->
+            mutableTwitchOAuthState.value = TwitchOAuthUiState.Error(
+                err.message ?: "Не удалось запросить код авторизации Twitch",
+            )
+            return@launch
+        }
+        val qrMatrix = withContext(Dispatchers.Default) {
+            QrMatrixGenerator.generate(session.verificationUri)
+        }
+        val deadlineMs = System.currentTimeMillis() + session.expiresInSec * 1_000L
+        mutableTwitchOAuthState.value = TwitchOAuthUiState.WaitingForUser(
+            userCode = session.userCode,
+            verificationUri = session.verificationUri,
+            qrMatrix = qrMatrix,
+            expiresAtEpochMs = deadlineMs,
+        )
+
+        var pollIntervalMs = session.intervalSec * 1_000L
+        while (System.currentTimeMillis() < deadlineMs) {
+            delay(pollIntervalMs)
+            when (val poll = authClient.pollDeviceToken(session.deviceCode)) {
+                DeviceTokenPollResult.Pending -> Unit
+                DeviceTokenPollResult.SlowDown -> pollIntervalMs += 2_000L
+                DeviceTokenPollResult.Expired -> {
+                    mutableTwitchOAuthState.value = TwitchOAuthUiState.Error("Код истёк — попробуйте ещё раз")
+                    return@launch
+                }
+                is DeviceTokenPollResult.Error -> {
+                    mutableTwitchOAuthState.value = TwitchOAuthUiState.Error(poll.message)
+                    return@launch
+                }
+                is DeviceTokenPollResult.Authorized -> {
+                    completeTwitchOAuthLogin(authClient, tokenRepo, poll)
+                    return@launch
+                }
+            }
+        }
+        mutableTwitchOAuthState.value = TwitchOAuthUiState.Error("Время ожидания подтверждения истекло")
+    }
+}
+
+fun StreamHubViewModel.cancelTwitchQrLogin() {
+    oauthJob?.cancel()
+    oauthJob = null
+    mutableTwitchOAuthState.value = TwitchOAuthUiState.Idle
+}
+
+fun StreamHubViewModel.disconnectTwitchAccount() {
+    cancelTwitchQrLogin()
+    val tokenRepo = authTokenRepository ?: return
+    viewModelScope.launch {
+        tokenRepo.clearToken(Platform.TWITCH)
+        mutableTwitchOAuthState.value = TwitchOAuthUiState.Idle
+        diagnostics?.record("Twitch OAuth account disconnected")
+    }
+}
+
+fun StreamHubViewModel.importTwitchFollowedChannels() {
+    val authClient = twitchAuthClient ?: return
+    val tokenRepo = authTokenRepository ?: return
+    oauthJob?.cancel()
+    oauthJob = viewModelScope.launch {
+        val saved = tokenRepo.observeTokens().first()[Platform.TWITCH]
+        if (saved == null || saved.token.isBlank()) {
+            mutableTwitchOAuthState.value = TwitchOAuthUiState.Error("Сначала войдите в Twitch")
+            return@launch
+        }
+        val activeToken = refreshTwitchTokenIfNeeded(authClient, tokenRepo, saved)
+        val validated = authClient.validateToken(activeToken.token).getOrElse { err ->
+            mutableTwitchOAuthState.value = TwitchOAuthUiState.Error(err.message ?: "Токен устарел — войдите заново")
+            return@launch
+        }
+        mutableTwitchOAuthState.value = TwitchOAuthUiState.ImportingFollows(validated.login)
+        val clientId = validated.clientId.ifBlank {
+            activeToken.clientId.ifBlank { TwitchDeviceAuthClient.DEFAULT_DEVICE_CLIENT_ID }
+        }
+        authClient.fetchFollowedChannels(
+            accessToken = activeToken.token,
+            userId = validated.userId,
+            clientId = clientId,
+        ).fold(
+            onSuccess = { followed ->
+                if (followed.isNotEmpty()) {
+                    favoritesRepository.addFavorites(followed)
+                }
+                mutableTwitchOAuthState.value = TwitchOAuthUiState.Connected(
+                    username = validated.login,
+                    importedCount = followed.size,
+                )
+                diagnostics?.record("Twitch OAuth imported ${followed.size} followed channels")
+                refreshCatalog()
+            },
+            onFailure = { err ->
+                mutableTwitchOAuthState.value = TwitchOAuthUiState.Error(
+                    err.message ?: "Не удалось загрузить подписки Twitch",
+                )
+            },
+        )
+    }
+}
+
+private suspend fun StreamHubViewModel.completeTwitchOAuthLogin(
+    authClient: TwitchDeviceAuthClient,
+    tokenRepo: tv.streamhub.core.domain.repository.AuthTokenRepository,
+    authorized: DeviceTokenPollResult.Authorized,
+) {
+    val validated = authClient.validateToken(authorized.accessToken).getOrNull()
+    val login = validated?.login.orEmpty()
+    val userId = validated?.userId.orEmpty()
+    val clientId = validated?.clientId.orEmpty().ifBlank { TwitchDeviceAuthClient.DEFAULT_DEVICE_CLIENT_ID }
+    val now = System.currentTimeMillis()
+    tokenRepo.saveToken(
+        PlatformAuthToken(
+            platform = Platform.TWITCH,
+            token = authorized.accessToken,
+            username = login,
+            updatedAtEpochMs = now,
+            refreshToken = authorized.refreshToken,
+            expiresAtEpochMs = now + authorized.expiresInSec * 1_000L,
+            scopes = authorized.scopes,
+            userId = userId,
+            clientId = clientId,
+        ),
+    )
+    diagnostics?.record("Twitch OAuth connected as @$login")
+    if (userId.isBlank()) {
+        mutableTwitchOAuthState.value = TwitchOAuthUiState.Connected(username = login.ifBlank { "Twitch" })
+        return
+    }
+    mutableTwitchOAuthState.value = TwitchOAuthUiState.ImportingFollows(login)
+    val followed = authClient.fetchFollowedChannels(
+        accessToken = authorized.accessToken,
+        userId = userId,
+        clientId = clientId,
+    ).getOrDefault(emptyList())
+    if (followed.isNotEmpty()) {
+        favoritesRepository.addFavorites(followed)
+        refreshCatalog()
+    }
+    mutableTwitchOAuthState.value = TwitchOAuthUiState.Connected(
+        username = login,
+        importedCount = followed.size,
+    )
+}
+
+private suspend fun refreshTwitchTokenIfNeeded(
+    authClient: TwitchDeviceAuthClient,
+    tokenRepo: tv.streamhub.core.domain.repository.AuthTokenRepository,
+    current: PlatformAuthToken,
+): PlatformAuthToken {
+    val nearExpiry = current.expiresAtEpochMs > 0L &&
+        System.currentTimeMillis() + 60_000L >= current.expiresAtEpochMs
+    if (!nearExpiry || current.refreshToken.isBlank()) return current
+    val clientId = current.clientId.ifBlank { TwitchDeviceAuthClient.DEFAULT_DEVICE_CLIENT_ID }
+    val refreshed = authClient.refreshToken(current.refreshToken, clientId).getOrNull() ?: return current
+    val merged = current.copy(
+        token = refreshed.token,
+        refreshToken = refreshed.refreshToken,
+        expiresAtEpochMs = refreshed.expiresAtEpochMs,
+        updatedAtEpochMs = refreshed.updatedAtEpochMs,
+    )
+    tokenRepo.saveToken(merged)
+    return merged
+}

@@ -8,6 +8,11 @@ data class PlatformAuthToken(
     val token: String,
     val username: String = "",
     val updatedAtEpochMs: Long = 0L,
+    val refreshToken: String = "",
+    val expiresAtEpochMs: Long = 0L,
+    val scopes: List<String> = emptyList(),
+    val userId: String = "",
+    val clientId: String = "",
 )
 
 @Serializable

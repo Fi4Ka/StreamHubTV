@@ -33,6 +33,7 @@ import tv.streamhub.core.storage.StreamHubStorage
 import tv.streamhub.feature.companion.CompanionEmoteOption
 import tv.streamhub.feature.companion.CompanionServerController
 import tv.streamhub.provider.kick.KickProvider
+import tv.streamhub.provider.twitch.TwitchDeviceAuthClient
 import tv.streamhub.provider.twitch.TwitchProvider
 import tv.streamhub.provider.vkvideo.VkVideoLiveProvider
 
@@ -81,6 +82,8 @@ class AppContainer(application: Application) {
         TwitchProvider(httpClient = sharedHttpClient),
         KickProvider(httpClient = sharedHttpClient),
     )
+
+    val twitchAuthClient: TwitchDeviceAuthClient = TwitchDeviceAuthClient(httpClient = sharedHttpClient)
 
     val networkMonitor: NetworkConnectivityMonitor = NetworkConnectivityMonitor(application)
 

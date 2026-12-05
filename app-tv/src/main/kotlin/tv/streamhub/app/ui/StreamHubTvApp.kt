@@ -356,11 +356,21 @@ private fun SettingsDestinationHost(
 ) {
     val context = LocalContext.current
     val otaState by viewModel.otaUpdateState.collectAsStateWithLifecycle()
+    val oauthState by viewModel.twitchOAuthState.collectAsStateWithLifecycle()
+    val configuredNicknames by viewModel.configuredNicknames.collectAsStateWithLifecycle()
     SettingsScreen(
         settings = state.settings,
         companion = state.companion,
         otaState = otaState,
         currentVersionName = viewModel.otaUpdater?.currentVersionName ?: "1.0.0",
+        oauthState = oauthState,
+        savedTwitchUsername = configuredNicknames[tv.streamhub.core.domain.model.Platform.TWITCH],
+        oauthCallbacks = OAuthLoginCallbacks(
+            onStartTwitchQrLogin = viewModel::startTwitchQrLogin,
+            onCancelTwitchQrLogin = viewModel::cancelTwitchQrLogin,
+            onImportTwitchFollows = viewModel::importTwitchFollowedChannels,
+            onDisconnectTwitch = viewModel::disconnectTwitchAccount,
+        ),
         callbacks = SettingsCallbacks(
             onCycleEmoteMode = viewModel::cycleEmotePerformanceMode,
             onCycleBufferProfile = viewModel::cycleBufferProfile,

@@ -84,7 +84,7 @@
   - `:core:domain`: модели `VodInfo`, `ClipInfo`, `VodChatMessage` и опциональные методы `getChannelVods`, `resolveVodSources`, `fetchVodChatChunk`, `getChannelClips` в `StreamPlatformProvider`
   - `:provider:twitch` / `:provider:vkvideo` / `:provider:kick`: загрузка списка VOD и клипов канала, резолв HLS/MP4 потоков и чанковая подгрузка истории чата по таймкоду (`contentOffsetSeconds`)
   - `:core:player` + `:core:storage` + `:app-tv`: D-Pad seek-bar (`±10с / ±60с`), сохранение позиции просмотра VOD в Room (`vod_progress`), синхронизированный replay-чат (с поддержкой seek и 7TV/BTTV/FFZ эмоутов), экран карточки канала со вкладками «Эфир / Записи / Клипы»
-- [ ] **7.3. OAuth-логин по QR / Device Code Flow + автоимпорт подписок**
+- [x] **7.3. OAuth-логин по QR / Device Code Flow + автоимпорт подписок**
   - Реализация стандартного **OAuth 2.0 Device Authorization Grant (RFC 8628)** (QR-код + короткий код активации на экране ТВ + безопасный поллинг с `interval`/`slow_down`/`expired_token`) и OAuth-callback через локальный Компаньон для площадок без Device Flow
   - Шифрованное хранение `access_token` / `refresh_token` в `AndroidKeyStore` (AES-GCM) с автоматическим обновлением токена
   - Автоматический одноразовый или регулярный **импорт подписок (`Followed Channels`)** в локальное Избранное (без дублей) и автоматическое подключение токена к отправке сообщений в чат (без ручного копирования токенов)

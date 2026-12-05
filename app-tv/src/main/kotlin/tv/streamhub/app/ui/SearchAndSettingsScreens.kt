@@ -388,26 +388,36 @@ internal fun SettingsScreen(
     otaState: OtaUpdateUiState,
     currentVersionName: String,
     callbacks: SettingsCallbacks,
+    oauthState: TwitchOAuthUiState = TwitchOAuthUiState.Idle,
+    savedTwitchUsername: String? = null,
+    oauthCallbacks: OAuthLoginCallbacks = OAuthLoginCallbacks(),
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        item {
+        item(key = "settings_header", contentType = "settings_header") {
             SectionHeader(
                 title = "Настройки ТВ-хаба (DataStore)",
                 subtitle = "Изменения сохраняются локально и оптимизированы под ТВ-приставки (1.5–2 ГБ ОЗУ)",
             )
             Spacer(modifier = Modifier.height(8.dp))
         }
-        item {
+        item(key = "settings_companion", contentType = "settings_card") {
             QrCompanionCard(
                 companion = companion,
                 onToggle = callbacks.onToggleCompanionServer,
             )
         }
+        item(key = "settings_twitch_oauth", contentType = "settings_card") {
+            OAuthLoginCard(
+                oauthState = oauthState,
+                savedTwitchUsername = savedTwitchUsername,
+                callbacks = oauthCallbacks,
+            )
+        }
         settingsOptionItems(settings = settings, callbacks = callbacks)
-        item {
+        item(key = "settings_ota", contentType = "settings_card") {
             OtaUpdateCard(
                 otaState = otaState,
                 currentVersionName = currentVersionName,

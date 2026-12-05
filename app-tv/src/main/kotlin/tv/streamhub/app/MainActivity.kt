@@ -60,6 +60,7 @@ class MainActivity : ComponentActivity() {
                                     diagnostics = container.diagnostics,
                                     watchHistoryRepository = container.watchHistoryRepository,
                                     vodProgressRepository = container.vodProgressRepository,
+                                    twitchAuthClient = container.twitchAuthClient,
                                     onDnsModeChanged = { mode ->
                                         if (container.dynamicDohDns.setMode(mode)) {
                                             container.sharedHttpClient.connectionPool.evictAll()

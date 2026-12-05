@@ -56,6 +56,7 @@ import tv.streamhub.feature.companion.CompanionPlayerAction
 import tv.streamhub.feature.companion.CompanionRemoteCommand
 import tv.streamhub.feature.companion.CompanionServerController
 import tv.streamhub.feature.companion.CompanionServerState
+import tv.streamhub.provider.twitch.TwitchDeviceAuthClient
 
 enum class TvDestination(val title: String) {
     LIVE("В эфире"),
@@ -142,7 +143,7 @@ private data class CatalogState(
 )
 
 class StreamHubViewModel(
-    private val favoritesRepository: FavoritesRepository,
+    internal val favoritesRepository: FavoritesRepository,
     internal val settingsRepository: SettingsRepository,
     internal val providers: List<StreamPlatformProvider>,
     internal val emoteRegistry: EmoteRegistry = InMemoryEmoteRegistry(),
@@ -153,6 +154,7 @@ class StreamHubViewModel(
     internal val diagnostics: AppDiagnosticsCollector? = null,
     internal val watchHistoryRepository: WatchHistoryRepository? = null,
     internal val vodProgressRepository: VodProgressRepository? = null,
+    internal val twitchAuthClient: TwitchDeviceAuthClient? = null,
     private val onDnsModeChanged: (DnsOverHttpsMode) -> Unit = {},
     internal val onClearTvEmoteCache: () -> Unit = {},
     private val onPublishHomeChannel: (List<StreamInfo>) -> Unit = {},
@@ -165,6 +167,7 @@ class StreamHubViewModel(
     private var refreshJob: Job? = null
     private var searchJob: Job? = null
     internal var otaJob: Job? = null
+    internal var oauthJob: Job? = null
     internal var toastClearJob: Job? = null
     internal var raidClearJob: Job? = null
     internal var eventPillClearJob: Job? = null
@@ -182,6 +185,8 @@ class StreamHubViewModel(
     internal val activePlayback = MutableStateFlow<ActivePlaybackState?>(null)
     internal val mutableChannelProfile = MutableStateFlow<ChannelProfileUiState?>(null)
     val channelProfile: StateFlow<ChannelProfileUiState?> = mutableChannelProfile.asStateFlow()
+    internal val mutableTwitchOAuthState = MutableStateFlow<TwitchOAuthUiState>(TwitchOAuthUiState.Idle)
+    val twitchOAuthState: StateFlow<TwitchOAuthUiState> = mutableTwitchOAuthState.asStateFlow()
     internal val mutableSecondaryPlayback = MutableStateFlow<ActivePlaybackState?>(null)
     val secondaryPlayback: StateFlow<ActivePlaybackState?> = mutableSecondaryPlayback.asStateFlow()
     internal val mutableHasPreviousChannel = MutableStateFlow(false)
