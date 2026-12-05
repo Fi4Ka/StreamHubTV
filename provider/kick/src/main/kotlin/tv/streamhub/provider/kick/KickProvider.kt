@@ -22,8 +22,10 @@ import tv.streamhub.core.domain.model.ClipInfo
 import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.PlatformAuthToken
 import tv.streamhub.core.domain.model.PlaybackSource
+import tv.streamhub.core.domain.model.StreamCategoryMatcher
 import tv.streamhub.core.domain.model.StreamInfo
 import tv.streamhub.core.domain.model.VodInfo
+import tv.streamhub.core.domain.provider.CatalogFilterCapableProvider
 import tv.streamhub.core.domain.provider.StreamPlatformProvider
 import tv.streamhub.core.network.NetworkClientFactory
 import java.io.IOException
@@ -72,7 +74,7 @@ class KickProvider(
     private val baseUrl: String = DEFAULT_BASE_URL,
     private val officialApiBaseUrl: String = DEFAULT_OFFICIAL_API_BASE_URL,
     webSocketFactory: WebSocket.Factory = httpClient,
-) : StreamPlatformProvider {
+) : StreamPlatformProvider, CatalogFilterCapableProvider {
 
     private data class CachedChannelPayload(
         val rawJson: String,
@@ -90,29 +92,55 @@ class KickProvider(
 
     override val platform: Platform = Platform.KICK
 
-    override suspend fun getTopStreams(limit: Int): Result<List<StreamInfo>> = runCatching {
+    override suspend fun getTopStreams(limit: Int): Result<List<StreamInfo>> =
+        getFilteredStreams(limit = limit, language = null, category = null)
+
+    override suspend fun getFilteredStreams(
+        limit: Int,
+        language: String?,
+        category: String?,
+    ): Result<List<StreamInfo>> = runCatching {
         val safeLimit = limit.coerceIn(1, MAX_CATALOG_LIMIT)
-        coroutineScope {
-            val ruDeferred = async(ioDispatcher) {
-                fetchCatalogResult("$baseUrl/stream/featured-livestreams/ru")
-            }
-            val enDeferred = async(ioDispatcher) {
-                fetchCatalogResult("$baseUrl/stream/livestreams/en?limit=$safeLimit&sort=desc")
-            }
-            val ruResult = ruDeferred.await()
-            val enResult = enDeferred.await()
-
-            if (ruResult.isFailure && enResult.isFailure) {
-                throw ruResult.exceptionOrNull() ?: IOException("Kick catalog unavailable")
-            }
-
-            KickParsers.mergeAndDeduplicateStreams(
-                featuredRu = ruResult.getOrDefault(emptyList()),
-                topEn = enResult.getOrDefault(emptyList()),
-                limit = safeLimit,
-            )
+        val fetchLimit = if (category.isNullOrBlank()) safeLimit else MAX_CATALOG_LIMIT
+        val normalizedLang = language?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+        val merged = fetchKickCatalogByLanguage(normalizedLang, fetchLimit)
+        val filtered = if (category.isNullOrBlank()) {
+            merged
+        } else {
+            merged.filter { StreamCategoryMatcher.matches(it.categoryName, category) }
+                .sortedByDescending { it.viewerCount }
         }
+        filtered.take(safeLimit)
     }.onFailure { if (it is CancellationException) throw it }
+
+    private suspend fun fetchKickCatalogByLanguage(
+        normalizedLang: String?,
+        fetchLimit: Int,
+    ): List<StreamInfo> = coroutineScope {
+        val primaryDeferred = async(ioDispatcher) {
+            when (normalizedLang) {
+                "en" -> fetchCatalogResult("$baseUrl/stream/livestreams/en?limit=$fetchLimit&sort=desc", "en")
+                else -> fetchCatalogResult("$baseUrl/stream/featured-livestreams/ru", "ru")
+            }
+        }
+        val secondaryDeferred = async(ioDispatcher) {
+            when (normalizedLang) {
+                "ru" -> fetchCatalogResult("$baseUrl/stream/livestreams/ru?limit=$fetchLimit&sort=desc", "ru")
+                "en" -> Result.success(emptyList())
+                else -> fetchCatalogResult("$baseUrl/stream/livestreams/en?limit=$fetchLimit&sort=desc", "en")
+            }
+        }
+        val primary = primaryDeferred.await()
+        val secondary = secondaryDeferred.await()
+        if (primary.isFailure && secondary.isFailure) {
+            throw primary.exceptionOrNull() ?: IOException("Kick catalog unavailable")
+        }
+        KickParsers.mergeAndDeduplicateStreams(
+            featuredRu = primary.getOrDefault(emptyList()),
+            topEn = secondary.getOrDefault(emptyList()),
+            limit = MAX_CATALOG_LIMIT * 2,
+        )
+    }
 
     override suspend fun searchChannels(query: String, limit: Int): Result<List<Channel>> = runCatching {
         val trimmed = query.trim()
@@ -275,10 +303,13 @@ class KickProvider(
         else -> "Не удалось отправить сообщение в чат Kick (HTTP $code)"
     }
 
-    private suspend fun fetchCatalogResult(url: String): Result<List<StreamInfo>> =
+    private suspend fun fetchCatalogResult(
+        url: String,
+        defaultLanguage: String = "",
+    ): Result<List<StreamInfo>> =
         runCatching {
             val raw = executeGet(url)
-            KickParsers.parseLivestreamCatalog(raw)
+            KickParsers.parseLivestreamCatalog(raw, defaultLanguage)
         }.onFailure { if (it is CancellationException) throw it }
 
     private suspend fun fetchChannelRawCached(slug: String): String {

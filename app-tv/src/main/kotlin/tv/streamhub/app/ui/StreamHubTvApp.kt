@@ -296,6 +296,7 @@ private fun StreamHubDestinationContent(
                     liveStreams = state.liveStreams,
                     watchHistory = watchHistory,
                     selectedHomePlatform = state.selectedHomePlatform,
+                    selectedHomeLanguage = state.selectedHomeLanguage,
                     categories = categories,
                     selectedHomeCategory = selectedCategory,
                     isRefreshing = state.isRefreshing,
@@ -303,6 +304,7 @@ private fun StreamHubDestinationContent(
                 ),
                 callbacks = LiveHubCallbacks(
                     onSelectHomePlatform = viewModel::selectHomePlatform,
+                    onSelectHomeLanguage = viewModel::selectHomeLanguage,
                     onSelectHomeCategory = viewModel::selectHomeCategory,
                     onOpenStream = { viewModel.openStream(it) },
                     onOpenHistoryEntry = { entry ->

@@ -30,14 +30,14 @@ internal data class KickChannelChatMeta(
 internal object KickParsers {
     private val json: Json = NetworkClientFactory.defaultJson
 
-    fun parseLivestreamCatalog(rawJson: String): List<StreamInfo> {
+    fun parseLivestreamCatalog(rawJson: String, defaultLanguage: String = ""): List<StreamInfo> {
         val root = json.parseToJsonElement(rawJson)
         val items: List<KickLivestreamItemDto> = when (root) {
             is JsonArray -> json.decodeFromJsonElement<List<KickLivestreamItemDto>>(root)
             is JsonObject -> json.decodeFromJsonElement<KickLivestreamsEnvelopeDto>(root).data
             else -> emptyList()
         }
-        return items.filter { it.isLive }.mapNotNull(::mapCatalogItemToStreamInfo)
+        return items.filter { it.isLive }.mapNotNull { mapCatalogItemToStreamInfo(it, defaultLanguage) }
     }
 
     fun mergeAndDeduplicateStreams(
@@ -127,7 +127,10 @@ internal object KickParsers {
             stream.categoryName.lowercase().contains(needle)
     }
 
-    private fun mapCatalogItemToStreamInfo(item: KickLivestreamItemDto): StreamInfo? {
+    private fun mapCatalogItemToStreamInfo(
+        item: KickLivestreamItemDto,
+        defaultLanguage: String = "",
+    ): StreamInfo? {
         val channelDto = item.channel
         val slug = channelDto?.slug?.ifBlank { item.slug }?.trim()?.lowercase().orEmpty()
         if (slug.isEmpty()) return null
@@ -149,8 +152,17 @@ internal object KickParsers {
             viewerCount = item.viewerCount,
             thumbnailUrl = extractKickThumbnailUrl(item.thumbnail),
             startedAtEpochMs = parseKickTimestampMs(item.createdAt),
+            language = normalizeKickLanguage(item.language, defaultLanguage),
         )
     }
+
+    private fun normalizeKickLanguage(raw: String, fallback: String): String =
+        when (raw.trim().lowercase(Locale.ROOT)) {
+            "ru", "russian" -> "ru"
+            "en", "english" -> "en"
+            "" -> fallback.trim().lowercase(Locale.ROOT)
+            else -> raw.trim().lowercase(Locale.ROOT).take(2)
+        }
 }
 
 private val KICK_FRACTIONAL_SECONDS_REGEX = Regex("\\.\\d+Z$")

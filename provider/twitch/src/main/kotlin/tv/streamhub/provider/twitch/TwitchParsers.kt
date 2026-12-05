@@ -2,6 +2,7 @@ package tv.streamhub.provider.twitch
 
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.ChatBadge
@@ -21,16 +22,46 @@ import java.util.TimeZone
 internal object TwitchQueries {
     private val json: Json = NetworkClientFactory.defaultJson
 
+    private const val STREAM_NODE_FIELDS = """
+        id title viewersCount createdAt broadcasterLanguage
+        previewImageURL(width: 640, height: 360)
+        game { name }
+        broadcaster { id login displayName profileImageURL(width: 70) }
+    """
+
     private const val TOP_STREAMS_GQL = """
         query(${'$'}limit: Int!) {
           streams(first: ${'$'}limit, options: { recommendationsContext: { platform: "web" }, sort: VIEWER_COUNT }) {
-            edges {
-              node {
-                id title viewersCount createdAt
-                previewImageURL(width: 640, height: 360)
-                game { name }
-                broadcaster { id login displayName profileImageURL(width: 70) }
-              }
+            edges { node { $STREAM_NODE_FIELDS } }
+          }
+        }
+    """
+
+    private const val TOP_STREAMS_LANG_GQL = """
+        query(${'$'}limit: Int!, ${'$'}langs: [Language!]) {
+          streams(first: ${'$'}limit, options: { languages: ${'$'}langs, sort: VIEWER_COUNT }) {
+            edges { node { $STREAM_NODE_FIELDS } }
+          }
+        }
+    """
+
+    private const val GAME_STREAMS_GQL = """
+        query(${'$'}game: String!, ${'$'}limit: Int!) {
+          game(name: ${'$'}game) {
+            name
+            streams(first: ${'$'}limit, options: { sort: VIEWER_COUNT }) {
+              edges { node { $STREAM_NODE_FIELDS } }
+            }
+          }
+        }
+    """
+
+    private const val GAME_STREAMS_LANG_GQL = """
+        query(${'$'}game: String!, ${'$'}limit: Int!, ${'$'}langs: [Language!]) {
+          game(name: ${'$'}game) {
+            name
+            streams(first: ${'$'}limit, options: { languages: ${'$'}langs, sort: VIEWER_COUNT }) {
+              edges { node { $STREAM_NODE_FIELDS } }
             }
           }
         }
@@ -67,12 +98,58 @@ internal object TwitchQueries {
         }
     """
 
-    fun buildTopStreamsBody(limit: Int): String = json.encodeToString(
-        TwitchGqlRequest(
-            query = TOP_STREAMS_GQL.trimIndent(),
-            variables = mapOf("limit" to JsonPrimitive(limit)),
-        ),
-    )
+    fun buildTopStreamsBody(
+        limit: Int,
+        language: String? = null,
+        category: String? = null,
+    ): String {
+        val langUpper = language?.trim()?.uppercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+        val gameName = category?.trim()?.takeIf { it.isNotEmpty() }?.let(::normalizeTwitchGameName)
+        return when {
+            gameName != null && langUpper != null -> json.encodeToString(
+                TwitchGqlRequest(
+                    query = GAME_STREAMS_LANG_GQL.trimIndent(),
+                    variables = mapOf(
+                        "game" to JsonPrimitive(gameName),
+                        "limit" to JsonPrimitive(limit),
+                        "langs" to JsonArray(listOf(JsonPrimitive(langUpper))),
+                    ),
+                ),
+            )
+            gameName != null -> json.encodeToString(
+                TwitchGqlRequest(
+                    query = GAME_STREAMS_GQL.trimIndent(),
+                    variables = mapOf("game" to JsonPrimitive(gameName), "limit" to JsonPrimitive(limit)),
+                ),
+            )
+            langUpper != null -> json.encodeToString(
+                TwitchGqlRequest(
+                    query = TOP_STREAMS_LANG_GQL.trimIndent(),
+                    variables = mapOf(
+                        "limit" to JsonPrimitive(limit),
+                        "langs" to JsonArray(listOf(JsonPrimitive(langUpper))),
+                    ),
+                ),
+            )
+            else -> json.encodeToString(
+                TwitchGqlRequest(
+                    query = TOP_STREAMS_GQL.trimIndent(),
+                    variables = mapOf("limit" to JsonPrimitive(limit)),
+                ),
+            )
+        }
+    }
+
+    private fun normalizeTwitchGameName(raw: String): String = when (raw.lowercase(Locale.ROOT)) {
+        "counter-strike 2", "cs2", "cs 2" -> "Counter-Strike"
+        "gta 5", "gta v", "gta rp" -> "Grand Theft Auto V"
+        "общение", "irl" -> "Just Chatting"
+        "мир танков" -> "World of Tanks"
+        "побег из таркова" -> "Escape from Tarkov"
+        "дота 2" -> "Dota 2"
+        "майнкрафт" -> "Minecraft"
+        else -> raw
+    }
 
     fun buildSearchBody(query: String): String = json.encodeToString(
         TwitchGqlRequest(
@@ -113,7 +190,8 @@ internal object TwitchParsers {
         if (response.data == null && response.errors.isNotEmpty()) {
             throw java.io.IOException(response.errors.first().message.ifBlank { "Twitch GQL error" })
         }
-        val edges = response.data?.streams?.edges.orEmpty()
+        val edges = response.data?.game?.streams?.edges
+            ?: response.data?.streams?.edges.orEmpty()
         return edges.mapNotNull { edge -> mapStreamNode(edge.node) }
     }
 
@@ -184,6 +262,7 @@ internal object TwitchParsers {
             viewerCount = node.viewersCount,
             thumbnailUrl = node.previewImageURL.takeIf { it.isNotBlank() },
             startedAtEpochMs = parseIsoTimestampMs(node.createdAt),
+            language = node.broadcasterLanguage.trim().lowercase(Locale.ROOT),
         )
     }
 

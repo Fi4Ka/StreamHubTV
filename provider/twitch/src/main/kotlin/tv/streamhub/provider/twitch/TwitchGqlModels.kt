@@ -23,6 +23,13 @@ internal data class TwitchTopStreamsResponse(
 @Serializable
 internal data class TwitchTopStreamsData(
     val streams: TwitchStreamConnectionDto? = null,
+    val game: TwitchGameWithStreamsDto? = null,
+)
+
+@Serializable
+internal data class TwitchGameWithStreamsDto(
+    val name: String = "",
+    val streams: TwitchStreamConnectionDto? = null,
 )
 
 @Serializable
@@ -40,6 +47,7 @@ internal data class TwitchStreamNodeDto(
     val id: String = "",
     val title: String = "",
     val viewersCount: Int = 0,
+    val broadcasterLanguage: String = "",
     val previewImageURL: String = "",
     val createdAt: String? = null,
     val game: TwitchGameDto? = null,

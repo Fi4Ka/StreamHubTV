@@ -40,9 +40,12 @@ import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.PlaybackContentKind
 import tv.streamhub.core.domain.model.PlaybackSource
 import tv.streamhub.core.domain.model.PlayerBufferProfile
+import tv.streamhub.core.domain.model.StreamCategoryMatcher
 import tv.streamhub.core.domain.model.StreamInfo
+import tv.streamhub.core.domain.model.StreamLanguageFilter
 import tv.streamhub.core.domain.model.VodInfo
 import tv.streamhub.core.domain.model.WatchHistoryEntry
+import tv.streamhub.core.domain.provider.CatalogFilterCapableProvider
 import tv.streamhub.core.domain.provider.StreamPlatformProvider
 import tv.streamhub.core.domain.repository.AuthTokenRepository
 import tv.streamhub.core.domain.repository.FavoritesRepository
@@ -124,6 +127,7 @@ data class SearchUiState(
 data class StreamHubUiState(
     val selectedDestination: TvDestination = TvDestination.LIVE,
     val selectedHomePlatform: Platform? = null,
+    val selectedHomeLanguage: StreamLanguageFilter = StreamLanguageFilter.ALL,
     val liveStreams: List<StreamInfo> = emptyList(),
     val favoriteLiveStreams: List<StreamInfo> = emptyList(),
     val favorites: List<FavoriteChannel> = emptyList(),
@@ -136,7 +140,7 @@ data class StreamHubUiState(
     val companion: CompanionServerState = CompanionServerState(),
 )
 
-private data class CatalogState(
+internal data class CatalogState(
     val liveStreams: List<StreamInfo> = emptyList(),
     val favoriteLiveStreams: List<StreamInfo> = emptyList(),
     val isRefreshing: Boolean = false,
@@ -166,6 +170,7 @@ class StreamHubViewModel(
     private var resolveSourcesJob: Job? = null
     internal var secondaryResolveJob: Job? = null
     private var refreshJob: Job? = null
+    internal var categoryFetchJob: Job? = null
     private var searchJob: Job? = null
     internal var otaJob: Job? = null
     internal var oauthJob: Job? = null
@@ -180,8 +185,11 @@ class StreamHubViewModel(
 
     private val selectedDestination = MutableStateFlow(TvDestination.LIVE)
     private val selectedHomePlatform = MutableStateFlow<Platform?>(null)
+    internal val selectedHomeLanguage = MutableStateFlow(StreamLanguageFilter.ALL)
     internal val selectedHomeCategory = MutableStateFlow<String?>(null)
-    private val catalogState = MutableStateFlow(CatalogState())
+    internal val categoryCatalogStreams = MutableStateFlow<List<StreamInfo>?>(null)
+    internal val mutableIsCategoryLoading = MutableStateFlow(false)
+    internal val catalogState = MutableStateFlow(CatalogState())
     private val searchState = MutableStateFlow(SearchUiState())
     internal val activePlayback = MutableStateFlow<ActivePlaybackState?>(null)
     internal val mutableChannelProfile = MutableStateFlow<ChannelProfileUiState?>(null)
@@ -217,6 +225,7 @@ class StreamHubViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(), emptyList())
 
     val activeHomeCategory: StateFlow<String?> = selectedHomeCategory.asStateFlow()
+    val activeHomeLanguage: StateFlow<StreamLanguageFilter> = selectedHomeLanguage.asStateFlow()
 
     internal val mutableOtaState = MutableStateFlow<OtaUpdateUiState>(OtaUpdateUiState.Idle)
     val otaUpdateState: StateFlow<OtaUpdateUiState> = mutableOtaState.asStateFlow()
@@ -235,14 +244,23 @@ class StreamHubViewModel(
     val networkReconnectEvents: SharedFlow<Unit> =
         networkMonitor?.reconnectEvents ?: MutableSharedFlow<Unit>().asSharedFlow()
 
+    private val homeFilters = combine(
+        selectedHomePlatform,
+        selectedHomeLanguage,
+        selectedHomeCategory,
+        categoryCatalogStreams,
+        mutableIsCategoryLoading,
+    ) { homePlatform, homeLanguage, homeCategory, categoryStreams, isCategoryLoading ->
+        HomeFilterState(homePlatform, homeLanguage, homeCategory, categoryStreams, isCategoryLoading)
+    }
+
     private val navAndCatalog = combine(
         selectedDestination,
-        selectedHomePlatform,
-        selectedHomeCategory,
+        homeFilters,
         catalogState,
         searchState,
-    ) { destination, homePlatform, homeCategory, catalog, search ->
-        NavAndCatalogState(destination, homePlatform, homeCategory, catalog, search)
+    ) { destination, filters, catalog, search ->
+        NavAndCatalogState(destination, filters, catalog, search)
     }
 
     private val companionState: StateFlow<CompanionServerState> =
@@ -256,20 +274,24 @@ class StreamHubViewModel(
         companionState,
     ) { state, playback, favorites, settings, companion ->
         onDnsModeChanged(settings.dnsOverHttpsMode)
+        val filters = state.filters
+        val activeCategoryStreams = if (!filters.homeCategory.isNullOrBlank()) filters.categoryStreams else null
         val filtered = filterAndInterleaveStreams(
-            streams = state.catalog.liveStreams,
-            selectedPlatform = state.homePlatform,
-            selectedCategory = state.homeCategory,
+            streams = activeCategoryStreams ?: state.catalog.liveStreams,
+            selectedPlatform = filters.homePlatform,
+            selectedCategory = if (activeCategoryStreams != null) null else filters.homeCategory,
+            selectedLanguage = filters.homeLanguage,
         )
         StreamHubUiState(
             selectedDestination = state.destination,
-            selectedHomePlatform = state.homePlatform,
+            selectedHomePlatform = filters.homePlatform,
+            selectedHomeLanguage = filters.homeLanguage,
             liveStreams = filtered,
             favoriteLiveStreams = state.catalog.favoriteLiveStreams,
             favorites = favorites,
             search = state.search,
             settings = settings,
-            isRefreshing = state.catalog.isRefreshing,
+            isRefreshing = state.catalog.isRefreshing || filters.isCategoryLoading,
             catalogError = state.catalog.errorMessage,
             activePlayback = playback,
             companion = companion,
@@ -395,9 +417,16 @@ class StreamHubViewModel(
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
             catalogState.update { it.copy(isRefreshing = true, errorMessage = null) }
+            val langIso = selectedHomeLanguage.value.isoCode
             val topResults = supervisorScope {
                 providers.map { provider ->
-                    async { provider.getTopStreams(limit = 24) }
+                    async {
+                        if (provider is CatalogFilterCapableProvider) {
+                            provider.getFilteredStreams(limit = 24, language = langIso, category = null)
+                        } else {
+                            provider.getTopStreams(limit = 24)
+                        }
+                    }
                 }.awaitAll()
             }
             val topStreams = mutableListOf<StreamInfo>()
@@ -419,6 +448,9 @@ class StreamHubViewModel(
                 isRefreshing = false,
                 errorMessage = if (topStreams.isEmpty()) lastError else null,
             )
+            selectedHomeCategory.value?.takeIf { it.isNotBlank() }?.let { activeCat ->
+                loadStreamsForCategory(activeCat)
+            }
             viewModelScope.launch(Dispatchers.IO) {
                 runCatching { onPublishHomeChannel(sortedLiveFavorites) }
             }
@@ -738,11 +770,18 @@ internal fun filterAndInterleaveStreams(
     streams: List<StreamInfo>,
     selectedPlatform: Platform?,
     selectedCategory: String? = null,
+    selectedLanguage: StreamLanguageFilter = StreamLanguageFilter.ALL,
 ): List<StreamInfo> {
-    val categoryFiltered = if (selectedCategory.isNullOrBlank()) {
+    val langIso = selectedLanguage.isoCode
+    val langFiltered = if (langIso == null) {
         streams
     } else {
-        streams.filter { it.categoryName.equals(selectedCategory, ignoreCase = true) }
+        streams.filter { it.language.isBlank() || it.language.equals(langIso, ignoreCase = true) }
+    }
+    val categoryFiltered = if (selectedCategory.isNullOrBlank()) {
+        langFiltered
+    } else {
+        langFiltered.filter { StreamCategoryMatcher.matches(it.categoryName, selectedCategory) }
     }
     if (selectedPlatform != null) {
         return categoryFiltered
@@ -780,17 +819,24 @@ internal fun extractTopCategories(
     }
     return scoped
         .filter { it.categoryName.isNotBlank() }
-        .groupBy { it.categoryName.trim() }
+        .groupBy { StreamCategoryMatcher.canonicalKey(it.categoryName) }
         .entries
         .sortedByDescending { (_, group) -> group.sumOf { it.viewerCount.toLong() } }
         .take(limit)
-        .map { it.key }
+        .map { (_, group) -> StreamCategoryMatcher.displayLabel(group.first().categoryName) }
 }
+
+private data class HomeFilterState(
+    val homePlatform: Platform?,
+    val homeLanguage: StreamLanguageFilter,
+    val homeCategory: String?,
+    val categoryStreams: List<StreamInfo>?,
+    val isCategoryLoading: Boolean,
+)
 
 private data class NavAndCatalogState(
     val destination: TvDestination,
-    val homePlatform: Platform?,
-    val homeCategory: String?,
+    val filters: HomeFilterState,
     val catalog: CatalogState,
     val search: SearchUiState,
 )

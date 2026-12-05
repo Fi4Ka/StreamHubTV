@@ -25,8 +25,10 @@ import tv.streamhub.core.domain.model.ClipInfo
 import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.PlatformAuthToken
 import tv.streamhub.core.domain.model.PlaybackSource
+import tv.streamhub.core.domain.model.StreamCategoryMatcher
 import tv.streamhub.core.domain.model.StreamInfo
 import tv.streamhub.core.domain.model.VodInfo
+import tv.streamhub.core.domain.provider.CatalogFilterCapableProvider
 import tv.streamhub.core.domain.provider.StreamPlatformProvider
 import tv.streamhub.core.network.NetworkClientFactory
 import java.io.IOException
@@ -90,7 +92,7 @@ class VkVideoLiveProvider(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val baseUrl: String = DEFAULT_BASE_URL,
     webSocketFactory: WebSocket.Factory = httpClient,
-) : StreamPlatformProvider {
+) : StreamPlatformProvider, CatalogFilterCapableProvider {
 
     private val chatClient = VkVideoChatClient(
         httpClient = httpClient,
@@ -112,6 +114,50 @@ class VkVideoLiveProvider(
             VkVideoParser.parseTopStreams(activeBody)
         }
     }.onFailure { if (it is CancellationException) throw it }
+
+    override suspend fun getFilteredStreams(
+        limit: Int,
+        language: String?,
+        category: String?,
+    ): Result<List<StreamInfo>> {
+        val normalizedLang = language?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        if (normalizedLang != null && normalizedLang != "ru") {
+            return Result.success(emptyList())
+        }
+        if (category.isNullOrBlank()) {
+            return getTopStreams(limit)
+        }
+        return runCatching {
+            val safeLimit = limit.coerceIn(1, MAX_LIMIT)
+            coroutineScope {
+                val topDeferred = async(ioDispatcher) {
+                    runCatching {
+                        VkVideoParser.parseTopStreams(
+                            executeGet("$baseUrl/catalog/public_video_streams/top/?limit=$MAX_LIMIT"),
+                        )
+                    }.getOrDefault(emptyList())
+                }
+                val activeDeferred = async(ioDispatcher) {
+                    runCatching {
+                        VkVideoParser.parseTopStreams(
+                            executeGet("$baseUrl/catalog/public_video_streams/active/?limit=$MAX_LIMIT"),
+                        )
+                    }.getOrDefault(emptyList())
+                }
+                val merged = LinkedHashMap<String, StreamInfo>()
+                (topDeferred.await() + activeDeferred.await()).forEach { stream ->
+                    val key = stream.channel.canonicalId
+                    if (key !in merged) {
+                        merged[key] = stream
+                    }
+                }
+                merged.values
+                    .filter { StreamCategoryMatcher.matches(it.categoryName, category) }
+                    .sortedByDescending { it.viewerCount }
+                    .take(safeLimit)
+            }
+        }.onFailure { if (it is CancellationException) throw it }
+    }
 
     override suspend fun searchChannels(query: String, limit: Int): Result<List<Channel>> = runCatching {
         val trimmed = query.trim()

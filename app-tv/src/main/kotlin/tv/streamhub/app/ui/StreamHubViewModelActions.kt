@@ -1,15 +1,21 @@
 package tv.streamhub.app.ui
 
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import tv.streamhub.app.system.OtaReleaseInfo
 import tv.streamhub.app.system.OtaUpdateUiState
 import tv.streamhub.core.domain.model.AdBreakBehavior
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.DnsOverHttpsMode
+import tv.streamhub.core.domain.model.StreamCategoryMatcher
 import tv.streamhub.core.domain.model.StreamInfo
+import tv.streamhub.core.domain.model.StreamLanguageFilter
+import tv.streamhub.core.domain.provider.CatalogFilterCapableProvider
 import tv.streamhub.feature.companion.CompanionPlayerAction
 import tv.streamhub.feature.companion.CompanionRemoteCommand
 
@@ -55,11 +61,62 @@ fun StreamHubViewModel.toggleHideChatCommands() {
     }
 }
 
+fun StreamHubViewModel.selectHomeLanguage(language: StreamLanguageFilter) {
+    if (selectedHomeLanguage.value == language) return
+    selectedHomeLanguage.value = language
+    categoryFetchJob?.cancel()
+    categoryCatalogStreams.value = null
+    mutableIsCategoryLoading.value = false
+    refreshCatalog()
+}
+
 fun StreamHubViewModel.selectHomeCategory(category: String?) {
-    selectedHomeCategory.value = if (selectedHomeCategory.value.equals(category, ignoreCase = true)) {
+    val next = if (category.isNullOrBlank() || selectedHomeCategory.value.equals(category, ignoreCase = true)) {
         null
     } else {
-        category
+        category.trim()
+    }
+    selectedHomeCategory.value = next
+    categoryFetchJob?.cancel()
+    categoryCatalogStreams.value = null
+    if (next == null) {
+        mutableIsCategoryLoading.value = false
+    } else {
+        loadStreamsForCategory(next)
+    }
+}
+
+internal fun StreamHubViewModel.loadStreamsForCategory(category: String) {
+    categoryFetchJob?.cancel()
+    categoryFetchJob = viewModelScope.launch {
+        mutableIsCategoryLoading.value = true
+        val langIso = selectedHomeLanguage.value.isoCode
+        val remoteResults = supervisorScope {
+            providers.map { provider ->
+                async {
+                    if (provider is CatalogFilterCapableProvider) {
+                        provider.getFilteredStreams(limit = 24, language = langIso, category = category)
+                            .getOrDefault(emptyList())
+                    } else {
+                        emptyList()
+                    }
+                }
+            }.awaitAll().flatten()
+        }
+        val localMatches = catalogState.value.liveStreams.filter {
+            StreamCategoryMatcher.matches(it.categoryName, category)
+        }
+        val merged = LinkedHashMap<String, StreamInfo>()
+        (remoteResults + localMatches).forEach { stream ->
+            val key = stream.channel.compositeKey
+            if (key !in merged) {
+                merged[key] = stream
+            }
+        }
+        if (selectedHomeCategory.value.equals(category, ignoreCase = true)) {
+            categoryCatalogStreams.value = merged.values.toList()
+        }
+        mutableIsCategoryLoading.value = false
     }
 }
 

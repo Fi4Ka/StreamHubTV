@@ -469,7 +469,7 @@ class StreamHubViewModelTest {
             sampleStream(Platform.KICK, "k1", 3_000).copy(categoryName = "CS2"),
             sampleStream(Platform.TWITCH, "t2", 1_000).copy(categoryName = "Just Chatting"),
         )
-        assertEquals(listOf("Dota 2", "CS2", "Just Chatting"), extractTopCategories(streams))
+        assertEquals(listOf("Dota 2", "Counter-Strike 2", "Just Chatting"), extractTopCategories(streams))
         val dotaOnly = filterAndInterleaveStreams(streams, selectedPlatform = null, selectedCategory = "Dota 2")
         assertEquals(listOf("v1", "t1"), dotaOnly.map { it.channel.id })
     }

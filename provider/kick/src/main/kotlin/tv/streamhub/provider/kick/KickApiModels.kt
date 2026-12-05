@@ -17,6 +17,7 @@ internal data class KickLivestreamItemDto(
     @SerialName("is_live") val isLive: Boolean = true,
     @SerialName("created_at") val createdAt: String? = null,
     val slug: String = "",
+    val language: String = "",
     val thumbnail: JsonElement? = null,
     val categories: List<KickCategoryDto> = emptyList(),
     val channel: KickCatalogChannelDto? = null,

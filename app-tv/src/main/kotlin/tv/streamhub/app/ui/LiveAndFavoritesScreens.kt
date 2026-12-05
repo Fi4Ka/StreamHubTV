@@ -45,6 +45,7 @@ import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.FavoriteChannel
 import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.StreamInfo
+import tv.streamhub.core.domain.model.StreamLanguageFilter
 import tv.streamhub.core.domain.model.WatchHistoryEntry
 
 internal data class LiveHubData(
@@ -53,6 +54,7 @@ internal data class LiveHubData(
     val liveStreams: List<StreamInfo>,
     val watchHistory: List<WatchHistoryEntry>,
     val selectedHomePlatform: Platform?,
+    val selectedHomeLanguage: StreamLanguageFilter,
     val categories: List<String>,
     val selectedHomeCategory: String?,
     val isRefreshing: Boolean,
@@ -99,35 +101,7 @@ internal fun LiveHubScreen(
         }
 
         item(key = "section_popular", contentType = "section_popular") {
-            SectionHeader(
-                title = "Популярные трансляции • VK / Twitch / Kick",
-                subtitle = data.errorMessage ?: if (data.liveStreams.isNotEmpty()) {
-                    "Нажмите OK на карточке, чтобы открыть Media3 плеер"
-                } else {
-                    "Загрузка каталога VK / Twitch / Kick..."
-                },
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            HomePlatformFilterRow(
-                selectedPlatform = data.selectedHomePlatform,
-                onSelectPlatform = callbacks.onSelectHomePlatform,
-            )
-            if (data.categories.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(8.dp))
-                HomeCategoryFilterRow(
-                    categories = data.categories,
-                    selectedCategory = data.selectedHomeCategory,
-                    onSelectCategory = callbacks.onSelectHomeCategory,
-                )
-            }
-            Spacer(modifier = Modifier.height(12.dp))
-            PopularStreamsRow(
-                liveStreams = data.liveStreams,
-                selectedPlatform = data.selectedHomePlatform,
-                isRefreshing = data.isRefreshing,
-                onOpenStream = callbacks.onOpenStream,
-                onRefresh = callbacks.onRefresh,
-            )
+            PopularStreamsSection(data = data, callbacks = callbacks)
         }
 
         if (data.watchHistory.isNotEmpty()) {
@@ -148,11 +122,54 @@ internal fun LiveHubScreen(
 
 internal data class LiveHubCallbacks(
     val onSelectHomePlatform: (Platform?) -> Unit,
+    val onSelectHomeLanguage: (StreamLanguageFilter) -> Unit,
     val onSelectHomeCategory: (String?) -> Unit,
     val onOpenStream: (StreamInfo) -> Unit,
     val onOpenHistoryEntry: (WatchHistoryEntry) -> Unit,
     val onRefresh: () -> Unit,
 )
+
+@Composable
+private fun PopularStreamsSection(
+    data: LiveHubData,
+    callbacks: LiveHubCallbacks,
+) {
+    val popularSubtitle = data.errorMessage ?: when {
+        data.isRefreshing && data.liveStreams.isEmpty() -> "Загрузка каталога VK / Twitch / Kick..."
+        !data.selectedHomeCategory.isNullOrBlank() ->
+            "Игра «${data.selectedHomeCategory}» • Найдено трансляций: ${data.liveStreams.size}"
+        data.liveStreams.isNotEmpty() ->
+            "Найдено: ${data.liveStreams.size} • Нажмите OK, чтобы открыть Media3 плеер"
+        else -> "Загрузка каталога VK / Twitch / Kick..."
+    }
+    SectionHeader(
+        title = "Популярные трансляции • VK / Twitch / Kick",
+        subtitle = popularSubtitle,
+    )
+    Spacer(modifier = Modifier.height(10.dp))
+    HomePlatformFilterRow(
+        selectedPlatform = data.selectedHomePlatform,
+        selectedLanguage = data.selectedHomeLanguage,
+        onSelectPlatform = callbacks.onSelectHomePlatform,
+        onSelectLanguage = callbacks.onSelectHomeLanguage,
+    )
+    if (data.categories.isNotEmpty()) {
+        Spacer(modifier = Modifier.height(8.dp))
+        HomeCategoryFilterRow(
+            categories = data.categories,
+            selectedCategory = data.selectedHomeCategory,
+            onSelectCategory = callbacks.onSelectHomeCategory,
+        )
+    }
+    Spacer(modifier = Modifier.height(12.dp))
+    PopularStreamsRow(
+        liveStreams = data.liveStreams,
+        selectedPlatform = data.selectedHomePlatform,
+        isRefreshing = data.isRefreshing,
+        onOpenStream = callbacks.onOpenStream,
+        onRefresh = callbacks.onRefresh,
+    )
+}
 
 @Composable
 private fun HomeCategoryFilterRow(
@@ -202,11 +219,14 @@ private fun RecentlyWatchedRow(
 @Composable
 private fun HomePlatformFilterRow(
     selectedPlatform: Platform?,
+    selectedLanguage: StreamLanguageFilter,
     onSelectPlatform: (Platform?) -> Unit,
+    onSelectLanguage: (StreamLanguageFilter) -> Unit,
 ) {
     LazyRow(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         contentPadding = PaddingValues(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         item(key = "plat_all", contentType = "filter_chip") {
             Button(onClick = { onSelectPlatform(null) }) {
@@ -217,6 +237,21 @@ private fun HomePlatformFilterRow(
             val mark = if (selectedPlatform == platform) "• " else ""
             Button(onClick = { onSelectPlatform(platform) }) {
                 Text(text = "$mark${platform.shortBadge}")
+            }
+        }
+        item(key = "lang_divider", contentType = "filter_divider") {
+            Box(
+                modifier = Modifier
+                    .padding(horizontal = 4.dp)
+                    .width(2.dp)
+                    .height(24.dp)
+                    .background(Color(0x44FFFFFF), RoundedCornerShape(1.dp)),
+            )
+        }
+        items(StreamLanguageFilter.entries, key = { "lang_${it.name}" }, contentType = { "filter_chip" }) { lang ->
+            val mark = if (selectedLanguage == lang) "• " else ""
+            Button(onClick = { onSelectLanguage(lang) }) {
+                Text(text = "$mark${lang.label}")
             }
         }
     }
@@ -494,6 +529,19 @@ private fun StreamCardThumbnail(stream: StreamInfo) {
                 text = "LIVE • ${formatViewerCount(stream.viewerCount)}",
                 accentColor = Color(0xFFE53935),
             )
+        }
+        val langTag = stream.language.trim().uppercase(Locale.ROOT)
+        if (langTag.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp),
+            ) {
+                PlatformBadgeChip(
+                    text = langTag,
+                    accentColor = Color(0xCC1E2634),
+                )
+            }
         }
     }
 }

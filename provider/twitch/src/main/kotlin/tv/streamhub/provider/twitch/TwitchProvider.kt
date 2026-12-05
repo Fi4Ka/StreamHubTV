@@ -24,6 +24,7 @@ import tv.streamhub.core.domain.model.PlaybackSource
 import tv.streamhub.core.domain.model.StreamInfo
 import tv.streamhub.core.domain.model.VodChatChunk
 import tv.streamhub.core.domain.model.VodInfo
+import tv.streamhub.core.domain.provider.CatalogFilterCapableProvider
 import tv.streamhub.core.domain.provider.StreamPlatformProvider
 import tv.streamhub.core.network.NetworkClientFactory
 import java.io.IOException
@@ -35,15 +36,24 @@ class TwitchProvider(
     private val gqlUrl: String = DEFAULT_GQL_URL,
     private val usherBaseUrl: String = DEFAULT_USHER_BASE_URL,
     webSocketFactory: WebSocket.Factory = httpClient,
-) : StreamPlatformProvider {
+) : StreamPlatformProvider, CatalogFilterCapableProvider {
 
     private val chatClient = TwitchIrcChatClient(webSocketFactory = webSocketFactory)
 
     override val platform: Platform = Platform.TWITCH
 
-    override suspend fun getTopStreams(limit: Int): Result<List<StreamInfo>> = runCatching {
+    override suspend fun getTopStreams(limit: Int): Result<List<StreamInfo>> =
+        getFilteredStreams(limit = limit, language = null, category = null)
+
+    override suspend fun getFilteredStreams(
+        limit: Int,
+        language: String?,
+        category: String?,
+    ): Result<List<StreamInfo>> = runCatching {
         val safeLimit = limit.coerceIn(1, MAX_GQL_LIMIT)
-        val rawResponse = executeGqlPost(TwitchQueries.buildTopStreamsBody(safeLimit))
+        val rawResponse = executeGqlPost(
+            TwitchQueries.buildTopStreamsBody(limit = safeLimit, language = language, category = category),
+        )
         TwitchParsers.parseTopStreams(rawResponse)
     }.onFailure { if (it is CancellationException) throw it }
 

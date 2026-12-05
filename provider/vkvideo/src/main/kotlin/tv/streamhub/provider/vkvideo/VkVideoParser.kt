@@ -57,6 +57,7 @@ internal object VkVideoParser {
             viewerCount = response.count?.viewers ?: 0,
             thumbnailUrl = response.previewUrl.takeIf { it.isNotBlank() },
             startedAtEpochMs = response.startTime.takeIf { it > 0L }?.times(1000L),
+            language = "ru",
         )
     }
 
@@ -131,6 +132,7 @@ internal object VkVideoParser {
             viewerCount = stream.count?.viewers ?: 0,
             thumbnailUrl = thumbnail,
             startedAtEpochMs = stream.startTime.takeIf { it > 0L }?.times(1000L),
+            language = "ru",
         )
     }
 

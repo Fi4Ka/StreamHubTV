@@ -57,3 +57,16 @@ interface StreamPlatformProvider {
         limit: Int = 16,
     ): Result<List<ClipInfo>> = Result.success(emptyList())
 }
+
+/**
+ * Optional provider capability for native server-side filtering by broadcast language (ISO code,
+ * e.g. `"ru"` / `"en"`) and/or game category name (returns a full row of streams instead of
+ * slicing only the global top-N list).
+ */
+interface CatalogFilterCapableProvider {
+    suspend fun getFilteredStreams(
+        limit: Int = 24,
+        language: String? = null,
+        category: String? = null,
+    ): Result<List<StreamInfo>>
+}
