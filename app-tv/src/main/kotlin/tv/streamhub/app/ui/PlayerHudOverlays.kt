@@ -35,30 +35,25 @@ internal fun PlayerHudButtonsRow(
     val activeQualityLabel = playerState.qualities
         .firstOrNull { it.id == playerState.selectedQualityId }?.label ?: "Авто"
     val chatModeLabel = mapChatDisplayModeLabel(model.chatDisplayMode)
-    val sleepLabel = if (model.sleepTimerRemainingSec > 0) {
-        formatSleepCountdown(model.sleepTimerRemainingSec)
-    } else {
-        "Выкл"
-    }
 
     LazyRow(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         model.activeRaidAlert?.let { raid ->
-            item {
+            item(key = "hud_raid", contentType = "hud_btn") {
                 Button(onClick = callbacks.onAcceptRaidAlert) {
                     Text(text = "🚀 В рейд: ${raid.targetDisplayName}")
                 }
             }
         }
-        item {
+        item(key = "hud_play", contentType = "hud_btn") {
             Button(
                 onClick = controller::togglePlayPause,
                 modifier = Modifier.focusRequester(primaryControlFocus),
             ) { Text(text = if (playerState.isPlaying) "Пауза" else "Смотреть") }
         }
-        item {
+        item(key = "hud_rewind", contentType = "hud_btn") {
             Button(
                 onClick = {
                     if (playerState.isRewoundBehindLive) {
@@ -70,24 +65,28 @@ internal fun PlayerHudButtonsRow(
             ) { Text(text = if (playerState.isRewoundBehindLive) "▶ В эфир" else "⟲ 30с") }
         }
         if (model.hasPreviousChannel) {
-            item {
+            item(key = "hud_last_ch", contentType = "hud_btn") {
                 Button(onClick = callbacks.onSwitchToLastChannel) {
                     Text(text = "↩ Пред. канал")
                 }
             }
         }
-        item {
+        item(key = "hud_quality", contentType = "hud_btn") {
             Button(onClick = { nextVideoQualityId(playerState)?.let(controller::selectQuality) }) {
                 Text(text = "Качество: $activeQualityLabel")
             }
         }
-        item {
+        item(key = "hud_fav", contentType = "hud_btn") {
             Button(onClick = callbacks.onToggleFavorite) {
                 Text(text = if (model.isFavorite) "★ В избранном" else "☆ В избранное")
             }
         }
-        item { Button(onClick = callbacks.onCycleChatDisplayMode) { Text(text = "Чат: $chatModeLabel") } }
-        item { Button(onClick = onToggleQuickReactions) { Text(text = "Реакция") } }
+        item(key = "hud_chat", contentType = "hud_btn") {
+            Button(onClick = callbacks.onCycleChatDisplayMode) { Text(text = "Чат: $chatModeLabel") }
+        }
+        item(key = "hud_react", contentType = "hud_btn") {
+            Button(onClick = onToggleQuickReactions) { Text(text = "Реакция") }
+        }
         multistreamHudItems(
             ms = model.multistream,
             callbacks = callbacks,
@@ -97,7 +96,6 @@ internal fun PlayerHudButtonsRow(
             model = model,
             controller = controller,
             callbacks = callbacks,
-            sleepLabel = sleepLabel,
             onHideControls = onHideControls,
         )
     }
@@ -137,29 +135,45 @@ private fun LazyListScope.playerUtilityHudItems(
     model: PlayerControlsModel,
     controller: StreamPlayerController,
     callbacks: PlayerScreenCallbacks,
-    sleepLabel: String,
     onHideControls: () -> Unit,
 ) {
     val playerState = model.playerState
-    item {
+    item(key = "hud_audio_only", contentType = "hud_btn") {
         Button(onClick = controller::toggleAudioOnly) {
             Text(text = if (playerState.isAudioOnly) "Режим: Радио" else "Только звук")
         }
     }
-    item { Button(onClick = model.onCycleResizeMode) { Text(text = "Экран: ${model.resizeMode.label}") } }
-    item {
+    item(key = "hud_resize", contentType = "hud_btn") {
+        Button(onClick = model.onCycleResizeMode) { Text(text = "Экран: ${model.resizeMode.label}") }
+    }
+    item(key = "hud_boost", contentType = "hud_btn") {
         Button(onClick = callbacks.onCycleAudioBoost) {
             Text(text = if (model.audioBoostDb > 0) "Звук: +${model.audioBoostDb} дБ" else "Звук: 0 дБ")
         }
     }
-    item { Button(onClick = model.onCycleSleepTimer) { Text(text = "Сон: $sleepLabel") } }
-    item {
+    item(key = "hud_sleep", contentType = "hud_btn") {
+        SleepTimerHudButton(
+            sleepDeadlineEpochMs = model.sleepDeadlineEpochMs,
+            onCycleSleepTimer = model.onCycleSleepTimer,
+        )
+    }
+    item(key = "hud_stats", contentType = "hud_btn") {
         Button(onClick = callbacks.onToggleStatsForNerds) {
             Text(text = if (model.showStatsForNerds) "Stats: ВКЛ" else "Stats: ВЫКЛ")
         }
     }
-    item { Button(onClick = onHideControls) { Text(text = "Скрыть HUD") } }
-    item { Button(onClick = callbacks.onClose) { Text(text = "Выйти") } }
+    item(key = "hud_hide", contentType = "hud_btn") { Button(onClick = onHideControls) { Text(text = "Скрыть HUD") } }
+    item(key = "hud_exit", contentType = "hud_btn") { Button(onClick = callbacks.onClose) { Text(text = "Выйти") } }
+}
+
+@Composable
+private fun SleepTimerHudButton(
+    sleepDeadlineEpochMs: Long?,
+    onCycleSleepTimer: () -> Unit,
+) {
+    val remainingSec = rememberSleepRemainingSeconds(sleepDeadlineEpochMs)
+    val label = if (remainingSec > 0) formatSleepCountdown(remainingSec) else "Выкл"
+    Button(onClick = onCycleSleepTimer) { Text(text = "Сон: $label") }
 }
 
 private fun mapChatDisplayModeLabel(mode: ChatDisplayMode): String = when (mode) {

@@ -28,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -70,7 +71,7 @@ internal fun LiveHubScreen(
         verticalArrangement = Arrangement.spacedBy(24.dp),
         contentPadding = PaddingValues(bottom = 24.dp),
     ) {
-        item {
+        item(key = "section_favorites", contentType = "section_favorites") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -97,7 +98,7 @@ internal fun LiveHubScreen(
             )
         }
 
-        item {
+        item(key = "section_popular", contentType = "section_popular") {
             SectionHeader(
                 title = "Популярные трансляции • VK / Twitch / Kick",
                 subtitle = data.errorMessage ?: if (data.liveStreams.isNotEmpty()) {
@@ -130,7 +131,7 @@ internal fun LiveHubScreen(
         }
 
         if (data.watchHistory.isNotEmpty()) {
-            item {
+            item(key = "section_history", contentType = "section_history") {
                 SectionHeader(
                     title = "Недавно смотрели",
                     subtitle = "Быстрый возврат к последним каналам (Room DB)",
@@ -163,12 +164,12 @@ private fun HomeCategoryFilterRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         contentPadding = PaddingValues(vertical = 2.dp),
     ) {
-        item {
+        item(key = "cat_all", contentType = "filter_chip") {
             Button(onClick = { onSelectCategory(null) }) {
                 Text(text = if (selectedCategory == null) "• Все игры" else "Все игры")
             }
         }
-        items(categories, key = { it }) { category ->
+        items(categories, key = { it }, contentType = { "filter_chip" }) { category ->
             val selected = selectedCategory.equals(category, ignoreCase = true)
             Button(onClick = { onSelectCategory(category) }) {
                 Text(text = if (selected) "• $category" else category)
@@ -186,7 +187,7 @@ private fun RecentlyWatchedRow(
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         contentPadding = PaddingValues(vertical = 4.dp),
     ) {
-        items(entries, key = { "hist_${it.compositeKey}" }) { entry ->
+        items(entries, key = { "hist_${it.compositeKey}" }, contentType = { "history_card" }) { entry ->
             EmptyStateTvCard(
                 title = entry.displayName,
                 description = entry.categoryName.ifBlank { entry.title.ifBlank { "Открыть канал" } },
@@ -207,12 +208,12 @@ private fun HomePlatformFilterRow(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         contentPadding = PaddingValues(vertical = 2.dp),
     ) {
-        item {
+        item(key = "plat_all", contentType = "filter_chip") {
             Button(onClick = { onSelectPlatform(null) }) {
                 Text(text = if (selectedPlatform == null) "• Все" else "Все")
             }
         }
-        items(Platform.entries) { platform ->
+        items(Platform.entries, key = { it.name }, contentType = { "filter_chip" }) { platform ->
             val mark = if (selectedPlatform == platform) "• " else ""
             Button(onClick = { onSelectPlatform(platform) }) {
                 Text(text = "$mark${platform.shortBadge}")
@@ -233,11 +234,15 @@ private fun FavoritesLiveRow(
         contentPadding = PaddingValues(vertical = 4.dp),
     ) {
         if (favoriteLiveStreams.isNotEmpty()) {
-            items(favoriteLiveStreams, key = { "fav_live_${it.channel.compositeKey}" }) { stream ->
+            items(
+                favoriteLiveStreams,
+                key = { "fav_live_${it.channel.compositeKey}" },
+                contentType = { "stream_card" },
+            ) { stream ->
                 LiveStreamTvCard(stream = stream, onClick = { onOpenStream(stream) })
             }
         } else if (favorites.isNotEmpty()) {
-            items(favorites, key = { "fav_off_${it.compositeKey}" }) { favorite ->
+            items(favorites, key = { "fav_off_${it.compositeKey}" }, contentType = { "empty_card" }) { favorite ->
                 EmptyStateTvCard(
                     title = favorite.displayName,
                     description = "Офлайн • Нажмите OK, чтобы перепроверить эфир",
@@ -247,7 +252,7 @@ private fun FavoritesLiveRow(
                 )
             }
         } else {
-            item {
+            item(key = "fav_empty", contentType = "empty_card") {
                 EmptyStateTvCard(
                     title = "Нет избранных каналов",
                     description = "Найдите стримеров на вкладке «Поиск» и добавьте в избранное.",
@@ -273,7 +278,7 @@ private fun PopularStreamsRow(
         contentPadding = PaddingValues(vertical = 4.dp),
     ) {
         if (liveStreams.isEmpty()) {
-            item {
+            item(key = "pop_empty", contentType = "empty_card") {
                 val targetPlatform = selectedPlatform
                 EmptyStateTvCard(
                     title = if (isRefreshing) "Загрузка эфиров..." else "Эфиры не загружены",
@@ -284,7 +289,7 @@ private fun PopularStreamsRow(
                 )
             }
         } else {
-            items(liveStreams, key = { it.channel.compositeKey }) { stream ->
+            items(liveStreams, key = { it.channel.compositeKey }, contentType = { "stream_card" }) { stream ->
                 LiveStreamTvCard(stream = stream, onClick = { onOpenStream(stream) })
             }
         }
@@ -320,7 +325,7 @@ internal fun FavoritesScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier.fillMaxSize(),
             ) {
-                items(favorites, key = { it.compositeKey }) { favorite ->
+                items(favorites, key = { it.compositeKey }, contentType = { "favorite_card" }) { favorite ->
                     val isLive = favorite.compositeKey in liveKeys
                     FavoriteManageCard(
                         favorite = favorite,
@@ -442,15 +447,23 @@ private fun StreamCardThumbnail(stream: StreamInfo) {
     ) {
         if (!stream.thumbnailUrl.isNullOrBlank()) {
             val context = LocalContext.current
-            val cacheBucket = System.currentTimeMillis() / THUMBNAIL_REFRESH_BUCKET_MS
-            val thumbRequest = remember(stream.thumbnailUrl, cacheBucket) {
+            val density = LocalDensity.current
+            val targetWidthPx = remember(density) {
+                with(density) { 320.dp.roundToPx() }.coerceIn(240, THUMBNAIL_DECODE_WIDTH_PX)
+            }
+            val targetHeightPx = remember(density) {
+                with(density) { 136.dp.roundToPx() }.coerceIn(135, THUMBNAIL_DECODE_HEIGHT_PX)
+            }
+            val thumbRequest = remember(stream.thumbnailUrl, targetWidthPx, targetHeightPx) {
+                val cacheBucket = System.currentTimeMillis() / THUMBNAIL_REFRESH_BUCKET_MS
                 val bucketKey = "${stream.thumbnailUrl}#$cacheBucket"
                 ImageRequest.Builder(context)
                     .data(stream.thumbnailUrl)
                     .memoryCacheKey(bucketKey)
                     .diskCacheKey(bucketKey)
-                    .size(THUMBNAIL_DECODE_WIDTH_PX, THUMBNAIL_DECODE_HEIGHT_PX)
+                    .size(targetWidthPx, targetHeightPx)
                     .precision(Precision.INEXACT)
+                    .allowHardware(true)
                     .build()
             }
             AsyncImage(

@@ -96,7 +96,7 @@ internal fun SearchScreen(
         )
 
         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(QuickSearchPresets) { preset ->
+            items(QuickSearchPresets, key = { it }, contentType = { "preset_chip" }) { preset ->
                 Button(onClick = { callbacks.onSubmitSearch(preset) }) {
                     Text(text = preset)
                 }
@@ -104,12 +104,12 @@ internal fun SearchScreen(
         }
 
         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            item {
+            item(key = "search_plat_all", contentType = "platform_chip") {
                 Button(onClick = { callbacks.onSelectPlatform(null) }) {
                     Text(text = if (search.selectedPlatform == null) "• Все" else "Все")
                 }
             }
-            items(Platform.entries) { platform ->
+            items(Platform.entries, key = { it.name }, contentType = { "platform_chip" }) { platform ->
                 Button(onClick = { callbacks.onSelectPlatform(platform) }) {
                     val mark = if (search.selectedPlatform == platform) "• " else ""
                     Text(text = "$mark${platform.shortBadge}")
@@ -287,7 +287,7 @@ private fun SearchResultsContent(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier.fillMaxSize(),
             ) {
-                items(search.results, key = { it.compositeKey }) { channel ->
+                items(search.results, key = { it.compositeKey }, contentType = { "search_card" }) { channel ->
                     SearchResultCard(
                         channel = channel,
                         isFavorite = channel.compositeKey in favoriteKeys,

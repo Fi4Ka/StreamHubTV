@@ -77,7 +77,7 @@
 - [x] `v1.0.0` Final: **Zero-RAM Phone Offload Mode** (ретрансляция чата на телефон + очистка кэша ОЗУ ТВ), обновлённый диванный пульт, **Offline QR Passport (`SHP1:`)**, **`↩ Пред. канал`**, **Deep Links (`streamhub://watch/...`)**, полка **Android TV Home Screen** (`androidx.tvprovider`, GMS-free), R8-фикс `CompanionModuleFunction` для Ktor 3
 
 ### Фаза 7 (`v1.1.0`). Паритет с топ-аналогами и 60fps TV UI
-- [ ] **7.1. 60fps TV UI & Zero-Jank Compose**
+- [x] **7.1. 60fps TV UI & Zero-Jank Compose**
   - Генерация **Baseline Profiles** (`:baselineprofile`) и `ProfileInstaller` для мгновенного холодного старта и плавного скролла 60fps без JIT-фризов
   - Аннотации `@Immutable` / `@Stable` на UI-моделях, стабильные `key` + `contentType` в `LazyRow`/`LazyColumn`, точный Coil `Size(widthPx, heightPx)` под превью-карточки, `graphicsLayer` для фокуса и OLED Pixel-Shift, изоляция рекомпозиций чата и таймера сна
 - [ ] **7.2. VOD (записи стримов) + синхронизированный чат в записи + Клипы**

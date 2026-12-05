@@ -8,13 +8,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -25,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
@@ -53,15 +54,37 @@ private val OLED_SHIFT_STEPS = listOf(
 )
 
 @Composable
-internal fun rememberOledPixelShiftOffset(): IntOffset {
-    var step by remember { mutableIntStateOf(0) }
+internal fun rememberOledPixelShiftState(): State<IntOffset> {
+    val shiftState = remember { mutableStateOf(OLED_SHIFT_STEPS[0]) }
     LaunchedEffect(Unit) {
+        var step = 0
         while (true) {
             delay(OLED_SHIFT_INTERVAL_MS)
             step = (step + 1) % OLED_SHIFT_STEPS.size
+            shiftState.value = OLED_SHIFT_STEPS[step]
         }
     }
-    return OLED_SHIFT_STEPS[step]
+    return shiftState
+}
+
+@Composable
+internal fun rememberSleepRemainingSeconds(deadlineEpochMs: Long?): Int {
+    var remainingSec by remember(deadlineEpochMs) {
+        mutableIntStateOf(computeSleepRemainingSeconds(deadlineEpochMs))
+    }
+    LaunchedEffect(deadlineEpochMs) {
+        if (deadlineEpochMs == null) {
+            remainingSec = 0
+            return@LaunchedEffect
+        }
+        while (true) {
+            val left = computeSleepRemainingSeconds(deadlineEpochMs)
+            remainingSec = left
+            if (left <= 0) break
+            delay(1_000L)
+        }
+    }
+    return remainingSec
 }
 
 @Composable
@@ -158,10 +181,14 @@ internal fun StatsForNerdsOverlay(
         appliedDisplayHz != null -> "${String.format(Locale.US, "%.2f", appliedDisplayHz)} Hz (AFR)"
         else -> "AUTO"
     }
-    val oledShift = rememberOledPixelShiftOffset()
+    val oledShiftState = rememberOledPixelShiftState()
     Column(
         modifier = modifier
-            .offset { oledShift }
+            .graphicsLayer {
+                val shift = oledShiftState.value
+                translationX = shift.x.toFloat()
+                translationY = shift.y.toFloat()
+            }
             .width(300.dp)
             .background(Color(0xCC0D1117), RoundedCornerShape(10.dp))
             .padding(14.dp),
@@ -192,7 +219,7 @@ internal fun StatsForNerdsOverlay(
 @Composable
 internal fun PlayerTopRightBadges(
     showClock: Boolean,
-    sleepRemainingSec: Int,
+    sleepDeadlineEpochMs: Long?,
     modifier: Modifier = Modifier,
 ) {
     var clockText by remember { mutableStateOf("") }
@@ -205,9 +232,14 @@ internal fun PlayerTopRightBadges(
         }
     }
 
-    val oledShift = rememberOledPixelShiftOffset()
+    val sleepRemainingSec = rememberSleepRemainingSeconds(sleepDeadlineEpochMs)
+    val oledShiftState = rememberOledPixelShiftState()
     Row(
-        modifier = modifier.offset { oledShift },
+        modifier = modifier.graphicsLayer {
+            val shift = oledShiftState.value
+            translationX = shift.x.toFloat()
+            translationY = shift.y.toFloat()
+        },
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

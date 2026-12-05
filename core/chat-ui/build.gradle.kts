@@ -26,6 +26,12 @@ android {
     }
 }
 
+composeCompiler {
+    stabilityConfigurationFiles.add(
+        rootProject.layout.projectDirectory.file("config/compose_stability.conf"),
+    )
+}
+
 dependencies {
     api(project(":core:domain"))
     api(project(":core:emotes"))

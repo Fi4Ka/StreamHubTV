@@ -1,0 +1,25 @@
+# StreamHub TV Baseline Profile (AOT hot paths for 60fps Android TV / AOSP low-RAM sticks)
+HSPLtv/streamhub/app/StreamHubApplication;->**(**)**
+HSPLtv/streamhub/app/AppContainer;->**(**)**
+HSPLtv/streamhub/app/MainActivity;->**(**)**
+HSPLtv/streamhub/app/ui/StreamHubViewModel;->**(**)**
+HSPLtv/streamhub/app/ui/StreamHubTvAppKt;->**(**)**
+HSPLtv/streamhub/app/ui/LiveAndFavoritesScreensKt;->**(**)**
+HSPLtv/streamhub/app/ui/PlayerScreenKt;->**(**)**
+HSPLtv/streamhub/app/ui/PlayerHudOverlaysKt;->**(**)**
+HSPLtv/streamhub/app/ui/PlayerOverlaysKt;->**(**)**
+HSPLtv/streamhub/core/chatui/ChatOverlayPanelKt;->**(**)**
+HSPLtv/streamhub/core/chatui/ChatMessageFilter;->**(**)**
+HSPLtv/streamhub/core/emotes/DefaultEmoteRegistry;->**(**)**
+HSPLtv/streamhub/core/player/StreamPlayerController;->**(**)**
+Ltv/streamhub/core/domain/model/StreamInfo;
+Ltv/streamhub/core/domain/model/Channel;
+Ltv/streamhub/core/domain/model/ChatMessage;
+Ltv/streamhub/core/domain/model/AppSettings;
+Ltv/streamhub/core/domain/model/FavoriteChannel;
+Landroidx/tv/material3/CardKt;
+Landroidx/tv/material3/ButtonKt;
+Landroidx/tv/material3/TabRowKt;
+Landroidx/media3/exoplayer/ExoPlayerImpl;
+Landroidx/media3/exoplayer/hls/HlsMediaSource;
+Lcoil/RealImageLoader;

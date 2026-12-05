@@ -100,7 +100,7 @@ internal data class PlayerControlsModel(
     val controlsVisible: Boolean,
     val audioBoostDb: Int,
     val showClockOverlay: Boolean,
-    val sleepTimerRemainingSec: Int,
+    val sleepDeadlineEpochMs: Long?,
     val quickReactionEmoteCodes: List<String>,
     val toastMessage: String?,
     val activeRaidAlert: RaidAlertInfo?,
@@ -215,7 +215,6 @@ fun PlayerScreen(
     val afrApplier = remember(context) { context.findActivity()?.window?.let(::AutoFrameRateApplier) }
     var appliedDisplayHz by remember { mutableStateOf<Float?>(null) }
     var sleepDeadlineEpochMs by remember { mutableStateOf<Long?>(null) }
-    var sleepRemainingSec by remember { mutableIntStateOf(0) }
     var controlsVisible by remember { mutableStateOf(true) }
     var activeSubBar by remember { mutableStateOf(PlayerSubBar.NONE) }
     var resizeMode by remember { mutableStateOf(VideoResizeMode.FIT) }
@@ -227,14 +226,11 @@ fun PlayerScreen(
         playback, playerState, isFavorite, settings.showStatsForNerds,
         settings.chatDisplayMode, settings.autoFrameRateEnabled, appliedDisplayHz,
         settings.bufferProfile, controlsVisible, settings.audioBoostDb,
-        settings.showClockOverlay, sleepRemainingSec, quickEmoteCodes, toastMessage,
+        settings.showClockOverlay, sleepDeadlineEpochMs, quickEmoteCodes, toastMessage,
         activeRaidAlert, interactiveEventPill, hasPreviousChannel, multistream,
         hooks.multistreamCandidates, hooks.httpClient, activeSubBar, resizeMode, { activeSubBar = it },
         { resizeMode = VideoResizeMode.entries[(resizeMode.ordinal + 1) % VideoResizeMode.entries.size] },
-    ) {
-        sleepDeadlineEpochMs = cycleSleepDeadlineEpochMs(sleepDeadlineEpochMs)
-        sleepRemainingSec = computeSleepRemainingSeconds(sleepDeadlineEpochMs)
-    }
+    ) { sleepDeadlineEpochMs = cycleSleepDeadlineEpochMs(sleepDeadlineEpochMs) }
     val effectiveTunneling = settings.tunneledPlaybackEnabled &&
         multistream.secondaryPlayback == null && settings.audioBoostDb == 0
     BindMultistreamAudioAndFocus(
@@ -246,8 +242,7 @@ fun PlayerScreen(
         playerState.stats.videoFrameRateRaw,
     ) { appliedDisplayHz = it }
     BindPlayerHardwareAndSleep(
-        controller, controlsModel, effectiveTunneling, hooks, sleepDeadlineEpochMs,
-        { sleepRemainingSec = it }, callbacks,
+        controller, controlsModel, effectiveTunneling, hooks, sleepDeadlineEpochMs, callbacks,
     )
     BindPlayerLifecycle(
         controller, controlsModel, controlsVisible, lastInteractionNonce,
@@ -455,7 +450,6 @@ private fun BindPlayerHardwareAndSleep(
     effectiveTunneledPlayback: Boolean,
     hooks: PlayerRuntimeHooks,
     sleepDeadlineEpochMs: Long?,
-    onSleepTick: (Int) -> Unit,
     callbacks: PlayerScreenCallbacks,
 ) {
     val hasError = (controlsModel.playback.errorMessage ?: controlsModel.playerState.errorMessage) != null
@@ -482,16 +476,9 @@ private fun BindPlayerHardwareAndSleep(
         }
     }
     LaunchedEffect(sleepDeadlineEpochMs) {
-        if (sleepDeadlineEpochMs == null) {
-            onSleepTick(0)
-            return@LaunchedEffect
-        }
-        while (true) {
-            val left = computeSleepRemainingSeconds(sleepDeadlineEpochMs)
-            onSleepTick(left)
-            if (left <= 0) break
-            delay(1_000L)
-        }
+        val deadline = sleepDeadlineEpochMs ?: return@LaunchedEffect
+        val remainingMs = (deadline - System.currentTimeMillis()).coerceAtLeast(0L)
+        if (remainingMs > 0L) delay(remainingMs)
         controller.pause()
         callbacks.onClose()
     }
@@ -522,10 +509,10 @@ private fun PlayerVideoContainer(
             )
         }
 
-        if (controlsModel.showClockOverlay || controlsModel.sleepTimerRemainingSec > 0) {
+        if (controlsModel.showClockOverlay || controlsModel.sleepDeadlineEpochMs != null) {
             PlayerTopRightBadges(
                 showClock = controlsModel.showClockOverlay,
-                sleepRemainingSec = controlsModel.sleepTimerRemainingSec,
+                sleepDeadlineEpochMs = controlsModel.sleepDeadlineEpochMs,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(24.dp),

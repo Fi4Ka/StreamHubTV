@@ -110,7 +110,11 @@ fun ChatOverlayPanel(
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.Bottom),
             ) {
-                items(collapsedReversed, key = { it.message.id }) { item ->
+                items(
+                    items = collapsedReversed,
+                    key = { it.message.id },
+                    contentType = { "chat_msg" },
+                ) { item ->
                     ChatMessageItem(
                         item = item,
                         emoteRegistry = emoteRegistry,
