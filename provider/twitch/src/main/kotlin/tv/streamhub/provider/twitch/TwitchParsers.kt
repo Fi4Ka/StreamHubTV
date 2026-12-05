@@ -110,12 +110,18 @@ internal object TwitchParsers {
 
     fun parseTopStreams(rawJson: String): List<StreamInfo> {
         val response = json.decodeFromString<TwitchTopStreamsResponse>(rawJson)
+        if (response.data == null && response.errors.isNotEmpty()) {
+            throw java.io.IOException(response.errors.first().message.ifBlank { "Twitch GQL error" })
+        }
         val edges = response.data?.streams?.edges.orEmpty()
         return edges.mapNotNull { edge -> mapStreamNode(edge.node) }
     }
 
     fun parseSearchChannels(rawJson: String, limit: Int): List<Channel> {
         val response = json.decodeFromString<TwitchSearchResponse>(rawJson)
+        if (response.data == null && response.errors.isNotEmpty()) {
+            throw java.io.IOException(response.errors.first().message.ifBlank { "Twitch GQL search error" })
+        }
         val items = response.data?.searchFor?.channels?.items.orEmpty()
         return items.mapNotNull(::mapUserToChannel).take(limit.coerceAtLeast(1))
     }
@@ -152,7 +158,8 @@ internal object TwitchParsers {
         val encodedToken = URLEncoder.encode(token.value, UTF_8_NAME)
         val safeBase = usherBaseUrl.trimEnd('/')
         return "$safeBase/api/channel/hls/$normalizedLogin.m3u8" +
-            "?allow_source=true&allow_audio_only=true&fast_bread=true" +
+            "?allow_source=true&allow_audio_only=false&fast_bread=true" +
+            "&supported_codecs=h265,h264&platform=web" +
             "&p=$randomNonce&player_backend=mediaplayer&sig=$encodedSig&token=$encodedToken"
     }
 

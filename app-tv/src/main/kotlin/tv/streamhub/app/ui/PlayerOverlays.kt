@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
@@ -15,6 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -25,6 +27,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Button
@@ -41,6 +44,25 @@ private val SLEEP_TIMER_PRESETS_MIN = listOf(0, 15, 30, 60, 90)
 private val DEFAULT_QUICK_REACTIONS = listOf("GG", "F", "🔥", "+", "Привет!", "Хаха")
 private const val SECONDS_PER_MINUTE = 60
 private const val CLOCK_REFRESH_MS = 15_000L
+private const val OLED_SHIFT_INTERVAL_MS = 120_000L
+private val OLED_SHIFT_STEPS = listOf(
+    IntOffset(0, 0),
+    IntOffset(4, 0),
+    IntOffset(4, 4),
+    IntOffset(0, 4),
+)
+
+@Composable
+internal fun rememberOledPixelShiftOffset(): IntOffset {
+    var step by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(OLED_SHIFT_INTERVAL_MS)
+            step = (step + 1) % OLED_SHIFT_STEPS.size
+        }
+    }
+    return OLED_SHIFT_STEPS[step]
+}
 
 @Composable
 internal fun QuickReactionBar(
@@ -136,8 +158,10 @@ internal fun StatsForNerdsOverlay(
         appliedDisplayHz != null -> "${String.format(Locale.US, "%.2f", appliedDisplayHz)} Hz (AFR)"
         else -> "AUTO"
     }
+    val oledShift = rememberOledPixelShiftOffset()
     Column(
         modifier = modifier
+            .offset { oledShift }
             .width(300.dp)
             .background(Color(0xCC0D1117), RoundedCornerShape(10.dp))
             .padding(14.dp),
@@ -181,8 +205,9 @@ internal fun PlayerTopRightBadges(
         }
     }
 
+    val oledShift = rememberOledPixelShiftOffset()
     Row(
-        modifier = modifier,
+        modifier = modifier.offset { oledShift },
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

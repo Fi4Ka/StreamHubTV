@@ -17,6 +17,7 @@ import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.network.NetworkClientFactory
 import java.io.File
 import java.io.IOException
+import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
@@ -37,7 +38,8 @@ class DefaultEmoteRegistry(
 ) : EmoteRegistry {
 
     private val globalEmotes = ConcurrentHashMap<String, Emote>()
-    private val channelEmotes = ConcurrentHashMap<String, Emote>()
+    @Volatile
+    private var channelEmotes: Map<String, Emote> = emptyMap()
     private val mutableRevision = MutableStateFlow(0)
 
     override val revision: StateFlow<Int> = mutableRevision.asStateFlow()
@@ -106,17 +108,12 @@ class DefaultEmoteRegistry(
         slug: String,
     ) {
         val hadPrevious = channelEmotes.isNotEmpty()
-        channelEmotes.clear()
-
         val merged = when (platform) {
             Platform.TWITCH -> fetchTwitchChannelEmotes(externalUserId, slug)
             Platform.KICK -> fetchKickChannelEmotes(externalUserId)
             Platform.VK_VIDEO -> emptyMap()
         }
-
-        if (merged.isNotEmpty()) {
-            channelEmotes.putAll(merged)
-        }
+        channelEmotes = merged
         if (hadPrevious || merged.isNotEmpty()) {
             mutableRevision.update { it + 1 }
         }
@@ -152,8 +149,9 @@ class DefaultEmoteRegistry(
             if (cleanSlug.isEmpty()) {
                 emptyMap()
             } else {
+                val encodedSlug = URLEncoder.encode(cleanSlug, "UTF-8")
                 val ffzList = fetchNetworkSafe(
-                    url = "$ffzBaseUrl/room/$cleanSlug",
+                    url = "$ffzBaseUrl/room/$encodedSlug",
                     parser = EmoteParsers::parseFfzRoomEmotes,
                 )
                 mergeChannelOrGlobalSets(ffzList, emptyList(), emptyList())

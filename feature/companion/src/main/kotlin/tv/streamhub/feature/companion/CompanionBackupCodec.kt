@@ -69,10 +69,17 @@ object CompanionBackupCodec {
         if (validFavorites.isNotEmpty()) {
             favoritesRepository.addFavorites(validFavorites)
         }
-        settingsRepository.updateSettings { sanitizedSettings }
+        var appliedSettings = sanitizedSettings
+        settingsRepository.updateSettings { current ->
+            // Preserve device-local network/hardware flags (DoH & tunneled playback) on backup import (S9)
+            sanitizedSettings.copy(
+                dnsOverHttpsMode = current.dnsOverHttpsMode,
+                tunneledPlaybackEnabled = current.tunneledPlaybackEnabled,
+            ).also { appliedSettings = it }
+        }
         return backup.copy(
             favorites = validFavorites,
-            settings = sanitizedSettings,
+            settings = appliedSettings,
         )
     }
 

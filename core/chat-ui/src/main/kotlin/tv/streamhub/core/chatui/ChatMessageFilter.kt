@@ -3,7 +3,14 @@ package tv.streamhub.core.chatui
 import java.util.Locale
 import tv.streamhub.core.domain.model.ChatMessage
 
+data class CollapsedChatItem(
+    val message: ChatMessage,
+    val repeatCount: Int = 1,
+)
+
 object ChatMessageFilter {
+    private const val DEFAULT_SPAM_COLLAPSE_WINDOW_MS = 10_000L
+    private val MULTI_SPACE_REGEX = Regex("\\s+")
     private val KNOWN_BOT_USERNAMES: Set<String> = setOf(
         "nightbot",
         "streamelements",
@@ -50,5 +57,31 @@ object ChatMessageFilter {
             idx = lowerText.indexOf(lowerNick, idx + 1)
         }
         return false
+    }
+
+    fun collapseSpam(
+        messages: List<ChatMessage>,
+        windowMs: Long = DEFAULT_SPAM_COLLAPSE_WINDOW_MS,
+    ): List<CollapsedChatItem> {
+        if (messages.isEmpty()) return emptyList()
+        val result = ArrayList<CollapsedChatItem>(messages.size)
+        var lastNormalizedKey = ""
+        for (msg in messages) {
+            val normalizedKey = msg.text.trim().replace(MULTI_SPACE_REGEX, " ").lowercase(Locale.ROOT)
+            val prev = result.lastOrNull()
+            val canCollapse = prev != null &&
+                normalizedKey.isNotEmpty() &&
+                normalizedKey == lastNormalizedKey &&
+                msg.replyParentAuthor == null &&
+                prev.message.replyParentAuthor == null &&
+                (msg.timestampEpochMs - prev.message.timestampEpochMs) in 0L..windowMs
+            if (canCollapse) {
+                result[result.lastIndex] = prev!!.copy(repeatCount = prev.repeatCount + 1)
+            } else {
+                result += CollapsedChatItem(message = msg, repeatCount = 1)
+                lastNormalizedKey = normalizedKey
+            }
+        }
+        return result
     }
 }

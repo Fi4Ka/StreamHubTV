@@ -35,9 +35,16 @@ data class PlayerStatsSnapshot(
     val playbackStateLabel: String = "IDLE",
 )
 
+enum class VideoResizeMode(val label: String) {
+    FIT("Вписать"),
+    ZOOM("Зум"),
+    FILL("Растянуть"),
+}
+
 data class PlayerUiState(
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = true,
+    val isAudioOnly: Boolean = false,
     val errorMessage: String? = null,
     val activeSourceLabel: String = "",
     val qualities: List<VideoQualityOption> = listOf(VideoQualityOption.Auto),

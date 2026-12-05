@@ -1,5 +1,9 @@
 # Keep rules for StreamHub TV (Release R8)
 
+# Preserve readable stack traces (deobfuscatable via CI mapping.txt)
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
+
 # Kotlinx Serialization & Generic Signatures (required by Ktor 3 TypeInfo/AttributeKey)
 -keepattributes Signature, InnerClasses, EnclosingMethod, *Annotation*
 -keep class kotlin.Metadata { *; }
@@ -19,9 +23,14 @@
 }
 
 # Ktor CIO, EmbeddedServer reflection (KTOR-7298) & Coroutines
--keep class io.ktor.** { *; }
+-keep class io.ktor.server.cio.** { *; }
+-keep class io.ktor.server.engine.** { *; }
+-keep class io.ktor.server.websocket.** { *; }
+-keep class io.ktor.server.routing.** { *; }
+-keep class io.ktor.server.application.** { *; }
+-keep class io.ktor.websocket.** { *; }
 -keep class tv.streamhub.feature.companion.** { *; }
--keep class kotlin.reflect.** { *; }
+-keep class kotlin.reflect.jvm.internal.impl.** { *; }
 -dontwarn io.ktor.**
 -dontwarn kotlinx.coroutines.**
 -keepnames class kotlinx.coroutines.internal.MainDispatcherFactory {}
@@ -36,8 +45,11 @@
 -dontwarn org.conscrypt.**
 -keepnames class okhttp3.internal.publicsuffix.PublicSuffixDatabase
 
-# Media3 / ExoPlayer
--keep class androidx.media3.** { *; }
+# Media3 / ExoPlayer (consumer rules handle core classes; keep dynamic protocol & session factories)
+-keep class androidx.media3.exoplayer.hls.** { *; }
+-keep class androidx.media3.exoplayer.dash.** { *; }
+-keep class androidx.media3.datasource.okhttp.** { *; }
+-keep class androidx.media3.session.** { *; }
 -dontwarn androidx.media3.**
 
 # Room
@@ -45,6 +57,6 @@
 -keep @androidx.room.Entity class *
 -dontwarn androidx.room.paging.**
 
-# ZXing
--keep class com.google.zxing.** { *; }
+# ZXing (QR generation only)
+-keep class com.google.zxing.qrcode.** { *; }
 -dontwarn com.google.zxing.**

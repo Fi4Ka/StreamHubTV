@@ -14,6 +14,12 @@ interface WatchHistoryDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: WatchHistoryEntity)
 
+    @Query(
+        "DELETE FROM watch_history WHERE compositeKey NOT IN " +
+            "(SELECT compositeKey FROM watch_history ORDER BY lastWatchedAtEpochMs DESC LIMIT :maxRows)",
+    )
+    suspend fun trimToLatest(maxRows: Int)
+
     @Query("DELETE FROM watch_history")
     suspend fun clearAll()
 }

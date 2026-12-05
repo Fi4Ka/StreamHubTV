@@ -23,6 +23,7 @@ class RoomWatchHistoryRepository(
             entry
         }
         dao.upsert(stamped.toEntity())
+        dao.trimToLatest(MAX_STORED_HISTORY_ROWS)
     }
 
     override suspend fun clearHistory() {
@@ -31,5 +32,6 @@ class RoomWatchHistoryRepository(
 
     private companion object {
         const val MAX_HISTORY_LIMIT = 50
+        const val MAX_STORED_HISTORY_ROWS = 200
     }
 }

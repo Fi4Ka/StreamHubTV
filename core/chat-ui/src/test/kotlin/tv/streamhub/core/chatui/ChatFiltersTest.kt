@@ -1,5 +1,6 @@
 package tv.streamhub.core.chatui
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -31,12 +32,31 @@ class ChatFiltersTest {
         assertFalse(ChatMessageFilter.mentionsUser("Привет всем", null))
     }
 
-    private fun sampleMessage(author: String, text: String): ChatMessage = ChatMessage(
-        id = "id-${author.hashCode()}-${text.hashCode()}",
+    @Test
+    fun `collapseSpam merges consecutive identical messages within window`() {
+        val msgs = listOf(
+            sampleMessage(author = "u1", text = "KEKW", ts = 1_000L),
+            sampleMessage(author = "u2", text = "kekw  ", ts = 3_000L),
+            sampleMessage(author = "u3", text = "KEKW", ts = 5_000L),
+            sampleMessage(author = "u4", text = "GG", ts = 6_000L),
+            sampleMessage(author = "u5", text = "GG", ts = 25_000L),
+        )
+        val collapsed = ChatMessageFilter.collapseSpam(msgs, windowMs = 10_000L)
+        assertEquals(3, collapsed.size)
+        assertEquals("KEKW", collapsed[0].message.text)
+        assertEquals(3, collapsed[0].repeatCount)
+        assertEquals("GG", collapsed[1].message.text)
+        assertEquals(1, collapsed[1].repeatCount)
+        assertEquals("GG", collapsed[2].message.text)
+        assertEquals(1, collapsed[2].repeatCount)
+    }
+
+    private fun sampleMessage(author: String, text: String, ts: Long = 1L): ChatMessage = ChatMessage(
+        id = "id-${author.hashCode()}-${text.hashCode()}-$ts",
         platform = Platform.TWITCH,
         channelId = "test",
         authorName = author,
         text = text,
-        timestampEpochMs = 1L,
+        timestampEpochMs = ts,
     )
 }

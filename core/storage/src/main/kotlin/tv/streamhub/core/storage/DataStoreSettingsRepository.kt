@@ -140,6 +140,11 @@ class DataStoreSettingsRepository(
             false
         }
         return AppSettings(
+            emotePerformanceMode = if (isLowRam) {
+                EmotePerformanceMode.STATIC
+            } else {
+                EmotePerformanceMode.ANIMATED
+            },
             bufferProfile = if (isLowRam) {
                 PlayerBufferProfile.LOW_RAM_1_5GB
             } else {

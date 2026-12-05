@@ -667,6 +667,45 @@ class CompanionRoutesTest {
             assertFalse(controller.state.value.isRunning)
         }
     }
+
+    @Test
+    fun `PinGuard isolates lockout per client IP and backup import preserves local DoH and tunneling`() =
+        kotlinx.coroutines.test.runTest {
+            val guard = PinGuard(sessionPinProvider = { "123456" }, clockMs = { 10_000L })
+            repeat(PinGuard.LOCKOUT_THRESHOLD) {
+                assertEquals(PinGuard.Decision.Unauthorized, guard.verify("000000", clientKey = "192.168.1.99"))
+            }
+            assertTrue(guard.verify("123456", clientKey = "192.168.1.99") is PinGuard.Decision.RateLimited)
+            assertEquals(PinGuard.Decision.Allowed, guard.verify("123456", clientKey = "192.168.1.42"))
+
+            val favRepo = FakeFavoritesRepository()
+            val settingsRepo = FakeSettingsRepository()
+            settingsRepo.updateSettings {
+                it.copy(
+                    dnsOverHttpsMode = tv.streamhub.core.domain.model.DnsOverHttpsMode.CLOUDFLARE,
+                    tunneledPlaybackEnabled = true,
+                )
+            }
+            val rawBackup = """
+                {
+                  "version": 1,
+                  "exportedAtEpochMs": 1000,
+                  "favorites": [],
+                  "settings": {
+                    "chatOverlayOpacity": 0.55,
+                    "dnsOverHttpsMode": "SYSTEM",
+                    "tunneledPlaybackEnabled": false
+                  }
+                }
+            """.trimIndent()
+            val imported = CompanionBackupCodec.importJson(rawBackup, favRepo, settingsRepo)
+            assertEquals(0.55f, imported.settings.chatOverlayOpacity, 0.001f)
+            assertEquals(
+                tv.streamhub.core.domain.model.DnsOverHttpsMode.CLOUDFLARE,
+                settingsRepo.observeSettings().first().dnsOverHttpsMode,
+            )
+            assertTrue(settingsRepo.observeSettings().first().tunneledPlaybackEnabled)
+        }
 }
 
 private class TestCompanionHarness(

@@ -442,9 +442,13 @@ private fun StreamCardThumbnail(stream: StreamInfo) {
     ) {
         if (!stream.thumbnailUrl.isNullOrBlank()) {
             val context = LocalContext.current
-            val thumbRequest = remember(stream.thumbnailUrl) {
+            val cacheBucket = System.currentTimeMillis() / THUMBNAIL_REFRESH_BUCKET_MS
+            val thumbRequest = remember(stream.thumbnailUrl, cacheBucket) {
+                val bucketKey = "${stream.thumbnailUrl}#$cacheBucket"
                 ImageRequest.Builder(context)
                     .data(stream.thumbnailUrl)
+                    .memoryCacheKey(bucketKey)
+                    .diskCacheKey(bucketKey)
                     .size(THUMBNAIL_DECODE_WIDTH_PX, THUMBNAIL_DECODE_HEIGHT_PX)
                     .precision(Precision.INEXACT)
                     .build()
@@ -476,6 +480,7 @@ private fun StreamCardThumbnail(stream: StreamInfo) {
 
 private const val THUMBNAIL_DECODE_WIDTH_PX = 640
 private const val THUMBNAIL_DECODE_HEIGHT_PX = 360
+private const val THUMBNAIL_REFRESH_BUCKET_MS = 180_000L
 private const val ONE_MILLION = 1_000_000
 private const val ONE_THOUSAND = 1_000
 

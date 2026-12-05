@@ -27,6 +27,7 @@ import tv.streamhub.core.network.NetworkClientFactory
 import java.io.IOException
 import java.net.URLEncoder
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 internal object KickChatSendCodec {
     const val MAX_CHAT_MESSAGE_LENGTH = 500
@@ -70,6 +71,13 @@ class KickProvider(
     private val officialApiBaseUrl: String = DEFAULT_OFFICIAL_API_BASE_URL,
     webSocketFactory: WebSocket.Factory = httpClient,
 ) : StreamPlatformProvider {
+
+    private data class CachedChannelPayload(
+        val rawJson: String,
+        val fetchedAtMs: Long,
+    )
+
+    private val channelCache = ConcurrentHashMap<String, CachedChannelPayload>()
 
     private val chatClient = KickPusherChatClient(
         httpClient = httpClient,
@@ -166,8 +174,7 @@ class KickProvider(
         if (slug.isEmpty()) {
             throw IOException("Не указан slug канала Kick")
         }
-        val encoded = URLEncoder.encode(slug, UTF_8_NAME)
-        val raw = executeGet("$baseUrl/api/v2/channels/$encoded")
+        val raw = fetchChannelRawCached(slug)
         val sources = KickParsers.parsePlaybackSources(raw)
         if (sources.isEmpty()) {
             throw IOException("Канал ${channel.displayName} сейчас не в эфире или HLS-поток Kick недоступен")
@@ -250,9 +257,27 @@ class KickProvider(
             KickParsers.parseLivestreamCatalog(raw)
         }.onFailure { if (it is CancellationException) throw it }
 
+    private suspend fun fetchChannelRawCached(slug: String): String {
+        val normalized = slug.trim().lowercase(Locale.ROOT)
+        val now = System.currentTimeMillis()
+        val cached = channelCache[normalized]
+        if (cached != null && now - cached.fetchedAtMs < CHANNEL_CACHE_TTL_MS) {
+            return cached.rawJson
+        }
+        val encoded = URLEncoder.encode(normalized, UTF_8_NAME)
+        val raw = executeGet("${baseUrl.trimEnd('/')}/api/v2/channels/$encoded")
+        if (channelCache.size >= MAX_CHANNEL_CACHE_ENTRIES) {
+            channelCache.clear()
+        }
+        channelCache[normalized] = CachedChannelPayload(rawJson = raw, fetchedAtMs = now)
+        return raw
+    }
+
     private suspend fun fetchChannelDetailOrNull(url: String): KickChannelDetailDto? =
         runCatching {
-            val raw = executeGet(url)
+            val slug = url.substringAfter("/api/v2/channels/", missingDelimiterValue = "")
+                .substringBefore('?')
+            val raw = if (slug.isNotEmpty()) fetchChannelRawCached(slug) else executeGet(url)
             KickParsers.parseChannelDetail(raw)
         }.onFailure { if (it is CancellationException) throw it }.getOrNull()
 
@@ -283,6 +308,8 @@ class KickProvider(
         private const val MAX_CATALOG_LIMIT = 50
         private const val SEARCH_CATALOG_SAMPLE = 50
         private const val MAX_CONCURRENT_CHANNEL_CHECKS = 5
+        private const val CHANNEL_CACHE_TTL_MS = 45_000L
+        private const val MAX_CHANNEL_CACHE_ENTRIES = 128
         private val VALID_SLUG_REGEX = Regex("^[a-z0-9_-]{2,50}$")
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     }

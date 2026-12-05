@@ -178,7 +178,8 @@ private fun createSecurityGuardPlugin(
                 val headerPin = call.request.headers[HEADER_COMPANION_PIN]?.trim()
                 val queryPin = call.request.queryParameters[QUERY_PIN]?.trim()
                 val providedPin = headerPin?.takeIf { it.isNotEmpty() } ?: queryPin
-                when (val decision = pinGuard.verify(providedPin)) {
+                val clientIp = call.request.local.remoteHost
+                when (val decision = pinGuard.verify(providedPin, clientIp)) {
                     PinGuard.Decision.Allowed -> Unit
                     PinGuard.Decision.Unauthorized -> {
                         call.respondJson(

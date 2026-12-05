@@ -14,10 +14,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -76,17 +75,13 @@ fun ChatOverlayPanel(
     if (displayMode == ChatDisplayMode.HIDDEN) return
 
     val resolvedImageLoader = imageLoader ?: rememberChatEmoteImageLoader(emoteMode)
-    val emoteRevision by emoteRegistry.revision.collectAsState()
+    val emoteRevision by emoteRegistry.revision.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
-    val visibleMessages = remember(messages, options.hideBots, options.hideCommands) {
-        messages.filter { ChatMessageFilter.shouldShow(it, options.hideBots, options.hideCommands) }
-    }
-    val lastMessageId = visibleMessages.lastOrNull()?.id
-
-    LaunchedEffect(lastMessageId) {
-        if (visibleMessages.isNotEmpty()) {
-            listState.scrollToItem(visibleMessages.lastIndex)
+    val collapsedReversed = remember(messages, options.hideBots, options.hideCommands) {
+        val filtered = messages.filter {
+            ChatMessageFilter.shouldShow(it, options.hideBots, options.hideCommands)
         }
+        ChatMessageFilter.collapseSpam(filtered).asReversed()
     }
 
     val backgroundColor = when (displayMode) {
@@ -105,17 +100,18 @@ fun ChatOverlayPanel(
             .background(color = backgroundColor, shape = shape)
             .padding(12.dp),
     ) {
-        if (visibleMessages.isEmpty()) {
+        if (collapsedReversed.isEmpty()) {
             ChatEmptyState(fontScale = options.fontScale)
         } else {
             LazyColumn(
                 state = listState,
+                reverseLayout = true,
                 modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.Bottom),
             ) {
-                items(visibleMessages, key = { it.id }) { msg ->
+                items(collapsedReversed, key = { it.message.id }) { item ->
                     ChatMessageItem(
-                        message = msg,
+                        item = item,
                         emoteRegistry = emoteRegistry,
                         emoteRevision = emoteRevision,
                         emoteMode = emoteMode,
@@ -148,7 +144,7 @@ private fun ChatEmptyState(fontScale: Float) {
 
 @Composable
 private fun ChatMessageItem(
-    message: ChatMessage,
+    item: CollapsedChatItem,
     emoteRegistry: EmoteRegistry,
     emoteRevision: Int,
     emoteMode: EmotePerformanceMode,
@@ -156,12 +152,15 @@ private fun ChatMessageItem(
     fontScale: Float,
     highlightNickname: String?,
 ) {
+    val message = item.message
+    val repeatCount = item.repeatCount
     val tokens = remember(message.id, message.text, message.emotes, emoteRevision) {
         emoteRegistry.tokenize(message.text, message.emotes)
     }
-    val rendered = remember(message.id, tokens, emoteMode, fontScale) {
+    val rendered = remember(message.id, repeatCount, tokens, emoteMode, fontScale) {
         buildRenderedMessage(
             message = message,
+            repeatCount = repeatCount,
             tokens = tokens,
             emoteMode = emoteMode,
             imageLoader = imageLoader,
@@ -209,6 +208,7 @@ private data class RenderedChatMessage(
 
 private fun buildRenderedMessage(
     message: ChatMessage,
+    repeatCount: Int,
     tokens: List<ChatToken>,
     emoteMode: EmotePerformanceMode,
     imageLoader: ImageLoader,
@@ -243,6 +243,16 @@ private fun buildRenderedMessage(
             imageLoader = imageLoader,
             inlineContent = inlineContent,
         )
+        if (repeatCount > 1) {
+            withStyle(
+                SpanStyle(
+                    color = Color(0xFF53FC18),
+                    fontWeight = FontWeight.Bold,
+                ),
+            ) {
+                append(" ×$repeatCount")
+            }
+        }
     }
     return RenderedChatMessage(annotatedText = text, inlineContent = inlineContent)
 }

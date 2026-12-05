@@ -90,7 +90,7 @@ class StreamPlayerController(
         }
 
         override fun onTracksChanged(tracks: Tracks) {
-            val extracted = extractQualityOptions(tracks)
+            val extracted = extractVideoQualityOptions(tracks)
             mutableUiState.update { state ->
                 val validSelection = if (extracted.any { it.id == state.selectedQualityId }) {
                     state.selectedQualityId
@@ -167,7 +167,11 @@ class StreamPlayerController(
             }
             return
         }
-        sources = playbackSources
+        sources = if (bufferProfile == PlayerBufferProfile.LOW_LATENCY) {
+            playbackSources.sortedByDescending { it.isLowLatency }
+        } else {
+            playbackSources
+        }
         currentSourceIndex = 0
         totalDroppedFrames = 0
         val resetParams = exoPlayer.trackSelectionParameters.buildUpon()
@@ -176,6 +180,14 @@ class StreamPlayerController(
         exoPlayer.trackSelectionParameters = resetParams.build()
         mutableUiState.update { it.copy(selectedQualityId = VideoQualityOption.AUTO_ID) }
         prepareCurrentSource()
+    }
+
+    fun toggleAudioOnly() {
+        val nextEnabled = !mutableUiState.value.isAudioOnly
+        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, nextEnabled)
+            .build()
+        mutableUiState.update { it.copy(isAudioOnly = nextEnabled) }
     }
 
     fun togglePlayPause() {
@@ -196,7 +208,7 @@ class StreamPlayerController(
         if (chosen.maxHeightPx == null) {
             applyVideoCapConstraints(paramsBuilder, maxVideoHeightCap, maxVideoFpsCap)
         } else {
-            val override = resolveTrackSelectionOverride(exoPlayer.currentTracks, chosen)
+            val override = resolveVideoTrackOverride(exoPlayer.currentTracks, chosen)
             if (override != null) {
                 paramsBuilder
                     .clearVideoSizeConstraints()
@@ -328,85 +340,6 @@ class StreamPlayerController(
         }
     }
 
-    private fun extractQualityOptions(tracks: Tracks): List<VideoQualityOption> {
-        val candidates = mutableListOf<VideoTrackCandidate>()
-        tracks.groups.forEachIndexed { groupIdx, group ->
-            if (group.type == C.TRACK_TYPE_VIDEO) {
-                collectSupportedCandidates(groupIdx, group, candidates)
-            }
-        }
-        return buildQualityOptions(candidates)
-    }
-
-    private fun collectSupportedCandidates(
-        groupIdx: Int,
-        group: Tracks.Group,
-        target: MutableList<VideoTrackCandidate>,
-    ) {
-        for (trackIdx in 0 until group.length) {
-            if (!group.isTrackSupported(trackIdx)) continue
-            val format = group.getTrackFormat(trackIdx)
-            if (format.height > 0) {
-                target += VideoTrackCandidate(
-                    groupIndex = groupIdx,
-                    trackIndex = trackIdx,
-                    heightPx = format.height,
-                    frameRate = format.frameRate,
-                    bitrateBps = format.bitrate.coerceAtLeast(0),
-                )
-            }
-        }
-    }
-
-    private fun resolveTrackSelectionOverride(
-        tracks: Tracks,
-        chosen: VideoQualityOption,
-    ): TrackSelectionOverride? {
-        val directGroupIdx = chosen.groupIndex
-        val directTrackIdx = chosen.trackIndex
-        if (directGroupIdx != null && directTrackIdx != null) {
-            val group = tracks.groups.getOrNull(directGroupIdx)
-            if (group != null && isDirectTrackMatch(group, directTrackIdx, chosen.maxHeightPx)) {
-                return TrackSelectionOverride(group.mediaTrackGroup, directTrackIdx)
-            }
-        }
-        return findFallbackVideoOverride(tracks, chosen)
-    }
-
-    private fun isDirectTrackMatch(
-        group: Tracks.Group,
-        trackIdx: Int,
-        expectedHeightPx: Int?,
-    ): Boolean {
-        if (group.type != C.TRACK_TYPE_VIDEO || trackIdx !in 0 until group.length) return false
-        return group.isTrackSupported(trackIdx) && group.getTrackFormat(trackIdx).height == expectedHeightPx
-    }
-
-    private fun findFallbackVideoOverride(
-        tracks: Tracks,
-        chosen: VideoQualityOption,
-    ): TrackSelectionOverride? {
-        var bestGroup: Tracks.Group? = null
-        var bestTrackIndex = -1
-        var bestBitrate = -1
-
-        tracks.groups.forEach { group ->
-            if (group.type != C.TRACK_TYPE_VIDEO) return@forEach
-            for (trackIdx in 0 until group.length) {
-                if (!group.isTrackSupported(trackIdx)) continue
-                val format = group.getTrackFormat(trackIdx)
-                val sameVariant = format.height == chosen.maxHeightPx &&
-                    normalizeFpsBucket(format.frameRate) == chosen.fpsBucket
-                if (sameVariant && format.bitrate >= bestBitrate) {
-                    bestGroup = group
-                    bestTrackIndex = trackIdx
-                    bestBitrate = format.bitrate
-                }
-            }
-        }
-        return bestGroup?.let { TrackSelectionOverride(it.mediaTrackGroup, bestTrackIndex) }
-    }
-
     private fun buildStatsSnapshot(): PlayerStatsSnapshot {
         val video = exoPlayer.videoFormat
         val audio = exoPlayer.audioFormat
@@ -489,6 +422,85 @@ class StreamPlayerController(
             return if (bitrateKbps > 0) "$base (${bitrateKbps} kbps)" else base
         }
     }
+}
+
+@OptIn(UnstableApi::class)
+private fun extractVideoQualityOptions(tracks: Tracks): List<VideoQualityOption> {
+    val candidates = mutableListOf<VideoTrackCandidate>()
+    tracks.groups.forEachIndexed { groupIdx, group ->
+        if (group.type == C.TRACK_TYPE_VIDEO) {
+            collectSupportedVideoCandidates(groupIdx, group, candidates)
+        }
+    }
+    return StreamPlayerController.buildQualityOptions(candidates)
+}
+
+@OptIn(UnstableApi::class)
+private fun collectSupportedVideoCandidates(
+    groupIdx: Int,
+    group: Tracks.Group,
+    target: MutableList<VideoTrackCandidate>,
+) {
+    for (trackIdx in 0 until group.length) {
+        if (!group.isTrackSupported(trackIdx)) continue
+        val format = group.getTrackFormat(trackIdx)
+        if (format.height > 0) {
+            target += VideoTrackCandidate(
+                groupIndex = groupIdx,
+                trackIndex = trackIdx,
+                heightPx = format.height,
+                frameRate = format.frameRate,
+                bitrateBps = format.bitrate.coerceAtLeast(0),
+            )
+        }
+    }
+}
+
+@OptIn(UnstableApi::class)
+private fun resolveVideoTrackOverride(
+    tracks: Tracks,
+    chosen: VideoQualityOption,
+): TrackSelectionOverride? = findDirectVideoTrackOverride(tracks, chosen)
+    ?: findFallbackVideoTrackOverride(tracks, chosen)
+
+@OptIn(UnstableApi::class)
+private fun findDirectVideoTrackOverride(
+    tracks: Tracks,
+    chosen: VideoQualityOption,
+): TrackSelectionOverride? {
+    val groupIdx = chosen.groupIndex ?: return null
+    val trackIdx = chosen.trackIndex ?: return null
+    val group = tracks.groups.getOrNull(groupIdx) ?: return null
+    val matches = group.type == C.TRACK_TYPE_VIDEO &&
+        trackIdx in 0 until group.length &&
+        group.isTrackSupported(trackIdx) &&
+        group.getTrackFormat(trackIdx).height == chosen.maxHeightPx
+    return if (matches) TrackSelectionOverride(group.mediaTrackGroup, trackIdx) else null
+}
+
+@OptIn(UnstableApi::class)
+private fun findFallbackVideoTrackOverride(
+    tracks: Tracks,
+    chosen: VideoQualityOption,
+): TrackSelectionOverride? {
+    var bestGroup: Tracks.Group? = null
+    var bestTrackIndex = -1
+    var bestBitrate = -1
+    tracks.groups.forEach { group ->
+        if (group.type != C.TRACK_TYPE_VIDEO) return@forEach
+        for (trackIdx in 0 until group.length) {
+            if (!group.isTrackSupported(trackIdx)) continue
+            val format = group.getTrackFormat(trackIdx)
+            val sameVariant = format.height == chosen.maxHeightPx &&
+                StreamPlayerController.normalizeFpsBucket(format.frameRate) == chosen.fpsBucket
+            if (sameVariant && format.bitrate >= bestBitrate) {
+                bestGroup = group
+                bestTrackIndex = trackIdx
+                bestBitrate = format.bitrate
+            }
+        }
+    }
+    return bestGroup?.let { TrackSelectionOverride(it.mediaTrackGroup, bestTrackIndex) }
 }
 
 private fun applyVideoCapConstraints(

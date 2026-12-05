@@ -17,20 +17,27 @@ internal const val MAX_REQUEST_BODY_BYTES = 512 * 1024
 private const val READ_CHUNK_BYTES = 8 * 1024
 
 /**
- * Thread-safe per-session PIN verifier with brute-force rate limiting and automatic PIN rotation.
+ * Thread-safe per-client-IP PIN verifier with brute-force rate limiting and automatic PIN rotation.
  *
- * - After [LOCKOUT_THRESHOLD] (5) failed attempts: locks out requests with HTTP 429 (`Retry-After: 30`) for 30s.
- * - After [REGENERATE_THRESHOLD] (15) cumulative failed attempts: rotates the session PIN & QR code.
+ * - After [LOCKOUT_THRESHOLD] (5) failed attempts from one IP: locks out only that IP with HTTP 429 for 30s
+ *   so another device on the same LAN cannot DoS the TV owner.
+ * - After [REGENERATE_THRESHOLD] (15) failed attempts from one IP (or [GLOBAL_REGENERATE_THRESHOLD] across all IPs):
+ *   rotates the session PIN & QR code.
  */
 class PinGuard(
     private val sessionPinProvider: () -> String,
     private val clockMs: () -> Long = System::currentTimeMillis,
     private val onRegeneratePin: () -> Unit = {},
 ) {
+    private data class ClientAttemptState(
+        var windowFailedAttempts: Int = 0,
+        var totalFailedAttempts: Int = 0,
+        var lockedUntilEpochMs: Long = 0L,
+    )
+
     private val lock = Any()
-    private var windowFailedAttempts = 0
-    private var totalFailedAttempts = 0
-    private var lockedUntilEpochMs = 0L
+    private val clientStates = LinkedHashMap<String, ClientAttemptState>()
+    private var globalFailedAttempts = 0
 
     sealed interface Decision {
         data object Allowed : Decision
@@ -38,31 +45,34 @@ class PinGuard(
         data class RateLimited(val retryAfterSeconds: Int = LOCKOUT_RETRY_AFTER_SECONDS) : Decision
     }
 
-    fun verify(providedPin: String?): Decision {
+    fun verify(providedPin: String?, clientKey: String = DEFAULT_CLIENT_KEY): Decision {
         var shouldRegenerate = false
+        val normalizedKey = clientKey.trim().ifEmpty { DEFAULT_CLIENT_KEY }
         val decision = synchronized(lock) {
             val now = clockMs()
             val expected = sessionPinProvider().trim()
             val candidate = providedPin?.trim().orEmpty()
             val isMatch = expected.isNotEmpty() && constantTimeEquals(expected, candidate)
+            val bucket = getOrCreateBucketLocked(normalizedKey)
 
-            if (now < lockedUntilEpochMs) {
+            if (now < bucket.lockedUntilEpochMs) {
                 if (!isMatch) {
-                    totalFailedAttempts += 1
-                    if (totalFailedAttempts >= REGENERATE_THRESHOLD) {
-                        resetLocked()
+                    bucket.totalFailedAttempts += 1
+                    globalFailedAttempts += 1
+                    if (shouldRotatePinLocked(bucket)) {
+                        resetAllLocked()
                         shouldRegenerate = true
                     }
                 }
                 Decision.RateLimited(LOCKOUT_RETRY_AFTER_SECONDS)
             } else {
-                if (lockedUntilEpochMs != 0L) {
-                    lockedUntilEpochMs = 0L
-                    windowFailedAttempts = 0
+                if (bucket.lockedUntilEpochMs != 0L) {
+                    bucket.lockedUntilEpochMs = 0L
+                    bucket.windowFailedAttempts = 0
                 }
-                evaluateUnlockedAttempt(isMatch, now).also {
-                    if (totalFailedAttempts >= REGENERATE_THRESHOLD) {
-                        resetLocked()
+                evaluateUnlockedAttemptLocked(bucket, isMatch, now).also {
+                    if (shouldRotatePinLocked(bucket)) {
+                        resetAllLocked()
                         shouldRegenerate = true
                     }
                 }
@@ -76,27 +86,46 @@ class PinGuard(
 
     fun reset() {
         synchronized(lock) {
-            resetLocked()
+            resetAllLocked()
         }
     }
 
-    private fun evaluateUnlockedAttempt(isMatch: Boolean, nowEpochMs: Long): Decision =
-        if (isMatch) {
-            resetLocked()
-            Decision.Allowed
-        } else {
-            windowFailedAttempts += 1
-            totalFailedAttempts += 1
-            if (windowFailedAttempts >= LOCKOUT_THRESHOLD) {
-                lockedUntilEpochMs = nowEpochMs + LOCKOUT_DURATION_MS
-            }
-            Decision.Unauthorized
+    private fun getOrCreateBucketLocked(clientKey: String): ClientAttemptState {
+        val existing = clientStates[clientKey]
+        if (existing != null) return existing
+        if (clientStates.size >= MAX_TRACKED_CLIENTS) {
+            val oldestKey = clientStates.keys.firstOrNull()
+            if (oldestKey != null) clientStates.remove(oldestKey)
         }
+        return ClientAttemptState().also { clientStates[clientKey] = it }
+    }
 
-    private fun resetLocked() {
-        windowFailedAttempts = 0
-        totalFailedAttempts = 0
-        lockedUntilEpochMs = 0L
+    private fun evaluateUnlockedAttemptLocked(
+        bucket: ClientAttemptState,
+        isMatch: Boolean,
+        nowEpochMs: Long,
+    ): Decision = if (isMatch) {
+        bucket.windowFailedAttempts = 0
+        bucket.totalFailedAttempts = 0
+        bucket.lockedUntilEpochMs = 0L
+        Decision.Allowed
+    } else {
+        bucket.windowFailedAttempts += 1
+        bucket.totalFailedAttempts += 1
+        globalFailedAttempts += 1
+        if (bucket.windowFailedAttempts >= LOCKOUT_THRESHOLD) {
+            bucket.lockedUntilEpochMs = nowEpochMs + LOCKOUT_DURATION_MS
+        }
+        Decision.Unauthorized
+    }
+
+    private fun shouldRotatePinLocked(bucket: ClientAttemptState): Boolean =
+        bucket.totalFailedAttempts >= REGENERATE_THRESHOLD ||
+            globalFailedAttempts >= GLOBAL_REGENERATE_THRESHOLD
+
+    private fun resetAllLocked() {
+        clientStates.clear()
+        globalFailedAttempts = 0
     }
 
     private fun constantTimeEquals(expected: String, actual: String): Boolean =
@@ -108,8 +137,11 @@ class PinGuard(
     companion object {
         const val LOCKOUT_THRESHOLD = 5
         const val REGENERATE_THRESHOLD = 15
+        const val GLOBAL_REGENERATE_THRESHOLD = 30
         const val LOCKOUT_RETRY_AFTER_SECONDS = 30
         const val LOCKOUT_DURATION_MS = 30_000L
+        private const val MAX_TRACKED_CLIENTS = 64
+        private const val DEFAULT_CLIENT_KEY = "default"
     }
 }
 
@@ -151,6 +183,7 @@ internal object CompanionRequestSecurity {
         add("localhost")
         add("127.0.0.1")
         allowedLanIp?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }?.let(::add)
+        detectAllLocalIpv4Addresses().forEach { add(it.lowercase(Locale.ROOT)) }
     }
 
     private fun buildAllowedHostHeaders(

@@ -13,8 +13,8 @@ android {
         applicationId = "tv.streamhub.app"
         minSdk = 23
         targetSdk = 35
-        versionCode = 10
-        versionName = "0.9.1"
+        versionCode = 11
+        versionName = "0.9.5"
     }
 
     val releaseKeystorePath = System.getenv("SIGNING_KEYSTORE_PATH")

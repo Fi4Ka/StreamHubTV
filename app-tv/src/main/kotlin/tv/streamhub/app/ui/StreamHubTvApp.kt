@@ -44,6 +44,7 @@ import tv.streamhub.app.system.GitHubReleaseUpdater
 import tv.streamhub.core.chatui.ChatEmoteImageLoaders
 
 private const val EXIT_CONFIRM_TIMEOUT_MS = 2_500L
+private const val TAB_FOCUS_DEBOUNCE_MS = 120L
 
 @Composable
 fun StreamHubTvApp(
@@ -57,6 +58,7 @@ fun StreamHubTvApp(
     val activePlayback = state.activePlayback
     val liveHubListState = rememberLazyListState()
     val tabFocusRequesters = remember { List(TvDestination.entries.size) { FocusRequester() } }
+    var initialTabFocusRequested by remember { mutableStateOf(false) }
 
     if (activePlayback != null) {
         PlayerScreen(
@@ -106,6 +108,8 @@ fun StreamHubTvApp(
         viewModel = viewModel,
         liveHubListState = liveHubListState,
         tabFocusRequesters = tabFocusRequesters,
+        shouldRequestInitialTabFocus = !initialTabFocusRequested,
+        onInitialTabFocusApplied = { initialTabFocusRequested = true },
         modifier = modifier,
     )
 }
@@ -116,10 +120,13 @@ private fun StreamHubBrowseShell(
     viewModel: StreamHubViewModel,
     liveHubListState: LazyListState,
     tabFocusRequesters: List<FocusRequester>,
+    shouldRequestInitialTabFocus: Boolean,
+    onInitialTabFocusApplied: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val coroutineScope = rememberCoroutineScope()
     var exitConfirmArmed by remember { mutableStateOf(false) }
+    var pendingFocusedTab by remember { mutableStateOf<TvDestination?>(null) }
 
     LaunchedEffect(exitConfirmArmed) {
         if (exitConfirmArmed) {
@@ -127,11 +134,19 @@ private fun StreamHubBrowseShell(
             exitConfirmArmed = false
         }
     }
+    LaunchedEffect(pendingFocusedTab) {
+        val target = pendingFocusedTab ?: return@LaunchedEffect
+        delay(TAB_FOCUS_DEBOUNCE_MS)
+        viewModel.selectDestination(target)
+    }
     LaunchedEffect(state.selectedDestination) {
         exitConfirmArmed = false
     }
-    LaunchedEffect(Unit) {
-        runCatching { tabFocusRequesters[state.selectedDestination.ordinal].requestFocus() }
+    LaunchedEffect(shouldRequestInitialTabFocus) {
+        if (shouldRequestInitialTabFocus) {
+            onInitialTabFocusApplied()
+            runCatching { tabFocusRequesters[state.selectedDestination.ordinal].requestFocus() }
+        }
     }
 
     val interceptRootBack = state.selectedDestination != TvDestination.LIVE ||
@@ -141,6 +156,7 @@ private fun StreamHubBrowseShell(
     BackHandler(enabled = interceptRootBack) {
         when {
             state.selectedDestination != TvDestination.LIVE -> {
+                pendingFocusedTab = null
                 viewModel.selectDestination(TvDestination.LIVE)
                 runCatching { tabFocusRequesters[TvDestination.LIVE.ordinal].requestFocus() }
             }
@@ -164,7 +180,11 @@ private fun StreamHubBrowseShell(
             TvTopNavigationBar(
                 selected = state.selectedDestination,
                 tabFocusRequesters = tabFocusRequesters,
-                onSelect = viewModel::selectDestination,
+                onFocusTab = { pendingFocusedTab = it },
+                onClickTab = {
+                    pendingFocusedTab = null
+                    viewModel.selectDestination(it)
+                },
             )
 
             Spacer(modifier = Modifier.height(24.dp))
@@ -177,19 +197,20 @@ private fun StreamHubBrowseShell(
         }
 
         if (exitConfirmArmed) {
-            val exitHint = if (state.companion.isRunning) {
-                "QR-Компаньон активен • нажмите «Назад» ещё раз для выхода"
-            } else {
-                "Нажмите «Назад» ещё раз для выхода из StreamHub TV"
-            }
             PlayerStatusBadge(
-                text = exitHint,
+                text = exitBackHint(state.companion.isRunning),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 28.dp),
             )
         }
     }
+}
+
+private fun exitBackHint(companionRunning: Boolean): String = if (companionRunning) {
+    "QR-Компаньон активен • нажмите «Назад» ещё раз для выхода"
+} else {
+    "Нажмите «Назад» ещё раз для выхода из StreamHub TV"
 }
 
 @Composable
@@ -232,12 +253,17 @@ private fun StreamHubDestinationContent(
             )
         }
 
-        TvDestination.FAVORITES -> FavoritesScreen(
-            favorites = state.favorites,
-            liveKeys = state.favoriteLiveStreams.mapTo(mutableSetOf()) { it.channel.compositeKey },
-            onWatchChannel = { viewModel.openChannel(it) },
-            onRemoveFavorite = viewModel::removeFavorite,
-        )
+        TvDestination.FAVORITES -> {
+            val liveKeys = remember(state.favoriteLiveStreams) {
+                state.favoriteLiveStreams.mapTo(mutableSetOf()) { it.channel.compositeKey }
+            }
+            FavoritesScreen(
+                favorites = state.favorites,
+                liveKeys = liveKeys,
+                onWatchChannel = { viewModel.openChannel(it) },
+                onRemoveFavorite = viewModel::removeFavorite,
+            )
+        }
 
         TvDestination.SEARCH -> SearchScreen(
             search = state.search,
@@ -267,7 +293,7 @@ private fun SettingsDestinationHost(
         settings = state.settings,
         companion = state.companion,
         otaState = otaState,
-        currentVersionName = viewModel.otaUpdater?.currentVersionName ?: "0.9.1",
+        currentVersionName = viewModel.otaUpdater?.currentVersionName ?: "0.9.5",
         callbacks = SettingsCallbacks(
             onCycleEmoteMode = viewModel::cycleEmotePerformanceMode,
             onCycleBufferProfile = viewModel::cycleBufferProfile,
@@ -294,7 +320,8 @@ private fun SettingsDestinationHost(
 private fun TvTopNavigationBar(
     selected: TvDestination,
     tabFocusRequesters: List<FocusRequester>,
-    onSelect: (TvDestination) -> Unit,
+    onFocusTab: (TvDestination) -> Unit,
+    onClickTab: (TvDestination) -> Unit,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -317,8 +344,8 @@ private fun TvTopNavigationBar(
                 val tabModifier = Modifier.focusRequester(tabFocusRequesters[index])
                 Tab(
                     selected = selected == destination,
-                    onFocus = { onSelect(destination) },
-                    onClick = { onSelect(destination) },
+                    onFocus = { onFocusTab(destination) },
+                    onClick = { onClickTab(destination) },
                     modifier = tabModifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 ) {
                     Text(

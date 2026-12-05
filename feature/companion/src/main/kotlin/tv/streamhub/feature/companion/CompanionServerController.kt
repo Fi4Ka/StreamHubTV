@@ -298,7 +298,7 @@ class CompanionServerController(
 
 private val EXCLUDED_INTERFACE_PREFIXES = listOf("tun", "tap", "ppp", "wg", "utun", "tailscale", "docker", "veth")
 
-internal fun detectLocalIpv4Address(): String? {
+internal fun detectAllLocalIpv4Addresses(): List<String> {
     val interfaces = runCatching { NetworkInterface.getNetworkInterfaces() }
         .getOrNull()
         ?.let { Collections.list(it) }
@@ -318,9 +318,12 @@ internal fun detectLocalIpv4Address(): String? {
             .filter { !it.isLoopbackAddress && !it.isLinkLocalAddress }
         candidates.addAll(addresses)
     }
+    return candidates.mapNotNull { it.hostAddress }.distinct()
+}
 
-    return candidates.firstOrNull { it.isSiteLocalAddress && it.hostAddress.orEmpty().startsWith("192.168.") }
-        ?.hostAddress
-        ?: candidates.firstOrNull { it.isSiteLocalAddress }?.hostAddress
-        ?: candidates.firstOrNull()?.hostAddress
+internal fun detectLocalIpv4Address(): String? {
+    val addresses = detectAllLocalIpv4Addresses()
+    return addresses.firstOrNull { it.startsWith("192.168.") }
+        ?: addresses.firstOrNull { it.startsWith("10.") || it.startsWith("172.") }
+        ?: addresses.firstOrNull()
 }

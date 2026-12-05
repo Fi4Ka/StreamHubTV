@@ -48,14 +48,18 @@ internal class VkVideoChatClient(
         }
 
         var failedConnectAttempts = 0
-        var keepRunning = true
-        while (keepRunning && currentCoroutineContext().isActive) {
+        while (currentCoroutineContext().isActive) {
             val wsChannel = fetchWsChatChannel(slug)
             val wsToken = if (wsChannel != null) fetchWsToken() else null
 
             if (wsChannel == null || wsToken == null) {
-                pollFallbackLoop(slug = slug, channelId = channelId, seenIds = seenIds) { msg -> send(msg) }
-                keepRunning = false
+                pollFallbackLoop(
+                    slug = slug,
+                    channelId = channelId,
+                    seenIds = seenIds,
+                    maxCycles = WS_REUPGRADE_POLL_CYCLES,
+                ) { msg -> send(msg) }
+                failedConnectAttempts = 0
             } else {
                 val sessionConnected = runWebSocketSession(
                     wsToken = wsToken,
@@ -73,8 +77,13 @@ internal class VkVideoChatClient(
                     failedConnectAttempts++
                     delay(delayMs)
                 } else {
-                    pollFallbackLoop(slug = slug, channelId = channelId, seenIds = seenIds) { msg -> send(msg) }
-                    keepRunning = false
+                    pollFallbackLoop(
+                        slug = slug,
+                        channelId = channelId,
+                        seenIds = seenIds,
+                        maxCycles = WS_REUPGRADE_POLL_CYCLES,
+                    ) { msg -> send(msg) }
+                    failedConnectAttempts = 0
                 }
             }
         }
@@ -101,9 +110,11 @@ internal class VkVideoChatClient(
         slug: String,
         channelId: String,
         seenIds: BoundedIdSet,
+        maxCycles: Int,
         emitMessage: suspend (ChatMessage) -> Unit,
     ) {
-        while (currentCoroutineContext().isActive) {
+        var cycles = 0
+        while (currentCoroutineContext().isActive && cycles < maxCycles) {
             emitChatHistory(
                 slug = slug,
                 channelId = channelId,
@@ -111,6 +122,7 @@ internal class VkVideoChatClient(
                 seenIds = seenIds,
                 emitMessage = emitMessage,
             )
+            cycles += 1
             delay(pollIntervalMs)
         }
     }
@@ -291,6 +303,7 @@ internal class VkVideoChatClient(
 
         private const val INITIAL_HISTORY_LIMIT = 25
         private const val POLL_HISTORY_LIMIT = 15
+        private const val WS_REUPGRADE_POLL_CYCLES = 20
         private const val MAX_SEEN_MESSAGE_IDS = 500
         private const val WS_BUFFER_CAPACITY = 128
         private const val NORMAL_CLOSURE_CODE = 1000

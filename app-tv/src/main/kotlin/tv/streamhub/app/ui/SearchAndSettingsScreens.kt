@@ -1,7 +1,10 @@
 package tv.streamhub.app.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,15 +26,19 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -127,47 +134,17 @@ private fun SearchInputRow(
     onSubmit: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
-    var isInputFocused by remember { mutableStateOf(false) }
-
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(10.dp))
-                .border(
-                    width = 2.dp,
-                    color = if (isInputFocused) MaterialTheme.colorScheme.primary else Color.Transparent,
-                    shape = RoundedCornerShape(10.dp),
-                )
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-        ) {
-            if (query.isEmpty()) {
-                Text(
-                    text = "Поиск по нику стримера или игре (VK / Twitch / Kick)...",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 15.sp,
-                )
-            }
-            BasicTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                singleLine = true,
-                textStyle = TextStyle(
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontSize = 16.sp,
-                ),
-                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .onFocusChanged { isInputFocused = it.isFocused },
-            )
-        }
+        SearchQueryFieldBox(
+            query = query,
+            onQueryChange = onQueryChange,
+            onSubmit = onSubmit,
+            modifier = Modifier.weight(1f),
+        )
         Button(onClick = onSubmit) {
             Text(text = if (isSearching) "Поиск..." else "Найти")
         }
@@ -175,6 +152,103 @@ private fun SearchInputRow(
             Text(text = "QR-Поиск с телефона")
         }
     }
+}
+
+@Composable
+private fun SearchQueryFieldBox(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onSubmit: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var isEditing by remember { mutableStateOf(false) }
+    var isCardFocused by remember { mutableStateOf(false) }
+    val textFieldFocus = remember { FocusRequester() }
+    val cardFocus = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    BackHandler(enabled = isEditing) {
+        isEditing = false
+        keyboardController?.hide()
+        runCatching { cardFocus.requestFocus() }
+    }
+    LaunchedEffect(isEditing) {
+        if (isEditing) {
+            runCatching { textFieldFocus.requestFocus() }
+            keyboardController?.show()
+        }
+    }
+
+    val borderColor = if (isEditing || isCardFocused) MaterialTheme.colorScheme.primary else Color.Transparent
+    val cardModifier = if (!isEditing) {
+        Modifier
+            .focusRequester(cardFocus)
+            .onFocusChanged { isCardFocused = it.isFocused }
+            .focusable()
+            .clickable { isEditing = true }
+    } else {
+        Modifier
+    }
+    Box(
+        modifier = modifier
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(10.dp))
+            .border(width = 2.dp, color = borderColor, shape = RoundedCornerShape(10.dp))
+            .then(cardModifier)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+    ) {
+        if (isEditing) {
+            SearchBasicTextInput(
+                query = query,
+                textFieldFocus = textFieldFocus,
+                onQueryChange = onQueryChange,
+                onSearchSubmit = {
+                    isEditing = false
+                    keyboardController?.hide()
+                    onSubmit()
+                    runCatching { cardFocus.requestFocus() }
+                },
+            )
+        } else {
+            Text(
+                text = query.ifBlank { "Нажмите OK для ввода запроса (VK / Twitch / Kick)..." },
+                color = if (query.isBlank()) {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                fontSize = 15.sp,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SearchBasicTextInput(
+    query: String,
+    textFieldFocus: FocusRequester,
+    onQueryChange: (String) -> Unit,
+    onSearchSubmit: () -> Unit,
+) {
+    if (query.isEmpty()) {
+        Text(
+            text = "Введите ник стримера или игру...",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 15.sp,
+        )
+    }
+    BasicTextField(
+        value = query,
+        onValueChange = onQueryChange,
+        singleLine = true,
+        textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp),
+        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { onSearchSubmit() }),
+        modifier = Modifier
+            .fillMaxWidth()
+            .focusRequester(textFieldFocus),
+    )
 }
 
 @Composable

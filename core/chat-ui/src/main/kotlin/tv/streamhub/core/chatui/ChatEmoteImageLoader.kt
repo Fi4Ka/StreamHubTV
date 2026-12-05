@@ -15,12 +15,13 @@ import okhttp3.OkHttpClient
 import tv.streamhub.core.domain.model.EmotePerformanceMode
 
 private const val EMOTE_MEMORY_CACHE_PERCENT = 0.06
+private const val EMOTE_ANIMATED_MEMORY_PERCENT = 0.04
+private const val EMOTE_STATIC_MEMORY_PERCENT = 0.03
 private const val EMOTE_DISK_CACHE_BYTES = 24L * 1024L * 1024L
 
 /**
  * Shared, memory-bounded Coil [ImageLoader] instances for chat emotes.
- * Reuse across [ChatOverlayPanel] lifetimes so opening/closing the player never leaks
- * [ImageLoader] instances or [OkHttpClient] thread pools.
+ * Separate memory caches for animated and static loaders prevent STATIC->ANIMATED stale bitmap hits.
  */
 class ChatEmoteImageLoaders(
     context: Context,
@@ -28,9 +29,15 @@ class ChatEmoteImageLoaders(
 ) {
     private val appContext = context.applicationContext
 
-    private val sharedMemoryCache: MemoryCache by lazy {
+    private val animatedMemoryCache: MemoryCache by lazy {
         MemoryCache.Builder(appContext)
-            .maxSizePercent(EMOTE_MEMORY_CACHE_PERCENT)
+            .maxSizePercent(EMOTE_ANIMATED_MEMORY_PERCENT)
+            .build()
+    }
+
+    private val staticMemoryCache: MemoryCache by lazy {
+        MemoryCache.Builder(appContext)
+            .maxSizePercent(EMOTE_STATIC_MEMORY_PERCENT)
             .build()
     }
 
@@ -46,7 +53,7 @@ class ChatEmoteImageLoaders(
             context = appContext,
             emoteMode = EmotePerformanceMode.ANIMATED,
             okHttpClient = okHttpClient,
-            sharedMemoryCache = sharedMemoryCache,
+            sharedMemoryCache = animatedMemoryCache,
             sharedDiskCache = sharedDiskCache,
         )
     }
@@ -56,7 +63,7 @@ class ChatEmoteImageLoaders(
             context = appContext,
             emoteMode = EmotePerformanceMode.STATIC,
             okHttpClient = okHttpClient,
-            sharedMemoryCache = sharedMemoryCache,
+            sharedMemoryCache = staticMemoryCache,
             sharedDiskCache = sharedDiskCache,
         )
     }
@@ -69,7 +76,8 @@ class ChatEmoteImageLoaders(
     }
 
     fun clearMemoryCache() {
-        sharedMemoryCache.clear()
+        animatedMemoryCache.clear()
+        staticMemoryCache.clear()
     }
 }
 
