@@ -53,6 +53,7 @@ data class ChannelProfileUiState(
 internal data class ChannelProfileCallbacks(
     val onWatchLive: (Channel) -> Unit,
     val onToggleFavorite: (Channel) -> Unit,
+    val onToggleSpoilerFreeVod: () -> Unit = {},
     val onOpenVod: (VodInfo) -> Unit,
     val onOpenClip: (ClipInfo) -> Unit,
     val onClose: () -> Unit,
@@ -62,6 +63,7 @@ internal data class ChannelProfileCallbacks(
 internal fun ChannelProfileScreen(
     profile: ChannelProfileUiState,
     isFavorite: Boolean,
+    spoilerFreeVodMode: Boolean = false,
     callbacks: ChannelProfileCallbacks,
     modifier: Modifier = Modifier,
 ) {
@@ -83,6 +85,7 @@ internal fun ChannelProfileScreen(
             ChannelProfileHeader(
                 channel = profile.channel,
                 isFavorite = isFavorite,
+                spoilerFreeVodMode = spoilerFreeVodMode,
                 primaryFocus = primaryFocus,
                 callbacks = callbacks,
             )
@@ -92,12 +95,18 @@ internal fun ChannelProfileScreen(
                 title = "Записи стримов (VOD) + чат в записи",
                 subtitle = when {
                     profile.isLoading -> "Загрузка записей..."
+                    spoilerFreeVodMode -> "🤫 Анти-спойлер ВКЛ • превью, счёт и длительность скрыты"
                     profile.vods.isNotEmpty() -> "Доступно записей: ${profile.vods.size} • Нажмите OK для просмотра"
                     else -> profile.errorMessage ?: "Записи на этой площадке не найдены"
                 },
             )
             Spacer(modifier = Modifier.height(12.dp))
-            VodCardsRow(vods = profile.vods, isLoading = profile.isLoading, onOpenVod = callbacks.onOpenVod)
+            VodCardsRow(
+                vods = profile.vods,
+                isLoading = profile.isLoading,
+                spoilerFree = spoilerFreeVodMode,
+                onOpenVod = callbacks.onOpenVod,
+            )
         }
         item(key = "profile_clips", contentType = "profile_clips") {
             SectionHeader(
@@ -118,6 +127,7 @@ internal fun ChannelProfileScreen(
 private fun ChannelProfileHeader(
     channel: Channel,
     isFavorite: Boolean,
+    spoilerFreeVodMode: Boolean,
     primaryFocus: FocusRequester,
     callbacks: ChannelProfileCallbacks,
 ) {
@@ -156,6 +166,9 @@ private fun ChannelProfileHeader(
             Button(onClick = { callbacks.onToggleFavorite(channel) }) {
                 Text(text = if (isFavorite) "★ В избранном" else "☆ В избранное")
             }
+            Button(onClick = callbacks.onToggleSpoilerFreeVod) {
+                Text(text = if (spoilerFreeVodMode) "🤫 Анти-спойлер: ВКЛ" else "🤫 Анти-спойлер")
+            }
             Button(onClick = callbacks.onClose) { Text(text = "Назад") }
         }
     }
@@ -165,6 +178,7 @@ private fun ChannelProfileHeader(
 private fun VodCardsRow(
     vods: List<VodInfo>,
     isLoading: Boolean,
+    spoilerFree: Boolean,
     onOpenVod: (VodInfo) -> Unit,
 ) {
     LazyRow(
@@ -184,11 +198,17 @@ private fun VodCardsRow(
         } else {
             items(vods, key = { it.compositeKey }, contentType = { "vod_card" }) { vod ->
                 MediaArchiveTvCard(
-                    title = vod.title,
+                    title = SpoilerSanitizer.sanitizeTitle(vod.title, spoilerFree),
                     subtitle = vod.categoryName.ifBlank { vod.createdAtLabel },
-                    thumbnailUrl = vod.thumbnailUrl,
-                    leftBadge = formatDurationClock(vod.durationSec),
-                    rightBadge = if (vod.viewCount > 0) "${formatViewerCount(vod.viewCount)} пр." else "VOD",
+                    thumbnailUrl = if (spoilerFree) null else vod.thumbnailUrl,
+                    leftBadge = SpoilerSanitizer.formatDurationLabel(vod.durationSec, spoilerFree),
+                    rightBadge = if (spoilerFree) {
+                        "🤫 СКРЫТО"
+                    } else if (vod.viewCount > 0) {
+                        "${formatViewerCount(vod.viewCount)} пр."
+                    } else {
+                        "VOD"
+                    },
                     badgeColor = Color(vod.platform.accentColorHex),
                     onClick = { onOpenVod(vod) },
                 )

@@ -23,6 +23,7 @@ import tv.streamhub.core.chatui.ChatEmoteImageLoaders
 import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.provider.StreamPlatformProvider
 import tv.streamhub.core.domain.repository.AuthTokenRepository
+import tv.streamhub.core.domain.repository.FamilyProfileRepository
 import tv.streamhub.core.domain.repository.FavoritesRepository
 import tv.streamhub.core.domain.repository.SettingsRepository
 import tv.streamhub.core.domain.repository.VodProgressRepository
@@ -50,6 +51,8 @@ class AppContainer(application: Application) {
     val sharedHttpClient: OkHttpClient = NetworkClientFactory.createOkHttpClient(dns = dynamicDohDns)
 
     val favoritesRepository: FavoritesRepository = storage.favoritesRepository
+
+    val familyProfileRepository: FamilyProfileRepository = storage.familyProfileRepository
 
     val watchHistoryRepository: WatchHistoryRepository = storage.watchHistoryRepository
 
@@ -110,10 +113,20 @@ class AppContainer(application: Application) {
         loadWebAssetHtml = {
             application.assets.open("companion/index.html").bufferedReader().use { it.readText() }
         },
+        httpClient = sharedHttpClient,
     )
 
     init {
         diagnostics.record("StreamHub TV v$currentVersionName started")
+        appScope.launch {
+            settingsRepository.observeSettings()
+                .map { it.activeProfileId }
+                .distinctUntilChanged()
+                .collect { profileId ->
+                    storage.setActiveProfileId(profileId)
+                    diagnostics.record("Active family profile: $profileId")
+                }
+        }
         appScope.launch {
             settingsRepository.observeSettings()
                 .map { it.dnsOverHttpsMode }

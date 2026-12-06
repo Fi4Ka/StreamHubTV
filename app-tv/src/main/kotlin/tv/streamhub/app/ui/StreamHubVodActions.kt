@@ -162,8 +162,15 @@ fun StreamHubViewModel.onVodPositionTick(positionMs: Long, durationMs: Long) {
         vodChatSyncJob?.cancel()
         vodChatSyncJob = viewModelScope.launch {
             val visible = engine.syncToPositionMs(positionMs)
+            val heatmap = VodHypeHeatmapBuilder.build(
+                messages = engine.snapshotBufferedMessages(),
+                durationMs = durationMs,
+            )
             if (activePlayback.value?.vodInfo?.compositeKey == vod.compositeKey) {
                 mutableActiveChatMessages.value = visible
+                if (heatmap.isNotEmpty()) {
+                    mutableVodHypeHeatmap.value = heatmap
+                }
             }
         }
     }

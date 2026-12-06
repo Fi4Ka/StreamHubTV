@@ -38,8 +38,7 @@ internal fun PlayerHudButtonsRow(
     primaryControlFocus: FocusRequester,
     controller: StreamPlayerController,
     callbacks: PlayerScreenCallbacks,
-    onToggleQuickReactions: () -> Unit,
-    onToggleSecondaryPicker: () -> Unit,
+    onToggleSubBar: (PlayerSubBar) -> Unit,
     onHideControls: () -> Unit,
 ) {
     val playerState = model.playerState
@@ -66,26 +65,18 @@ internal fun PlayerHudButtonsRow(
         }
         val isArchive = model.playback.contentKind != PlaybackContentKind.LIVE
         if (isArchive) {
-            vodSeekHudItems(controller = controller)
+            vodSeekHudItems(
+                model = model,
+                controller = controller,
+                callbacks = callbacks,
+            )
         } else {
-            item(key = "hud_rewind", contentType = "hud_btn") {
-                Button(
-                    onClick = {
-                        if (playerState.isRewoundBehindLive) {
-                            controller.returnToLiveEdge()
-                        } else {
-                            controller.rewindLive30s()
-                        }
-                    },
-                ) { Text(text = if (playerState.isRewoundBehindLive) "▶ В эфир" else "⟲ 30с") }
-            }
-            if (model.hasPreviousChannel) {
-                item(key = "hud_last_ch", contentType = "hud_btn") {
-                    Button(onClick = callbacks.onSwitchToLastChannel) {
-                        Text(text = "↩ Пред. канал")
-                    }
-                }
-            }
+            liveNavigationHudItems(
+                model = model,
+                controller = controller,
+                callbacks = callbacks,
+                onToggleSubBar = onToggleSubBar,
+            )
         }
         item(key = "hud_quality", contentType = "hud_btn") {
             Button(onClick = { nextVideoQualityId(playerState)?.let(controller::selectQuality) }) {
@@ -102,7 +93,7 @@ internal fun PlayerHudButtonsRow(
         }
         if (!isArchive) {
             item(key = "hud_react", contentType = "hud_btn") {
-                Button(onClick = onToggleQuickReactions) { Text(text = "Реакция") }
+                Button(onClick = { onToggleSubBar(PlayerSubBar.QUICK_REACTIONS) }) { Text(text = "Реакция") }
             }
             item(key = "hud_profile", contentType = "hud_btn") {
                 Button(onClick = callbacks.onOpenChannelProfile) { Text(text = "VOD / Клипы") }
@@ -110,7 +101,7 @@ internal fun PlayerHudButtonsRow(
             multistreamHudItems(
                 ms = model.multistream,
                 callbacks = callbacks,
-                onToggleSecondaryPicker = onToggleSecondaryPicker,
+                onToggleSecondaryPicker = { onToggleSubBar(PlayerSubBar.SECONDARY_PICKER) },
             )
         }
         playerUtilityHudItems(
@@ -122,7 +113,40 @@ internal fun PlayerHudButtonsRow(
     }
 }
 
-private fun LazyListScope.vodSeekHudItems(controller: StreamPlayerController) {
+private fun LazyListScope.liveNavigationHudItems(
+    model: PlayerControlsModel,
+    controller: StreamPlayerController,
+    callbacks: PlayerScreenCallbacks,
+    onToggleSubBar: (PlayerSubBar) -> Unit,
+) {
+    val playerState = model.playerState
+    item(key = "hud_rewind", contentType = "hud_btn") {
+        Button(
+            onClick = {
+                if (playerState.isRewoundBehindLive) controller.returnToLiveEdge() else controller.rewindLive30s()
+            },
+        ) { Text(text = if (playerState.isRewoundBehindLive) "▶ В эфир" else "⟲ 30с") }
+    }
+    item(key = "hud_hype", contentType = "hud_btn") {
+        val count = model.liveHypeMoments.size
+        val label = if (count > 0) "🔥 Хайлайты ($count)" else "🔥 Хайлайты"
+        Button(onClick = { onToggleSubBar(PlayerSubBar.HYPE_RADAR) }) { Text(text = label) }
+    }
+    item(key = "hud_tournament", contentType = "hud_btn") {
+        Button(onClick = { onToggleSubBar(PlayerSubBar.TOURNAMENT_CASTS) }) { Text(text = "🏆 Касты матча") }
+    }
+    if (model.hasPreviousChannel) {
+        item(key = "hud_last_ch", contentType = "hud_btn") {
+            Button(onClick = callbacks.onSwitchToLastChannel) { Text(text = "↩ Пред. канал") }
+        }
+    }
+}
+
+private fun LazyListScope.vodSeekHudItems(
+    model: PlayerControlsModel,
+    controller: StreamPlayerController,
+    callbacks: PlayerScreenCallbacks,
+) {
     item(key = "hud_seek_m60", contentType = "hud_btn") {
         Button(onClick = { controller.seekByMs(-VOD_SEEK_LONG_MS) }) { Text(text = "⏪ −60с") }
     }
@@ -135,16 +159,42 @@ private fun LazyListScope.vodSeekHudItems(controller: StreamPlayerController) {
     item(key = "hud_seek_p60", contentType = "hud_btn") {
         Button(onClick = { controller.seekByMs(VOD_SEEK_LONG_MS) }) { Text(text = "⏩ +60с") }
     }
+    if (!model.spoilerFreeVodMode && model.vodHypeHeatmap.isNotEmpty()) {
+        item(key = "hud_vod_hype", contentType = "hud_btn") {
+            Button(
+                onClick = {
+                    val targetMs = VodHypeHeatmapBuilder.findNextPeakOffsetMs(
+                        currentPositionMs = model.playerState.currentPositionMs,
+                        buckets = model.vodHypeHeatmap,
+                        durationMs = model.playerState.durationMs,
+                    )
+                    if (targetMs != null) {
+                        controller.seekByMs(targetMs - model.playerState.currentPositionMs)
+                    }
+                },
+            ) { Text(text = "⚡ Хайлайт") }
+        }
+    }
+    item(key = "hud_spoiler_free", contentType = "hud_btn") {
+        Button(onClick = callbacks.onToggleSpoilerFreeVod) {
+            Text(text = if (model.spoilerFreeVodMode) "🤫 Анти-спойлер: ВКЛ" else "🤫 Анти-спойлер")
+        }
+    }
 }
 
 @Composable
 internal fun VodSeekProgressBar(
     positionMs: Long,
     durationMs: Long,
+    heatmapBuckets: List<Float> = emptyList(),
+    spoilerFree: Boolean = false,
 ) {
     val safeDur = durationMs.coerceAtLeast(1L)
-    val fraction = (positionMs.toFloat() / safeDur.toFloat()).coerceIn(0f, 1f)
+    val fraction = if (spoilerFree) 0.5f else (positionMs.toFloat() / safeDur.toFloat()).coerceIn(0f, 1f)
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (!spoilerFree && heatmapBuckets.isNotEmpty()) {
+            VodHypeHeatmapStrip(buckets = heatmapBuckets)
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -156,8 +206,12 @@ internal fun VodSeekProgressBar(
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                text = if (durationMs > 0L) formatDurationClock(durationMs / 1_000L) else "—",
-                color = Color(0xFFB4C0CE),
+                text = when {
+                    spoilerFree -> "🤫 Анти-спойлер (длина скрыта)"
+                    durationMs > 0L -> formatDurationClock(durationMs / 1_000L)
+                    else -> "—"
+                },
+                color = if (spoilerFree) Color(0xFFFFB74D) else Color(0xFFB4C0CE),
                 fontSize = 13.sp,
             )
         }
@@ -171,7 +225,10 @@ internal fun VodSeekProgressBar(
                 modifier = Modifier
                     .fillMaxWidth(fraction)
                     .fillMaxHeight()
-                    .background(Color(0xFF4C9AFF), RoundedCornerShape(3.dp)),
+                    .background(
+                        if (spoilerFree) Color(0xFFFFB74D) else Color(0xFF4C9AFF),
+                        RoundedCornerShape(3.dp),
+                    ),
             )
         }
     }
@@ -266,7 +323,10 @@ private fun nextVideoQualityId(playerState: PlayerUiState): String? {
 }
 
 @Composable
-internal fun PlayerChannelHeader(playback: ActivePlaybackState) {
+internal fun PlayerChannelHeader(
+    playback: ActivePlaybackState,
+    spoilerFree: Boolean = false,
+) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -290,7 +350,7 @@ internal fun PlayerChannelHeader(playback: ActivePlaybackState) {
         }
     }
     Text(
-        text = playback.title,
+        text = SpoilerSanitizer.sanitizeTitle(playback.title, spoilerFree),
         color = Color(0xFFE6EDF3),
         fontSize = 16.sp,
         maxLines = 1,

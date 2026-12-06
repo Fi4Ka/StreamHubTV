@@ -32,6 +32,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.tv.material3.Button
 import androidx.tv.material3.Card
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Tab
@@ -44,6 +45,7 @@ import okhttp3.OkHttpClient
 import tv.streamhub.app.system.GitHubReleaseUpdater
 import tv.streamhub.core.chatui.ChatEmoteImageLoaders
 import tv.streamhub.core.domain.model.Channel
+import tv.streamhub.core.domain.model.FamilyProfile
 
 private const val EXIT_CONFIRM_TIMEOUT_MS = 2_500L
 private const val TAB_FOCUS_DEBOUNCE_MS = 120L
@@ -89,9 +91,11 @@ fun StreamHubTvApp(
         ChannelProfileScreen(
             profile = activeProfile,
             isFavorite = activeProfile.channel.compositeKey in state.favoriteKeys,
+            spoilerFreeVodMode = state.settings.spoilerFreeVodMode,
             callbacks = ChannelProfileCallbacks(
                 onWatchLive = { viewModel.openChannel(it) },
                 onToggleFavorite = viewModel::toggleFavorite,
+                onToggleSpoilerFreeVod = viewModel::toggleSpoilerFreeVodMode,
                 onOpenVod = viewModel::openVod,
                 onOpenClip = viewModel::openClip,
                 onClose = viewModel::closeChannelProfile,
@@ -148,6 +152,7 @@ private fun ActivePlayerHost(
             onDismissRaidAlert = viewModel::dismissRaidAlert,
             onOpenChannelProfile = { viewModel.openChannelProfile(activePlayback.channel) },
             onVodPositionTick = viewModel::onVodPositionTick,
+            onToggleSpoilerFreeVod = viewModel::toggleSpoilerFreeVodMode,
             onRetry = {
                 val vod = activePlayback.vodInfo
                 if (vod != null) {
@@ -172,6 +177,9 @@ private fun ActivePlayerHost(
             activeRaidAlertFlow = viewModel.activeRaidAlert,
             interactiveEventPillFlow = viewModel.interactiveEventPill,
             hasPreviousChannelFlow = viewModel.hasPreviousChannel,
+            liveHypeMomentsFlow = viewModel.liveHypeMoments,
+            vodHypeHeatmapFlow = viewModel.vodHypeHeatmap,
+            privateListeningActiveFlow = viewModel.privateListeningActive,
             multistreamCandidates = (state.favoriteLiveStreams + state.liveStreams)
                 .distinctBy { it.channel.compositeKey },
         ),
@@ -242,9 +250,12 @@ private fun StreamHubBrowseShell(
                 .background(MaterialTheme.colorScheme.background)
                 .padding(horizontal = 40.dp, vertical = 28.dp),
         ) {
+            val activeProfile by viewModel.activeFamilyProfile.collectAsStateWithLifecycle()
             TvTopNavigationBar(
                 selected = state.selectedDestination,
+                activeProfile = activeProfile,
                 tabFocusRequesters = tabFocusRequesters,
+                onCycleProfile = viewModel::cycleActiveFamilyProfile,
                 onFocusTab = { pendingFocusedTab = it },
                 onClickTab = {
                     pendingFocusedTab = null
@@ -389,6 +400,8 @@ private fun SettingsDestinationHost(
             onCycleDnsMode = viewModel::cycleDnsOverHttpsMode,
             onCycleAdBreakBehavior = viewModel::cycleAdBreakBehavior,
             onClearCustomHlsRelay = viewModel::clearCustomHlsRelayUrl,
+            onToggleSpoilerFreeVod = viewModel::toggleSpoilerFreeVodMode,
+            onCycleFamilyProfile = viewModel::cycleActiveFamilyProfile,
             onToggleCompanionServer = viewModel::toggleCompanionServer,
             onCheckOtaUpdate = viewModel::checkForOtaUpdate,
             onDownloadOtaUpdate = viewModel::downloadOtaUpdate,
@@ -400,7 +413,9 @@ private fun SettingsDestinationHost(
 @Composable
 private fun TvTopNavigationBar(
     selected: TvDestination,
+    activeProfile: FamilyProfile,
     tabFocusRequesters: List<FocusRequester>,
+    onCycleProfile: () -> Unit,
     onFocusTab: (TvDestination) -> Unit,
     onClickTab: (TvDestination) -> Unit,
 ) {
@@ -409,15 +424,20 @@ private fun TvTopNavigationBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             Text(
                 text = "StreamHub TV",
                 color = MaterialTheme.colorScheme.onBackground,
                 fontSize = 24.sp,
                 fontWeight = FontWeight.Bold,
             )
-            Spacer(modifier = Modifier.width(12.dp))
             PlatformBadgeChip(text = "GMS-FREE", accentColor = Color(0xFF2EA043))
+            Button(onClick = onCycleProfile) {
+                Text(text = "${activeProfile.badge} ${activeProfile.name}", fontSize = 13.sp)
+            }
         }
 
         TabRow(selectedTabIndex = selected.ordinal) {

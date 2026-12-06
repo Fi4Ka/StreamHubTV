@@ -209,6 +209,9 @@ private fun StreamHubViewModel.handleRemotePlayerControl(action: CompanionPlayer
         CompanionPlayerAction.ZAP_NEXT -> zapChannel(1)
         CompanionPlayerAction.LAST_CHANNEL -> switchToLastChannel()
         CompanionPlayerAction.PHONE_OFFLOAD_TOGGLE -> togglePhoneOffloadChat()
+        CompanionPlayerAction.PRIVATE_LISTENING_TOGGLE -> {
+            companionController?.togglePrivateListening()
+        }
         CompanionPlayerAction.STATS_TOGGLE -> toggleStatsForNerds()
         CompanionPlayerAction.AUDIO_BOOST -> cycleAudioBoostDb()
         CompanionPlayerAction.CLOSE_PLAYER -> closePlayer()

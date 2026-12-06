@@ -32,6 +32,7 @@ internal data class CompanionStateResponse(
     val tokens: Map<String, MaskedTokenStatusDto>,
     val activeChannel: CompanionActiveChannelDto? = null,
     val channelEmotes: List<CompanionEmoteDto> = emptyList(),
+    val privateListeningEnabled: Boolean = false,
 )
 
 @Serializable

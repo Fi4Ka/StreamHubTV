@@ -31,13 +31,16 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.OkHttpClient
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.FavoriteChannel
 import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.PlatformAuthToken
+import tv.streamhub.core.domain.model.PlaybackSource
 import tv.streamhub.core.domain.repository.AuthTokenRepository
 import tv.streamhub.core.domain.repository.FavoritesRepository
 import tv.streamhub.core.domain.repository.SettingsRepository
+import tv.streamhub.core.network.NetworkClientFactory
 
 private const val HEADER_COMPANION_PIN = "X-Companion-Pin"
 private const val QUERY_PIN = "pin"
@@ -65,6 +68,11 @@ internal class CompanionRouteContext(
     },
     val channelEmotesProvider: () -> List<CompanionEmoteOption> = { emptyList() },
     val diagnosticsProvider: () -> String = { "{}" },
+    val httpClient: OkHttpClient = NetworkClientFactory.createOkHttpClient(),
+    val activePlaybackSourceProvider: () -> PlaybackSource? = { null },
+    val privateListeningEnabledProvider: () -> Boolean = { false },
+    val onTogglePrivateListening: () -> Boolean = { false },
+    val privateListeningProxy: PrivateListeningProxyRegistry = PrivateListeningProxyRegistry(),
 )
 
 fun Application.configureCompanionRouting(
@@ -85,6 +93,10 @@ fun Application.configureCompanionRouting(
     },
     channelEmotesProvider: () -> List<CompanionEmoteOption> = { emptyList() },
     diagnosticsProvider: () -> String = { "{}" },
+    httpClient: OkHttpClient = NetworkClientFactory.createOkHttpClient(),
+    activePlaybackSourceProvider: () -> PlaybackSource? = { null },
+    privateListeningEnabledProvider: () -> Boolean = { false },
+    onTogglePrivateListening: () -> Boolean = { false },
 ) {
     if (!attributes.contains(CompanionPinGuardAttrKey)) {
         attributes.put(CompanionPinGuardAttrKey, Unit)
@@ -116,6 +128,10 @@ fun Application.configureCompanionRouting(
         onSendChatMessage = onSendChatMessage,
         channelEmotesProvider = channelEmotesProvider,
         diagnosticsProvider = diagnosticsProvider,
+        httpClient = httpClient,
+        activePlaybackSourceProvider = activePlaybackSourceProvider,
+        privateListeningEnabledProvider = privateListeningEnabledProvider,
+        onTogglePrivateListening = onTogglePrivateListening,
     )
     routing {
         get("/") {
@@ -220,6 +236,9 @@ private fun Route.registerApiRoutes(ctx: CompanionRouteContext) {
     post("/passport") { call.handleImportPassport(ctx) }
     post("/settings/relay") { call.handleSetRelayUrl(ctx) }
     post("/settings/twitch-client-id") { call.handleSetTwitchClientId(ctx) }
+    post("/private-listening/toggle") { call.handleTogglePrivateListening(ctx) }
+    get("/private-listening/stream.m3u8") { call.handlePrivateListeningManifest(ctx) }
+    get("/private-listening/seg") { call.handlePrivateListeningSegment(ctx) }
 }
 
 private suspend fun ApplicationCall.handleGetState(ctx: CompanionRouteContext) {
@@ -256,6 +275,7 @@ private suspend fun ApplicationCall.handleGetState(ctx: CompanionRouteContext) {
             tokens = maskedTokens,
             activeChannel = activeDto,
             channelEmotes = channelEmotes,
+            privateListeningEnabled = ctx.privateListeningEnabledProvider(),
         ),
     )
 }

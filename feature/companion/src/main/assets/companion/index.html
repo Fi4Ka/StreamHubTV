@@ -487,6 +487,16 @@
       </div>
     </section>
 
+    <section class="card" id="privateListenCard">
+      <h2>🎧 Ночной режим: Звук на телефон</h2>
+      <p class="hint">Глушит телевизор и передаёт аудиопоток стрима прямо на телефон по Wi-Fi (без Bluetooth-лага).</p>
+      <div class="row">
+        <button id="togglePrivateListenBtn" type="button" class="secondary">🎧 Включить звук на телефоне</button>
+        <span id="privateListenBadge" class="badge off">Выкл</span>
+      </div>
+      <audio id="privateAudio" controls playsinline style="width:100%;display:none;margin-top:4px;"></audio>
+    </section>
+
     <section class="card">
       <h2>Поиск на ТВ с телефона</h2>
       <p class="hint">Открывает экран поиска на ТВ и сразу запускает запрос.</p>
@@ -542,6 +552,15 @@
     </section>
 
     <section class="card">
+      <h2>Twitch Public Client-ID (для входа по QR)</h2>
+      <p class="hint">Бесплатный Client-ID типа Public с dev.twitch.tv/console/apps для кнопки «Войти в Twitch по QR» и автоимпорта подписок.</p>
+      <form id="twitchClientIdForm" class="row">
+        <input id="twitchClientIdInput" type="text" placeholder="Ваш Twitch Public Client-ID (пусто = сбросить)">
+        <button type="submit" class="secondary">Сохранить</button>
+      </form>
+    </section>
+
+    <section class="card">
       <h2>Токены авторизации (для чата)</h2>
       <p class="hint">Хранятся локально на ТВ (AES-GCM KeyStore) и никогда не отображаются повторно. Вводите токены только в доверенной домашней Wi-Fi сети.</p>
       <div id="tokensContainer" class="col"></div>
@@ -584,6 +603,11 @@
       const importBackupBtn = document.getElementById("importBackupBtn");
       const relayForm = document.getElementById("relayForm");
       const relayUrlInput = document.getElementById("relayUrlInput");
+      const twitchClientIdForm = document.getElementById("twitchClientIdForm");
+      const twitchClientIdInput = document.getElementById("twitchClientIdInput");
+      const togglePrivateListenBtn = document.getElementById("togglePrivateListenBtn");
+      const privateListenBadge = document.getElementById("privateListenBadge");
+      const privateAudio = document.getElementById("privateAudio");
       const tokensContainer = document.getElementById("tokensContainer");
       const toastEl = document.getElementById("toast");
 
@@ -679,6 +703,7 @@
           renderChatCard(data.activeChannel || null, tokensMap, data.channelEmotes || []);
           renderFavorites(data.favorites || []);
           renderTokens(tokensMap);
+          updatePrivateListeningUi(Boolean(data.privateListeningEnabled), Boolean(data.activeChannel));
         } catch (err) {
           showToast(err.message || "Не удалось загрузить состояние ТВ", true);
         }
@@ -1224,6 +1249,65 @@
           showToast(err.message, true);
         }
       });
+
+      function updatePrivateListeningUi(enabled, hasActive) {
+        if (!togglePrivateListenBtn || !privateListenBadge || !privateAudio) return;
+        privateListenBadge.className = enabled ? "badge ok" : "badge off";
+        privateListenBadge.textContent = enabled ? "Активен (ТВ без звука)" : "Выкл";
+        togglePrivateListenBtn.textContent = enabled
+          ? "🔊 Вернуть звук на ТВ"
+          : "🎧 Включить звук на телефоне";
+        if (enabled && hasActive && currentPin) {
+          const targetSrc = "/api/private-listening/stream.m3u8?pin=" + encodeURIComponent(currentPin);
+          if (privateAudio.getAttribute("data-src") !== targetSrc) {
+            privateAudio.setAttribute("data-src", targetSrc);
+            privateAudio.src = targetSrc;
+          }
+          privateAudio.style.display = "block";
+        } else {
+          privateAudio.pause();
+          privateAudio.removeAttribute("src");
+          privateAudio.removeAttribute("data-src");
+          privateAudio.style.display = "none";
+        }
+      }
+
+      if (togglePrivateListenBtn) {
+        togglePrivateListenBtn.addEventListener("click", async function () {
+          try {
+            const res = await apiFetch("/api/private-listening/toggle", { method: "POST" });
+            const data = await res.json().catch(function () { return {}; });
+            if (!res.ok) throw new Error(data.error || "Не удалось переключить ночной режим");
+            updatePrivateListeningUi(Boolean(data.enabled), Boolean(data.hasActiveStream));
+            if (data.enabled && privateAudio) {
+              privateAudio.play().catch(function () {});
+            }
+            showToast(data.enabled ? "🎧 Звук переведён на телефон" : "🔊 Звук возвращён на ТВ", false);
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        });
+      }
+
+      if (twitchClientIdForm) {
+        twitchClientIdForm.addEventListener("submit", async function (e) {
+          e.preventDefault();
+          const clientId = twitchClientIdInput.value.trim();
+          try {
+            const res = await apiFetch("/api/settings/twitch-client-id", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ clientId: clientId })
+            });
+            const data = await res.json().catch(function () { return {}; });
+            if (!res.ok) throw new Error(data.error || "Некорректный Client-ID");
+            showToast(data.configured ? "Twitch Client-ID сохранён" : "Twitch Client-ID сброшен", false);
+            refreshStateAfterMutation();
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        });
+      }
 
       relayForm.addEventListener("submit", async function (e) {
         e.preventDefault();

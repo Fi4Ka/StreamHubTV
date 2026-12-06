@@ -48,6 +48,10 @@ class VodChatReplayEngine(
         resetInternal()
     }
 
+    suspend fun snapshotBufferedMessages(): List<VodChatMessage> = mutex.withLock {
+        buffered.toList()
+    }
+
     private fun resetInternal() {
         buffered.clear()
         seenIds.clear()

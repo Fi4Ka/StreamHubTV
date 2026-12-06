@@ -30,11 +30,14 @@ import tv.streamhub.app.system.NetworkConnectivityMonitor
 import tv.streamhub.app.system.OtaReleaseInfo
 import tv.streamhub.app.system.OtaUpdateUiState
 import tv.streamhub.core.domain.model.AppSettings
+import tv.streamhub.core.domain.model.BuiltInFamilyProfiles
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.ChatDisplayMode
 import tv.streamhub.core.domain.model.ChatMessage
 import tv.streamhub.core.domain.model.DnsOverHttpsMode
 import tv.streamhub.core.domain.model.EmotePerformanceMode
+import tv.streamhub.core.domain.model.FamilyProfile
+import tv.streamhub.core.domain.model.FamilyProfileFilter
 import tv.streamhub.core.domain.model.FavoriteChannel
 import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.PlaybackContentKind
@@ -48,6 +51,7 @@ import tv.streamhub.core.domain.model.WatchHistoryEntry
 import tv.streamhub.core.domain.provider.CatalogFilterCapableProvider
 import tv.streamhub.core.domain.provider.StreamPlatformProvider
 import tv.streamhub.core.domain.repository.AuthTokenRepository
+import tv.streamhub.core.domain.repository.FamilyProfileRepository
 import tv.streamhub.core.domain.repository.FavoritesRepository
 import tv.streamhub.core.domain.repository.SettingsRepository
 import tv.streamhub.core.domain.repository.VodProgressRepository
@@ -112,6 +116,7 @@ data class PlayerScreenCallbacks(
     val onDismissRaidAlert: () -> Unit = {},
     val onOpenChannelProfile: () -> Unit = {},
     val onVodPositionTick: (Long, Long) -> Unit = { _, _ -> },
+    val onToggleSpoilerFreeVod: () -> Unit = {},
     val onRetry: () -> Unit,
     val onClose: () -> Unit,
 )
@@ -159,6 +164,7 @@ class StreamHubViewModel(
     internal val diagnostics: AppDiagnosticsCollector? = null,
     internal val watchHistoryRepository: WatchHistoryRepository? = null,
     internal val vodProgressRepository: VodProgressRepository? = null,
+    internal val familyProfileRepository: FamilyProfileRepository? = null,
     internal val twitchAuthClient: TwitchDeviceAuthClient? = null,
     private val onDnsModeChanged: (DnsOverHttpsMode) -> Unit = {},
     internal val onClearTvEmoteCache: () -> Unit = {},
@@ -214,9 +220,29 @@ class StreamHubViewModel(
     internal val mutableInteractiveEventPill = MutableStateFlow<String?>(null)
     val interactiveEventPill: StateFlow<String?> = mutableInteractiveEventPill.asStateFlow()
 
+    internal val chatHypeDetector = ChatHypeDetector()
+    internal val mutableLiveHypeMoments = MutableStateFlow<List<HypeMoment>>(emptyList())
+    val liveHypeMoments: StateFlow<List<HypeMoment>> = mutableLiveHypeMoments.asStateFlow()
+
+    internal val mutableVodHypeHeatmap = MutableStateFlow<List<Float>>(emptyList())
+    val vodHypeHeatmap: StateFlow<List<Float>> = mutableVodHypeHeatmap.asStateFlow()
+
     val watchHistory: StateFlow<List<WatchHistoryEntry>> =
         (watchHistoryRepository?.observeHistory(limit = 12) ?: MutableStateFlow(emptyList()))
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(), emptyList())
+
+    val familyProfiles: StateFlow<List<FamilyProfile>> =
+        (familyProfileRepository?.observeProfiles() ?: MutableStateFlow(BuiltInFamilyProfiles.ALL_DEFAULTS))
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(), BuiltInFamilyProfiles.ALL_DEFAULTS)
+
+    val activeFamilyProfile: StateFlow<FamilyProfile> = combine(
+        familyProfiles,
+        settingsRepository.observeSettings(),
+    ) { profiles, settings ->
+        profiles.firstOrNull { it.id == settings.activeProfileId }
+            ?: profiles.firstOrNull()
+            ?: BuiltInFamilyProfiles.DEFAULT
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(), BuiltInFamilyProfiles.DEFAULT)
 
     val homeCategories: StateFlow<List<String>> = combine(
         catalogState,
@@ -267,6 +293,11 @@ class StreamHubViewModel(
     private val companionState: StateFlow<CompanionServerState> =
         companionController?.state ?: MutableStateFlow(CompanionServerState())
 
+    val privateListeningActive: StateFlow<Boolean> =
+        companionState.combine(activePlayback) { comp, playback ->
+            comp.isRunning && comp.privateListeningEnabled && playback != null
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(), false)
+
     val uiState: StateFlow<StreamHubUiState> = combine(
         navAndCatalog,
         activePlayback,
@@ -276,22 +307,31 @@ class StreamHubViewModel(
     ) { state, playback, favorites, settings, companion ->
         onDnsModeChanged(settings.dnsOverHttpsMode)
         val filters = state.filters
+        val activeProfile = familyProfiles.value.firstOrNull { it.id == settings.activeProfileId }
+            ?: BuiltInFamilyProfiles.DEFAULT
+        val effectiveSettings = if (activeProfile.hideChat) {
+            settings.copy(chatDisplayMode = ChatDisplayMode.HIDDEN)
+        } else {
+            settings
+        }
         val activeCategoryStreams = if (!filters.homeCategory.isNullOrBlank()) filters.categoryStreams else null
         val filtered = filterAndInterleaveStreams(
             streams = activeCategoryStreams ?: state.catalog.liveStreams,
             selectedPlatform = filters.homePlatform,
             selectedCategory = if (activeCategoryStreams != null) null else filters.homeCategory,
             selectedLanguage = filters.homeLanguage,
-        )
+        ).filter { FamilyProfileFilter.isStreamAllowed(it, activeProfile) }
         StreamHubUiState(
             selectedDestination = state.destination,
             selectedHomePlatform = filters.homePlatform,
             selectedHomeLanguage = filters.homeLanguage,
             liveStreams = filtered,
-            favoriteLiveStreams = state.catalog.favoriteLiveStreams,
+            favoriteLiveStreams = state.catalog.favoriteLiveStreams.filter {
+                FamilyProfileFilter.isStreamAllowed(it, activeProfile)
+            },
             favorites = favorites,
             search = state.search,
-            settings = settings,
+            settings = effectiveSettings,
             isRefreshing = state.catalog.isRefreshing || filters.isCategoryLoading,
             catalogError = state.catalog.errorMessage,
             activePlayback = playback,
@@ -481,6 +521,9 @@ class StreamHubViewModel(
         chatJob?.cancel()
         resolveSourcesJob?.cancel()
         vodReplayEngine = null
+        chatHypeDetector.reset()
+        mutableLiveHypeMoments.value = emptyList()
+        mutableVodHypeHeatmap.value = emptyList()
         mutableChannelProfile.value = null
         mutableActiveChatMessages.value = emptyList()
         activePlayback.value = ActivePlaybackState(
@@ -504,44 +547,7 @@ class StreamHubViewModel(
             return
         }
 
-        resolveSourcesJob = viewModelScope.launch {
-            val relaySource = CustomHlsRelayResolver.buildRelayPlaybackSource(
-                rawTemplate = uiState.value.settings.customHlsRelayUrl,
-                platform = channel.platform,
-                channelSlug = channel.canonicalId,
-            )
-            provider.resolvePlaybackSources(channel)
-                .onSuccess { directSources ->
-                    val mergedSources = if (relaySource != null) {
-                        listOf(relaySource) + directSources
-                    } else {
-                        directSources
-                    }
-                    activePlayback.update { currentPlayback ->
-                        if (currentPlayback == null || currentPlayback.channel.compositeKey != channel.compositeKey) {
-                            currentPlayback
-                        } else {
-                            currentPlayback.copy(
-                                isLoading = false,
-                                sources = mergedSources,
-                                errorMessage = null,
-                            )
-                        }
-                    }
-                }
-                .onFailure { err ->
-                    activePlayback.update { currentPlayback ->
-                        if (currentPlayback == null || currentPlayback.channel.compositeKey != channel.compositeKey) {
-                            currentPlayback
-                        } else {
-                            currentPlayback.copy(
-                                isLoading = false,
-                                errorMessage = err.localizedMessage ?: "Не удалось получить поток трансляции",
-                            )
-                        }
-                    }
-                }
-        }
+        resolveSourcesJob = launchChannelSourceResolution(provider, channel)
 
         chatJob = startChatCollection(
             scope = viewModelScope,
@@ -551,7 +557,10 @@ class StreamHubViewModel(
             activePlayback = activePlayback,
             activeChatMessages = mutableActiveChatMessages,
             onHighlightMessage = ::handleChatHighlightMessage,
-            onRelayChatBatch = { batch -> companionController?.relayChatMessages(batch) },
+            onRelayChatBatch = { batch ->
+                companionController?.relayChatMessages(batch)
+                handleIncomingChatBatchForHype(batch)
+            },
         )
     }
 
@@ -569,6 +578,9 @@ class StreamHubViewModel(
         vodChatSyncJob?.cancel()
         vodChatSyncJob = null
         vodReplayEngine = null
+        chatHypeDetector.reset()
+        mutableLiveHypeMoments.value = emptyList()
+        mutableVodHypeHeatmap.value = emptyList()
         lastSavedVodPosMs = 0L
         previousPlayback = null
         mutableHasPreviousChannel.value = false

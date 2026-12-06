@@ -23,6 +23,7 @@ enum class CompanionPlayerAction {
     STATS_TOGGLE,
     AUDIO_BOOST,
     PHONE_OFFLOAD_TOGGLE,
+    PRIVATE_LISTENING_TOGGLE,
     CLOSE_PLAYER,
 }
 
@@ -52,6 +53,7 @@ data class CompanionServerState(
     val qrMatrix: QrCodeMatrix? = null,
     val connectedClients: Int = 0,
     val phoneOffloadEnabled: Boolean = false,
+    val privateListeningEnabled: Boolean = false,
     val lastEventMessage: String? = null,
     val errorMessage: String? = null,
 ) {

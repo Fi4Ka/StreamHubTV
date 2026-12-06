@@ -74,6 +74,8 @@ internal enum class PlayerSubBar {
     NONE,
     QUICK_REACTIONS,
     SECONDARY_PICKER,
+    HYPE_RADAR,
+    TOURNAMENT_CASTS,
 }
 
 internal data class MultistreamStateModel(
@@ -84,6 +86,7 @@ internal data class MultistreamStateModel(
     val syncStepNonce: Int,
     val pendingSyncDeltaMs: Long,
     val onCycleLayoutMode: () -> Unit,
+    val onSelectLayoutMode: (MultistreamLayoutMode) -> Unit,
     val onToggleAudioFocus: () -> Unit,
     val onNudgeSecondarySyncMs: (Long) -> Unit,
     val onAutoSyncPdt: () -> Unit,
@@ -114,6 +117,10 @@ internal data class PlayerControlsModel(
     val activeSubBar: PlayerSubBar,
     val resizeMode: VideoResizeMode,
     val adBreakBehavior: AdBreakBehavior = AdBreakBehavior.DIM_10_PERCENT,
+    val liveHypeMoments: List<HypeMoment> = emptyList(),
+    val vodHypeHeatmap: List<Float> = emptyList(),
+    val spoilerFreeVodMode: Boolean = false,
+    val privateListeningActive: Boolean = false,
     val onActiveSubBarChange: (PlayerSubBar) -> Unit,
     val onCycleResizeMode: () -> Unit,
     val onCycleSleepTimer: () -> Unit,
@@ -143,6 +150,9 @@ data class PlayerRuntimeHooks(
     val activeRaidAlertFlow: StateFlow<RaidAlertInfo?>? = null,
     val interactiveEventPillFlow: StateFlow<String?>? = null,
     val hasPreviousChannelFlow: StateFlow<Boolean>? = null,
+    val liveHypeMomentsFlow: StateFlow<List<HypeMoment>>? = null,
+    val vodHypeHeatmapFlow: StateFlow<List<Float>>? = null,
+    val privateListeningActiveFlow: StateFlow<Boolean>? = null,
     val multistreamCandidates: List<StreamInfo> = emptyList(),
 )
 
@@ -169,6 +179,11 @@ private fun rememberMultistreamUiState(
         pendingSyncDeltaMs = pendingSyncDeltaMs,
         onCycleLayoutMode = {
             layoutMode = MultistreamLayoutMode.entries[(layoutMode.ordinal + 1) % MultistreamLayoutMode.entries.size]
+            if (layoutMode == MultistreamLayoutMode.AUDIO_MIX) primaryAudioFocused = false
+        },
+        onSelectLayoutMode = { targetMode ->
+            layoutMode = targetMode
+            if (targetMode == MultistreamLayoutMode.AUDIO_MIX) primaryAudioFocused = false
         },
         onToggleAudioFocus = { primaryAudioFocused = !primaryAudioFocused },
         onNudgeSecondarySyncMs = { delta ->
@@ -214,6 +229,9 @@ fun PlayerScreen(
     val activeRaidAlert = hooks.activeRaidAlertFlow?.collectAsStateWithLifecycle()?.value
     val interactiveEventPill = hooks.interactiveEventPillFlow?.collectAsStateWithLifecycle()?.value
     val hasPreviousChannel = hooks.hasPreviousChannelFlow?.collectAsStateWithLifecycle()?.value ?: false
+    val liveHypeMoments = hooks.liveHypeMomentsFlow?.collectAsStateWithLifecycle()?.value.orEmpty()
+    val vodHypeHeatmap = hooks.vodHypeHeatmapFlow?.collectAsStateWithLifecycle()?.value.orEmpty()
+    val privateListeningActive = hooks.privateListeningActiveFlow?.collectAsStateWithLifecycle()?.value ?: false
     val multistream = rememberMultistreamUiState(controller, hooks, playerState.programDateTimeMs)
     val afrApplier = remember(context) { context.findActivity()?.window?.let(::AutoFrameRateApplier) }
     var appliedDisplayHz by remember { mutableStateOf<Float?>(null) }
@@ -232,29 +250,16 @@ fun PlayerScreen(
         settings.showClockOverlay, sleepDeadlineEpochMs, quickEmoteCodes, toastMessage,
         activeRaidAlert, interactiveEventPill, hasPreviousChannel, multistream,
         hooks.multistreamCandidates, hooks.httpClient, activeSubBar, resizeMode,
-        settings.adBreakBehavior, { activeSubBar = it },
+        settings.adBreakBehavior, liveHypeMoments, vodHypeHeatmap, settings.spoilerFreeVodMode,
+        privateListeningActive, { activeSubBar = it },
         { resizeMode = VideoResizeMode.entries[(resizeMode.ordinal + 1) % VideoResizeMode.entries.size] },
     ) { sleepDeadlineEpochMs = cycleSleepDeadlineEpochMs(sleepDeadlineEpochMs) }
     val effectiveTunneling = settings.tunneledPlaybackEnabled &&
         multistream.secondaryPlayback == null && settings.audioBoostDb == 0
-    BindMultistreamAudioAndFocus(
-        controller, multistream.secondaryPlayback, multistream.primaryAudioFocused,
-        playerState.isAdBreakActive, settings.adBreakBehavior, controlsVisible, primaryControlFocus,
-    )
-    BindAutoFrameRate(
-        afrApplier, playback.channel.compositeKey, settings.autoFrameRateEnabled,
-        playerState.stats.videoFrameRateRaw,
-    ) { appliedDisplayHz = it }
-    BindPlayerHardwareAndSleep(
-        controller, controlsModel, effectiveTunneling, hooks, sleepDeadlineEpochMs, callbacks,
-    )
-    BindPlayerLifecycle(
-        controller, controlsModel, controlsVisible, lastInteractionNonce,
-        primaryControlFocus, rootFocusRequester,
-    ) { activeSubBar = PlayerSubBar.NONE; controlsVisible = false }
-    BindPlayerBackHandler(
-        activeSubBar, controlsVisible, hasError, primaryControlFocus,
-        { activeSubBar = PlayerSubBar.NONE }, { controlsVisible = false }, callbacks.onClose,
+    BindPlayerSideEffects(
+        controller, controlsModel, effectiveTunneling, hooks, afrApplier, sleepDeadlineEpochMs,
+        controlsVisible, lastInteractionNonce, hasError, primaryControlFocus, rootFocusRequester,
+        callbacks, { appliedDisplayHz = it }, { activeSubBar = PlayerSubBar.NONE }, { controlsVisible = false },
     )
     val isVodOrClip = playback.contentKind != PlaybackContentKind.LIVE
     val onLeftAction = {
@@ -276,6 +281,43 @@ fun PlayerScreen(
     PlayerScreenLayout(
         controller, chat, controlsModel, primaryControlFocus, callbacks,
         { activeSubBar = PlayerSubBar.NONE; controlsVisible = false }, rootModifier,
+    )
+}
+
+@Composable
+@Suppress("LongParameterList")
+private fun BindPlayerSideEffects(
+    controller: StreamPlayerController,
+    controlsModel: PlayerControlsModel,
+    effectiveTunneling: Boolean,
+    hooks: PlayerRuntimeHooks,
+    afrApplier: AutoFrameRateApplier?,
+    sleepDeadlineEpochMs: Long?,
+    controlsVisible: Boolean,
+    lastInteractionNonce: Int,
+    hasError: Boolean,
+    primaryControlFocus: FocusRequester,
+    rootFocusRequester: FocusRequester,
+    callbacks: PlayerScreenCallbacks,
+    onAppliedHzChange: (Float?) -> Unit,
+    onClearSubBar: () -> Unit,
+    onHideControls: () -> Unit,
+) {
+    BindMultistreamAudioAndFocus(
+        controller, controlsModel.multistream, controlsModel.playerState.isAdBreakActive,
+        controlsModel.adBreakBehavior, controlsModel.privateListeningActive, controlsVisible, primaryControlFocus,
+    )
+    BindAutoFrameRate(
+        afrApplier, controlsModel.playback.channel.compositeKey, controlsModel.autoFrameRateEnabled,
+        controlsModel.playerState.stats.videoFrameRateRaw, onAppliedHzChange,
+    )
+    BindPlayerHardwareAndSleep(controller, controlsModel, effectiveTunneling, hooks, sleepDeadlineEpochMs, callbacks)
+    BindPlayerLifecycle(
+        controller, controlsModel, controlsVisible, lastInteractionNonce, primaryControlFocus, rootFocusRequester,
+    ) { onClearSubBar(); onHideControls() }
+    BindPlayerBackHandler(
+        controlsModel.activeSubBar, controlsVisible, hasError, primaryControlFocus,
+        onClearSubBar, onHideControls, callbacks.onClose,
     )
 }
 
@@ -304,27 +346,33 @@ private fun BindPlayerBackHandler(
 @Composable
 private fun BindMultistreamAudioAndFocus(
     controller: StreamPlayerController,
-    secondaryPlayback: ActivePlaybackState?,
-    primaryAudioFocused: Boolean,
+    multistream: MultistreamStateModel,
     isAdBreakActive: Boolean,
     adBreakBehavior: AdBreakBehavior,
+    privateListeningActive: Boolean,
     controlsVisible: Boolean,
     primaryControlFocus: FocusRequester,
 ) {
+    val secondaryPlayback = multistream.secondaryPlayback
+    val primaryFocused = multistream.primaryAudioFocused &&
+        multistream.layoutMode != MultistreamLayoutMode.AUDIO_MIX
     var hadSecondary by remember { mutableStateOf(false) }
-    LaunchedEffect(controller, secondaryPlayback, primaryAudioFocused, isAdBreakActive, adBreakBehavior) {
-        val baseVol = if (secondaryPlayback == null || primaryAudioFocused) 1f else 0f
-        val effectiveVol = if (isAdBreakActive && baseVol > 0f) {
-            when {
-                secondaryPlayback != null && adBreakBehavior != AdBreakBehavior.OFF -> 0f
-                adBreakBehavior == AdBreakBehavior.MUTE -> 0f
-                adBreakBehavior == AdBreakBehavior.DIM_10_PERCENT -> 0.10f
-                else -> baseVol
-            }
-        } else {
-            baseVol
-        }
-        controller.setVolume(effectiveVol)
+    LaunchedEffect(
+        controller,
+        secondaryPlayback,
+        primaryFocused,
+        isAdBreakActive,
+        adBreakBehavior,
+        privateListeningActive,
+    ) {
+        val vol = computePrimaryAudioVolume(
+            hasSecondary = secondaryPlayback != null,
+            primaryFocused = primaryFocused,
+            isAdBreakActive = isAdBreakActive,
+            adBreakBehavior = adBreakBehavior,
+            privateListeningActive = privateListeningActive,
+        )
+        controller.setVolume(vol)
     }
     LaunchedEffect(secondaryPlayback) {
         if (hadSecondary && secondaryPlayback == null && controlsVisible) {
@@ -344,7 +392,9 @@ private fun PlayerScreenLayout(
     onHideControls: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val displayMode = chat.settings.chatDisplayMode
+    val hideSpoilerChat = controlsModel.spoilerFreeVodMode &&
+        controlsModel.playback.contentKind != PlaybackContentKind.LIVE
+    val displayMode = if (hideSpoilerChat) ChatDisplayMode.HIDDEN else chat.settings.chatDisplayMode
     val showPlatformTag = controlsModel.secondaryPlayback != null &&
         controlsModel.multistream.unifiedCrossChatEnabled
     Row(modifier = modifier) {
@@ -585,32 +635,6 @@ private fun PlayerVideoContainer(
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
-    }
-}
-
-@Composable
-private fun PlayerTopCenterBanner(
-    controlsModel: PlayerControlsModel,
-    modifier: Modifier = Modifier,
-) {
-    val raid = controlsModel.activeRaidAlert
-    when {
-        raid != null -> RaidRadarBanner(raid = raid, modifier = modifier)
-        controlsModel.playerState.isAdBreakActive -> {
-            val remSec = controlsModel.playerState.adBreakRemainingSec
-            val timerSuffix = if (remSec > 0) " (~${remSec}с)" else ""
-            val adText = when {
-                controlsModel.secondaryPlayback != null && controlsModel.adBreakBehavior != AdBreakBehavior.OFF ->
-                    "🔇 Рекламная пауза$timerSuffix • звук на 2-м окне"
-                controlsModel.adBreakBehavior == AdBreakBehavior.MUTE ->
-                    "🔇 Рекламная пауза$timerSuffix • звук выключен"
-                controlsModel.adBreakBehavior == AdBreakBehavior.DIM_10_PERCENT ->
-                    "🔉 Рекламная пауза$timerSuffix • громкость 10% • эфир продолжится сам"
-                else -> "📺 Рекламная пауза Twitch$timerSuffix • эфир продолжится автоматически"
-            }
-            PlayerStatusBadge(text = adText, modifier = modifier)
-        }
-        controlsModel.toastMessage != null -> PlayerStatusBadge(text = controlsModel.toastMessage, modifier = modifier)
     }
 }
 
@@ -890,40 +914,22 @@ private fun PlayerControlsOverlay(
             .padding(horizontal = 36.dp, vertical = 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (model.activeSubBar == PlayerSubBar.QUICK_REACTIONS) {
-            QuickReactionBar(
-                emoteCodes = model.quickReactionEmoteCodes,
-                onSendReaction = { reaction ->
-                    callbacks.onSendQuickReaction(reaction)
-                    model.onActiveSubBarChange(PlayerSubBar.NONE)
-                    runCatching { primaryControlFocus.requestFocus() }
-                },
-                onDismiss = {
-                    model.onActiveSubBarChange(PlayerSubBar.NONE)
-                    runCatching { primaryControlFocus.requestFocus() }
-                },
-            )
-        }
-        if (model.activeSubBar == PlayerSubBar.SECONDARY_PICKER) {
-            SecondaryStreamPickerBar(
-                candidates = model.multistreamCandidates,
-                primaryCompositeKey = model.playback.channel.compositeKey,
-                onPick = { stream ->
-                    callbacks.onOpenSecondaryStream(stream)
-                    model.onActiveSubBarChange(PlayerSubBar.NONE)
-                    runCatching { primaryControlFocus.requestFocus() }
-                },
-                onDismiss = {
-                    model.onActiveSubBarChange(PlayerSubBar.NONE)
-                    runCatching { primaryControlFocus.requestFocus() }
-                },
-            )
-        }
-        PlayerChannelHeader(playback = model.playback)
+        PlayerSubBarHost(
+            model = model,
+            controller = controller,
+            primaryControlFocus = primaryControlFocus,
+            callbacks = callbacks,
+        )
+        PlayerChannelHeader(
+            playback = model.playback,
+            spoilerFree = model.spoilerFreeVodMode && model.playback.contentKind != PlaybackContentKind.LIVE,
+        )
         if (model.playback.contentKind != PlaybackContentKind.LIVE) {
             VodSeekProgressBar(
                 positionMs = model.playerState.currentPositionMs,
                 durationMs = model.playerState.durationMs,
+                heatmapBuckets = model.vodHypeHeatmap,
+                spoilerFree = model.spoilerFreeVodMode,
             )
         }
         PlayerHudButtonsRow(
@@ -931,22 +937,9 @@ private fun PlayerControlsOverlay(
             primaryControlFocus = primaryControlFocus,
             controller = controller,
             callbacks = callbacks,
-            onToggleQuickReactions = {
+            onToggleSubBar = { target ->
                 model.onActiveSubBarChange(
-                    if (model.activeSubBar == PlayerSubBar.QUICK_REACTIONS) {
-                        PlayerSubBar.NONE
-                    } else {
-                        PlayerSubBar.QUICK_REACTIONS
-                    },
-                )
-            },
-            onToggleSecondaryPicker = {
-                model.onActiveSubBarChange(
-                    if (model.activeSubBar == PlayerSubBar.SECONDARY_PICKER) {
-                        PlayerSubBar.NONE
-                    } else {
-                        PlayerSubBar.SECONDARY_PICKER
-                    },
+                    if (model.activeSubBar == target) PlayerSubBar.NONE else target,
                 )
             },
             onHideControls = onHideControls,

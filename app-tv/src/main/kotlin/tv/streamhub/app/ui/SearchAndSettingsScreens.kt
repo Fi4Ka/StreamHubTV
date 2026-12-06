@@ -378,6 +378,8 @@ internal data class SettingsCallbacks(
     val onCycleDnsMode: () -> Unit,
     val onCycleAdBreakBehavior: () -> Unit = {},
     val onClearCustomHlsRelay: () -> Unit = {},
+    val onToggleSpoilerFreeVod: () -> Unit = {},
+    val onCycleFamilyProfile: () -> Unit = {},
     val onToggleCompanionServer: () -> Unit,
     val onCheckOtaUpdate: () -> Unit,
     val onDownloadOtaUpdate: (OtaReleaseInfo) -> Unit,
@@ -439,6 +441,25 @@ private fun androidx.compose.foundation.lazy.LazyListScope.settingsOptionItems(
     chatAndEmoteSettingItems(settings = settings, callbacks = callbacks)
     playerAndSystemSettingItems(settings = settings, callbacks = callbacks)
     networkAndAdSettingItems(settings = settings, callbacks = callbacks)
+    item {
+        SettingActionCard(
+            title = "Анти-спойлер для записей турниров (VOD)",
+            value = if (settings.spoilerFreeVodMode) "Включён (счёт, превью и длина скрыты)" else "Выключен",
+            onClick = callbacks.onToggleSpoilerFreeVod,
+        )
+    }
+    item {
+        val profileLabel = when (settings.activeProfileId) {
+            "kids" -> "🧒 Детский (без чата и 18+/казино)"
+            "esports" -> "🏆 Киберспорт (отдельное избранное)"
+            else -> "👤 Основной"
+        }
+        SettingActionCard(
+            title = "Локальный профиль семьи (без аккаунта)",
+            value = profileLabel,
+            onClick = callbacks.onCycleFamilyProfile,
+        )
+    }
 }
 
 private fun androidx.compose.foundation.lazy.LazyListScope.chatAndEmoteSettingItems(

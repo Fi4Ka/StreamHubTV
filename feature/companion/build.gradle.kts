@@ -25,6 +25,7 @@ android {
 dependencies {
     api(project(":core:domain"))
     implementation(project(":core:network"))
+    implementation(libs.okhttp)
     implementation(libs.ktor.server.core)
     implementation(libs.ktor.server.cio)
     implementation(libs.ktor.server.websockets)

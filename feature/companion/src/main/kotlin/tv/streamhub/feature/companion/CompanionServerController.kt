@@ -29,12 +29,15 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import okhttp3.OkHttpClient
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.ChatMessage
 import tv.streamhub.core.domain.model.PlatformAuthToken
+import tv.streamhub.core.domain.model.PlaybackSource
 import tv.streamhub.core.domain.repository.AuthTokenRepository
 import tv.streamhub.core.domain.repository.FavoritesRepository
 import tv.streamhub.core.domain.repository.SettingsRepository
+import tv.streamhub.core.network.NetworkClientFactory
 
 private typealias ChatSenderHandler = suspend (Channel, String, PlatformAuthToken) -> Result<Unit>
 
@@ -49,6 +52,7 @@ class CompanionServerController(
     private val resolveLocalIpAddress: () -> String? = ::detectLocalIpv4Address,
     private val port: Int = CompanionServerState.DEFAULT_PORT,
     private val clockMs: () -> Long = System::currentTimeMillis,
+    private val httpClient: OkHttpClient = NetworkClientFactory.createOkHttpClient(),
 ) {
     private val lock = Any()
     private val secureRandom = SecureRandom()
@@ -57,6 +61,7 @@ class CompanionServerController(
     private val activePin = AtomicReference("")
     private val activeLanIp = AtomicReference<String?>(null)
     private val activeChannelRef = AtomicReference<CompanionActiveChannel?>(null)
+    private val activePlaybackSourceRef = AtomicReference<PlaybackSource?>(null)
     private val chatSenderRef = AtomicReference<ChatSenderHandler> { channel, _, _ ->
         Result.failure(
             UnsupportedOperationException("Отправка чата не настроена для ${channel.platform.displayName}"),
@@ -90,9 +95,27 @@ class CompanionServerController(
 
     fun setActiveChannel(active: CompanionActiveChannel?) {
         val previous = activeChannelRef.getAndSet(active)
+        if (active == null) {
+            activePlaybackSourceRef.set(null)
+            mutableState.update { it.copy(privateListeningEnabled = false) }
+        }
         if (previous != active) {
             notifyStateChanged()
         }
+    }
+
+    fun setActivePlaybackSource(source: PlaybackSource?) {
+        activePlaybackSourceRef.set(source)
+    }
+
+    fun togglePrivateListening(): Boolean {
+        var nextState = false
+        mutableState.update { current ->
+            nextState = !current.privateListeningEnabled && activePlaybackSourceRef.get() != null
+            current.copy(privateListeningEnabled = nextState)
+        }
+        notifyStateChanged()
+        return nextState
     }
 
     private val chatRelayJson = Json { encodeDefaults = true }
@@ -242,6 +265,10 @@ class CompanionServerController(
                 },
                 channelEmotesProvider = { channelEmotesRef.get().invoke() },
                 diagnosticsProvider = { diagnosticsRef.get().invoke() },
+                httpClient = httpClient,
+                activePlaybackSourceProvider = activePlaybackSourceRef::get,
+                privateListeningEnabledProvider = { mutableState.value.privateListeningEnabled },
+                onTogglePrivateListening = ::togglePrivateListening,
             )
         }
         return engineScope.embeddedServer(
@@ -263,6 +290,7 @@ class CompanionServerController(
             engineJob = null
             activePin.set("")
             activeLanIp.set(null)
+            activePlaybackSourceRef.set(null)
             mutableState.value = CompanionServerState(isRunning = false, port = port)
             controllerScope.launch {
                 wsHub.closeAll("Companion server stopped")
