@@ -1,11 +1,15 @@
 package tv.streamhub.core.storage.db
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 import tv.streamhub.core.domain.model.FavoriteChannel
 import tv.streamhub.core.domain.model.Platform
 
-@Entity(tableName = "favorite_channels")
+@Entity(
+    tableName = "favorite_channels",
+    indices = [Index(value = ["addedAtEpochMs"])],
+)
 data class FavoriteChannelEntity(
     @PrimaryKey val compositeKey: String,
     val platform: String,

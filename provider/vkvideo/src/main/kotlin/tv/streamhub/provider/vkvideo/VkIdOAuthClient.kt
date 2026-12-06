@@ -88,7 +88,34 @@ class VkIdOAuthClient(
             parsed.copy(
                 username = userInfo?.displayName?.ifBlank { parsed.username } ?: parsed.username,
                 userId = userInfo?.userId?.ifBlank { parsed.userId } ?: parsed.userId,
+                deviceId = deviceId.trim(),
             )
+        }
+    }.onFailure { if (it is CancellationException) throw it }
+
+    suspend fun refreshToken(
+        refreshToken: String,
+        clientId: String,
+        deviceId: String,
+        state: String = "refresh_${System.currentTimeMillis()}",
+    ): Result<PlatformAuthToken> = runCatching {
+        withContext(ioDispatcher) {
+            val form = FormBody.Builder()
+                .add("grant_type", "refresh_token")
+                .add("client_id", clientId.trim())
+                .add("refresh_token", refreshToken.trim())
+                .add("device_id", deviceId.trim())
+                .add("state", state.trim())
+                .build()
+            val req = Request.Builder()
+                .url("${vkIdBaseUrl.trimEnd('/')}/oauth2/auth")
+                .header("Accept", "application/json")
+                .post(form)
+                .build()
+            val body = executeForBody(req, "VK ID OAuth token refresh")
+            val parsed = parseVkIdTokenResponse(json, body, clientId.trim())
+                ?: throw IOException("Некорректный ответ обновления токена VK ID")
+            parsed.copy(deviceId = deviceId.trim())
         }
     }.onFailure { if (it is CancellationException) throw it }
 

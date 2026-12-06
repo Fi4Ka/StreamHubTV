@@ -235,14 +235,11 @@ private class VkChatMessageMapper(private val json: Json) {
             val imageUrl = dto.smallUrl.ifBlank { dto.mediumUrl }.ifBlank { dto.largeUrl }.trim()
             val title = dto.name.ifBlank { dto.title }.trim()
             val id = dto.id.ifBlank { title }.trim()
-            if (id.isNotEmpty() && imageUrl.isNotEmpty()) {
-                seen.putIfAbsent(
-                    id,
-                    ChatBadge(
-                        id = id,
-                        title = title.ifBlank { id },
-                        imageUrl = imageUrl,
-                    ),
+            if (id.isNotEmpty() && imageUrl.isNotEmpty() && id !in seen) {
+                seen[id] = ChatBadge(
+                    id = id,
+                    title = title.ifBlank { id },
+                    imageUrl = imageUrl,
                 )
             }
         }

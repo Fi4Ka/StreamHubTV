@@ -62,11 +62,8 @@ class MainActivity : ComponentActivity() {
                                     vodProgressRepository = container.vodProgressRepository,
                                     familyProfileRepository = container.familyProfileRepository,
                                     twitchAuthClient = container.twitchAuthClient,
-                                    onDnsModeChanged = { mode ->
-                                        if (container.dynamicDohDns.setMode(mode)) {
-                                            container.sharedHttpClient.connectionPool.evictAll()
-                                        }
-                                    },
+                                    authTokenRefresher = container.authTokenRefresher,
+                                    onActiveProfileChanged = container::setActiveProfileIdSync,
                                     onClearTvEmoteCache = container.chatEmoteImageLoaders::clearMemoryCache,
                                     onPublishHomeChannel = container.tvHomeChannelPublisher::publishLiveFavorites,
                                 ) as T

@@ -2,12 +2,16 @@ package tv.streamhub.core.storage.db
 
 import androidx.room.Dao
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
 
-@Entity(tableName = "vod_progress")
+@Entity(
+    tableName = "vod_progress",
+    indices = [Index(value = ["updatedAtEpochMs"])],
+)
 data class VodProgressEntity(
     @PrimaryKey
     val vodKey: String,

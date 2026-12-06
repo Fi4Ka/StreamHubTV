@@ -70,6 +70,7 @@ class CompanionServerController(
     private val channelEmotesRef = AtomicReference<() -> List<CompanionEmoteOption>> { emptyList() }
     private val diagnosticsRef = AtomicReference<() -> String> { "{}" }
     private val pkceBridgeRef = AtomicReference(CompanionPkceBridge())
+    private val privateListeningProxy = PrivateListeningProxyRegistry()
     private var server: EmbeddedServer<*, *>? = null
     private var engineJob: Job? = null
     private var idleStopJob: Job? = null
@@ -96,6 +97,11 @@ class CompanionServerController(
 
     fun setActiveChannel(active: CompanionActiveChannel?) {
         val previous = activeChannelRef.getAndSet(active)
+        if (active == null || previous?.channel?.id != active.channel.id ||
+            previous.channel.platform != active.channel.platform
+        ) {
+            privateListeningProxy.clear()
+        }
         if (active == null) {
             activePlaybackSourceRef.set(null)
             mutableState.update { it.copy(privateListeningEnabled = false) }
@@ -106,7 +112,10 @@ class CompanionServerController(
     }
 
     fun setActivePlaybackSource(source: PlaybackSource?) {
-        activePlaybackSourceRef.set(source)
+        val prev = activePlaybackSourceRef.getAndSet(source)
+        if (prev?.url != source?.url) {
+            privateListeningProxy.clear()
+        }
     }
 
     fun togglePrivateListening(): Boolean {
@@ -194,6 +203,7 @@ class CompanionServerController(
 
             val pin = generateSessionPin()
             val displayUrl = "http://$ipAddress:$port"
+            CompanionRequestSecurity.invalidateLocalIpCache()
             activePin.set(pin)
             activeLanIp.set(ipAddress)
 
@@ -249,6 +259,7 @@ class CompanionServerController(
         val engineScope = CoroutineScope(job + Dispatchers.IO + silentHandler)
         val moduleFn = CompanionModuleFunction { app ->
             app.attributes.put(CompanionWsHubAttrKey, wsHub)
+            app.attributes.put(CompanionPrivateListeningProxyAttrKey, privateListeningProxy)
             app.configureCompanionRouting(
                 favoritesRepository = favoritesRepository,
                 settingsRepository = settingsRepository,
@@ -274,7 +285,22 @@ class CompanionServerController(
                 activePlaybackSourceProvider = activePlaybackSourceRef::get,
                 privateListeningEnabledProvider = { mutableState.value.privateListeningEnabled },
                 onTogglePrivateListening = ::togglePrivateListening,
-                pkceBridge = pkceBridgeRef.get(),
+                pkceBridge = CompanionPkceBridge(
+                    buildAuthorizeUrl = { platform, clientId, redirectUri, state, codeChallenge ->
+                        pkceBridgeRef.get().buildAuthorizeUrl(platform, clientId, redirectUri, state, codeChallenge)
+                    },
+                    completeAuthorization = { platform, clientId, code, deviceId, redirectUri, codeVerifier, state ->
+                        pkceBridgeRef.get().completeAuthorization(
+                            platform,
+                            clientId,
+                            code,
+                            deviceId,
+                            redirectUri,
+                            codeVerifier,
+                            state,
+                        )
+                    },
+                ),
             )
         }
         return engineScope.embeddedServer(
@@ -297,6 +323,7 @@ class CompanionServerController(
             activePin.set("")
             activeLanIp.set(null)
             activePlaybackSourceRef.set(null)
+            privateListeningProxy.clear()
             mutableState.value = CompanionServerState(isRunning = false, port = port)
             controllerScope.launch {
                 wsHub.closeAll("Companion server stopped")

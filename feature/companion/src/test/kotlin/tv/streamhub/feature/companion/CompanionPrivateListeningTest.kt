@@ -39,6 +39,18 @@ class CompanionPrivateListeningTest {
 
         assertNull(registry.resolve("unknown_key"))
         assertNull(registry.register("http://192.168.1.1/secret", emptyMap()))
+        assertNull(registry.register("https://127.0.0.1:8765/api/state", emptyMap()))
+        assertNull(registry.register("https://192.168.1.1/admin", emptyMap()))
+        assertNull(registry.register("https://169.254.169.254/latest/meta-data", emptyMap()))
+        assertNull(registry.register("https://localhost/secret", emptyMap()))
+
+        val crossOriginKey = registry.register(
+            url = "https://other-cdn.example.net/seg.ts",
+            headers = mapOf("Authorization" to "Bearer secret"),
+            originHost = "cdn.example.com",
+        )
+        assertNotNull(crossOriginKey)
+        assertTrue(registry.resolve(crossOriginKey)?.headers?.isEmpty() == true)
     }
 
     private fun assertEquals(expected: String, actual: String?) {

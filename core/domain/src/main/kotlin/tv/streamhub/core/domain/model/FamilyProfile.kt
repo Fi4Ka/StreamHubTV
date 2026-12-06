@@ -71,8 +71,11 @@ object FamilyProfileFilter {
         "алкострим",
     )
 
-    fun isStreamAllowed(stream: StreamInfo, profile: FamilyProfile): Boolean {
-        val categoryLower = stream.categoryName.trim().lowercase()
+    fun isStreamAllowed(stream: StreamInfo, profile: FamilyProfile): Boolean =
+        isTextAllowed(title = stream.title, categoryName = stream.categoryName, profile = profile)
+
+    fun isTextAllowed(title: String, categoryName: String, profile: FamilyProfile): Boolean {
+        val categoryLower = categoryName.trim().lowercase()
         val blockedCategoryHit = profile.blockedCategories.any { blocked ->
             val needle = blocked.trim().lowercase()
             needle.isNotEmpty() && (categoryLower == needle || categoryLower.contains(needle))
@@ -80,7 +83,7 @@ object FamilyProfileFilter {
         if (blockedCategoryHit) return false
         if (!profile.isKidSafe) return true
 
-        val titleLower = stream.title.lowercase()
+        val titleLower = title.lowercase()
         return KID_BLOCKED_TITLE_KEYWORDS.none { keyword -> keyword in titleLower || keyword in categoryLower }
     }
 }

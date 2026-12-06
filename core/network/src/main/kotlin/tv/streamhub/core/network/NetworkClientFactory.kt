@@ -6,11 +6,12 @@ import okhttp3.CookieJar
 import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
-class InMemoryCookieJar : CookieJar {
-    private val store = ConcurrentHashMap<String, List<Cookie>>()
+class InMemoryCookieJar(
+    private val maxHosts: Int = MAX_COOKIE_HOSTS,
+) : CookieJar {
+    private val store = LinkedHashMap<String, List<Cookie>>()
 
     override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
         if (cookies.isEmpty()) return
@@ -31,6 +32,9 @@ class InMemoryCookieJar : CookieJar {
             if (active.isEmpty()) {
                 store.remove(url.host)
             } else {
+                if (url.host !in store && store.size >= maxHosts) {
+                    store.keys.firstOrNull()?.let { store.remove(it) }
+                }
                 store[url.host] = active.values.toList()
             }
         }
@@ -38,28 +42,32 @@ class InMemoryCookieJar : CookieJar {
 
     override fun loadForRequest(url: HttpUrl): List<Cookie> {
         val now = System.currentTimeMillis()
-        val matched = mutableListOf<Cookie>()
-        val expiredHosts = mutableListOf<String>()
-        for ((host, hostCookies) in store) {
-            val valid = hostCookies.filter { it.expiresAt >= now }
-            if (valid.isEmpty()) {
-                expiredHosts += host
-            } else {
-                updateHostStoreIfPruned(host, hostCookies, valid)
-                valid.filterTo(matched) { it.matches(url) }
+        synchronized(store) {
+            val matched = mutableListOf<Cookie>()
+            val expiredHosts = mutableListOf<String>()
+            val updated = mutableListOf<Pair<String, List<Cookie>>>()
+            for ((host, hostCookies) in store) {
+                val valid = hostCookies.filter { it.expiresAt >= now }
+                if (valid.isEmpty()) {
+                    expiredHosts += host
+                } else {
+                    if (valid.size != hostCookies.size) {
+                        updated += host to valid
+                    }
+                    valid.filterTo(matched) { it.matches(url) }
+                }
             }
-        }
-        expiredHosts.forEach { store.remove(it) }
-        return matched
-    }
-
-    private fun updateHostStoreIfPruned(host: String, original: List<Cookie>, valid: List<Cookie>) {
-        if (valid.size != original.size) {
-            store[host] = valid
+            expiredHosts.forEach { store.remove(it) }
+            updated.forEach { (host, valid) -> store[host] = valid }
+            return matched
         }
     }
 
     private fun cookieKey(cookie: Cookie): String = "${cookie.domain}|${cookie.path}|${cookie.name}"
+
+    companion object {
+        private const val MAX_COOKIE_HOSTS = 64
+    }
 }
 
 object NetworkClientFactory {

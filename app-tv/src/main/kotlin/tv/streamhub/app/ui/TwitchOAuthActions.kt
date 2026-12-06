@@ -103,7 +103,8 @@ fun StreamHubViewModel.importTwitchFollowedChannels() {
             mutableTwitchOAuthState.value = TwitchOAuthUiState.Error("Сначала войдите в Twitch")
             return@launch
         }
-        val activeToken = refreshTwitchTokenIfNeeded(authClient, tokenRepo, saved)
+        val activeToken = authTokenRefresher?.refreshIfNeeded(saved)
+            ?: refreshTwitchTokenIfNeeded(authClient, tokenRepo, saved)
         val validated = authClient.validateToken(activeToken.token).getOrElse { err ->
             mutableTwitchOAuthState.value = TwitchOAuthUiState.Error(err.message ?: "Токен устарел — войдите заново")
             return@launch

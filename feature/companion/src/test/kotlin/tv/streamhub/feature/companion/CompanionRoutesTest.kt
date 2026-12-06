@@ -73,7 +73,7 @@ class CompanionRoutesTest {
             client.get("/api/state") { header("X-Companion-Pin", harness.pin) }.status,
         )
         assertEquals(
-            HttpStatusCode.OK,
+            HttpStatusCode.Unauthorized,
             client.get("/api/state?pin=${harness.pin}").status,
         )
     }
@@ -274,7 +274,7 @@ class CompanionRoutesTest {
         assertTrue(twitchStatus.getValue("configured").jsonPrimitive.boolean)
         assertEquals("tv_viewer", twitchStatus.getValue("username").jsonPrimitive.content)
 
-        val backupRes = client.get("/api/backup?pin=${harness.pin}")
+        val backupRes = client.get("/api/backup") { header("X-Companion-Pin", harness.pin) }
         assertEquals(HttpStatusCode.OK, backupRes.status)
         assertTrue(
             backupRes.headers[HttpHeaders.ContentDisposition].orEmpty()

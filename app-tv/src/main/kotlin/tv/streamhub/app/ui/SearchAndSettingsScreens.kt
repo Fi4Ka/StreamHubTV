@@ -445,14 +445,14 @@ private fun androidx.compose.foundation.lazy.LazyListScope.settingsOptionItems(
     chatAndEmoteSettingItems(settings = settings, callbacks = callbacks)
     playerAndSystemSettingItems(settings = settings, callbacks = callbacks)
     networkAndAdSettingItems(settings = settings, callbacks = callbacks)
-    item {
+    item(key = "set_spoiler_free", contentType = "setting_item") {
         SettingActionCard(
             title = "Анти-спойлер для записей турниров (VOD)",
             value = if (settings.spoilerFreeVodMode) "Включён (счёт, превью и длина скрыты)" else "Выключен",
             onClick = callbacks.onToggleSpoilerFreeVod,
         )
     }
-    item {
+    item(key = "set_family_profile", contentType = "setting_item") {
         val profileLabel = when (settings.activeProfileId) {
             "kids" -> "🧒 Детский (без чата и 18+/казино)"
             "esports" -> "🏆 Киберспорт (отдельное избранное)"
@@ -470,7 +470,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.chatAndEmoteSettingIt
     settings: AppSettings,
     callbacks: SettingsCallbacks,
 ) {
-    item {
+    item(key = "set_emote_mode", contentType = "setting_item") {
         SettingActionCard(
             title = "Режим смайлов 7TV / BTTV / FFZ",
             value = when (settings.emotePerformanceMode) {
@@ -481,7 +481,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.chatAndEmoteSettingIt
             onClick = callbacks.onCycleEmoteMode,
         )
     }
-    item {
+    item(key = "set_chat_mode", contentType = "setting_item") {
         SettingActionCard(
             title = "Режим отображения чата",
             value = when (settings.chatDisplayMode) {
@@ -492,28 +492,28 @@ private fun androidx.compose.foundation.lazy.LazyListScope.chatAndEmoteSettingIt
             onClick = callbacks.onCycleChatDisplayMode,
         )
     }
-    item {
+    item(key = "set_chat_opacity", contentType = "setting_item") {
         SettingActionCard(
             title = "Прозрачность чата",
             value = "${(settings.chatOverlayOpacity * 100).toInt()}%",
             onClick = callbacks.onCycleChatOpacity,
         )
     }
-    item {
+    item(key = "set_chat_font", contentType = "setting_item") {
         SettingActionCard(
             title = "Размер шрифта чата",
             value = "${(settings.chatFontScale * 100).toInt()}%",
             onClick = callbacks.onCycleChatFontScale,
         )
     }
-    item {
+    item(key = "set_hide_bots", contentType = "setting_item") {
         SettingActionCard(
             title = "Скрывать ботов в чате (Nightbot / StreamElements)",
             value = if (settings.hideChatBots) "Включено" else "Выключено",
             onClick = callbacks.onToggleHideChatBots,
         )
     }
-    item {
+    item(key = "set_hide_cmds", contentType = "setting_item") {
         SettingActionCard(
             title = "Скрывать !команды в чате",
             value = if (settings.hideChatCommands) "Включено" else "Выключено",
@@ -526,7 +526,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.playerAndSystemSettin
     settings: AppSettings,
     callbacks: SettingsCallbacks,
 ) {
-    item {
+    item(key = "set_buffer_profile", contentType = "setting_item") {
         SettingActionCard(
             title = "Профиль буфера ExoPlayer (Media3)",
             value = when (settings.bufferProfile) {
@@ -537,35 +537,35 @@ private fun androidx.compose.foundation.lazy.LazyListScope.playerAndSystemSettin
             onClick = callbacks.onCycleBufferProfile,
         )
     }
-    item {
+    item(key = "set_stats_nerds", contentType = "setting_item") {
         SettingActionCard(
             title = "Статистика кадров (Stats for Nerds)",
             value = if (settings.showStatsForNerds) "Включена" else "Выключена",
             onClick = callbacks.onToggleStatsForNerds,
         )
     }
-    item {
+    item(key = "set_afr", contentType = "setting_item") {
         SettingActionCard(
             title = "Автофреймрейт (AFR)",
             value = if (settings.autoFrameRateEnabled) "Включён (подстройка Гц ТВ)" else "Выключен",
             onClick = callbacks.onToggleAutoFrameRate,
         )
     }
-    item {
+    item(key = "set_audio_boost", contentType = "setting_item") {
         SettingActionCard(
             title = "Усиление громкости (LoudnessEnhancer)",
             value = if (settings.audioBoostDb > 0) "+${settings.audioBoostDb} дБ" else "Выключено (0 дБ)",
             onClick = callbacks.onCycleAudioBoost,
         )
     }
-    item {
+    item(key = "set_tunneled", contentType = "setting_item") {
         SettingActionCard(
             title = "Туннельный вывод видео (Tunneled Playback)",
             value = if (settings.tunneledPlaybackEnabled) "Включён (экономия CPU / 4K)" else "Выключен (совместимость)",
             onClick = callbacks.onToggleTunneledPlayback,
         )
     }
-    item {
+    item(key = "set_clock_overlay", contentType = "setting_item") {
         SettingActionCard(
             title = "Часы поверх видеоплеера",
             value = if (settings.showClockOverlay) "Включены" else "Выключены",
@@ -578,7 +578,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.networkAndAdSettingIt
     settings: AppSettings,
     callbacks: SettingsCallbacks,
 ) {
-    item {
+    item(key = "set_doh", contentType = "setting_item") {
         SettingActionCard(
             title = "DNS-over-HTTPS (DoH)",
             value = when (settings.dnsOverHttpsMode) {
@@ -589,7 +589,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.networkAndAdSettingIt
             onClick = callbacks.onCycleDnsMode,
         )
     }
-    item {
+    item(key = "set_ad_break", contentType = "setting_item") {
         SettingActionCard(
             title = "Рекламные паузы в HLS (Auto-Mute / 2-е окно)",
             value = when (settings.adBreakBehavior) {
@@ -600,7 +600,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.networkAndAdSettingIt
             onClick = callbacks.onCycleAdBreakBehavior,
         )
     }
-    item {
+    item(key = "set_hls_relay", contentType = "setting_item") {
         val relayLabel = settings.customHlsRelayUrl.trim().takeIf { it.isNotEmpty() }
             ?.let { "Активен (OK = сбросить): ${it.take(36)}" }
             ?: "Выключен (настраивается в QR-Компаньоне)"

@@ -65,18 +65,13 @@ object AdBreakDetector {
     }
 
     fun inspectPlaylistLines(lines: List<String>, wasAdActive: Boolean): AdBreakSignal? {
-        var foundStart: AdBreakSignal.Started? = null
-        var foundEnd = false
+        var lastSignal: AdBreakSignal? = null
         for (line in lines) {
-            when (val sig = inspectRawText(line)) {
-                is AdBreakSignal.Started -> foundStart = sig
-                AdBreakSignal.Ended -> foundEnd = true
-                null -> Unit
-            }
+            inspectRawText(line)?.let { lastSignal = it }
         }
         return when {
-            foundStart != null -> foundStart
-            foundEnd || wasAdActive -> AdBreakSignal.Ended
+            lastSignal != null -> lastSignal
+            wasAdActive -> AdBreakSignal.Ended
             else -> null
         }
     }

@@ -6,6 +6,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.withContext
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.ClipInfo
 import tv.streamhub.core.domain.model.PlaybackContentKind
@@ -81,10 +82,11 @@ fun StreamHubViewModel.openVod(vod: VodInfo) {
         provider.fetchVodChatChunk(vod, offsetSec, cursor)
     }
     lastSavedVodPosMs = 0L
+    lastVodHeatmapBufferVersion = -1L
     viewModelScope.launch {
         runCatching { emoteRegistry.loadChannelEmotes(vod.channel) }
     }
-    viewModelScope.launch {
+    resolveSourcesJob = viewModelScope.launch {
         val savedPos = runCatching {
             vodProgressRepository?.getProgress(vod.compositeKey)
         }.getOrNull()?.let { progress ->
@@ -158,17 +160,22 @@ fun StreamHubViewModel.onVodPositionTick(positionMs: Long, durationMs: Long) {
     if (playback.contentKind != PlaybackContentKind.VOD) return
     val vod = playback.vodInfo ?: return
     val engine = vodReplayEngine
-    if (engine != null) {
-        vodChatSyncJob?.cancel()
+    if (engine != null && vodChatSyncJob?.isActive != true) {
         vodChatSyncJob = viewModelScope.launch {
             val visible = engine.syncToPositionMs(positionMs)
-            val heatmap = VodHypeHeatmapBuilder.build(
-                messages = engine.snapshotBufferedMessages(),
-                durationMs = durationMs,
-            )
+            val version = engine.bufferVersion
+            val heatmap = if (version != lastVodHeatmapBufferVersion) {
+                lastVodHeatmapBufferVersion = version
+                val snapshot = engine.snapshotBufferedMessages()
+                withContext(Dispatchers.Default) {
+                    VodHypeHeatmapBuilder.build(messages = snapshot, durationMs = durationMs)
+                }
+            } else {
+                null
+            }
             if (activePlayback.value?.vodInfo?.compositeKey == vod.compositeKey) {
                 mutableActiveChatMessages.value = visible
-                if (heatmap.isNotEmpty()) {
+                if (heatmap != null && heatmap.isNotEmpty()) {
                     mutableVodHypeHeatmap.value = heatmap
                 }
             }

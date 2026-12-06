@@ -71,11 +71,15 @@ object CompanionBackupCodec {
         }
         var appliedSettings = sanitizedSettings
         settingsRepository.updateSettings { current ->
-            // Preserve device-local network/hardware flags (DoH, tunneling, custom relay) on backup import (S9)
+            // Preserve device-local network/hardware/auth/profile fields on backup import (S5/S9)
             sanitizedSettings.copy(
                 dnsOverHttpsMode = current.dnsOverHttpsMode,
                 tunneledPlaybackEnabled = current.tunneledPlaybackEnabled,
                 customHlsRelayUrl = current.customHlsRelayUrl,
+                twitchOAuthClientId = current.twitchOAuthClientId,
+                kickOAuthClientId = current.kickOAuthClientId,
+                vkIdOAuthClientId = current.vkIdOAuthClientId,
+                activeProfileId = current.activeProfileId,
             ).also { appliedSettings = it }
         }
         return backup.copy(

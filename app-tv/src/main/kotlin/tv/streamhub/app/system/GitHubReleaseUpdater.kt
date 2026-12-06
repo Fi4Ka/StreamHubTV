@@ -310,7 +310,7 @@ class GitHubReleaseUpdater(
         private const val OTA_APK_FILENAME = "streamhub-update.apk"
         private const val DOWNLOAD_CHUNK_BYTES = 16 * 1024
         private const val MAX_RELEASE_NOTES_CHARS = 240
-        private const val UPDATER_USER_AGENT = "StreamHubTV-Updater/0.9.1"
+        private const val UPDATER_USER_AGENT = "StreamHubTV-Updater/1.2.2"
 
         fun verifyApkSignatureMatchesApp(context: Context, apkFile: File): Boolean {
             if (!apkFile.isFile) return false

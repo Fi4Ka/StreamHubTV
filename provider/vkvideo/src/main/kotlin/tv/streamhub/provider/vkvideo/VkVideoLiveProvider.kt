@@ -319,7 +319,7 @@ class VkVideoLiveProvider(
         private const val MAX_LIMIT = 50
         private const val MAX_CONCURRENT_CHANNEL_CHECKS = 5
         private const val USER_AGENT =
-            "Mozilla/5.0 (Linux; Android 14; Android TV) AppleWebKit/537.36 StreamHubTV/0.6"
+            "Mozilla/5.0 (Linux; Android 14; Android TV) AppleWebKit/537.36 StreamHubTV/1.2.2"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     }
 }

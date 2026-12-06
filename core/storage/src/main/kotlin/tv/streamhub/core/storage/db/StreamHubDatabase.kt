@@ -15,7 +15,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         FamilyProfileEntity::class,
         ProfileFavoriteEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = true,
 )
 abstract class StreamHubDatabase : RoomDatabase() {
@@ -108,12 +108,33 @@ abstract class StreamHubDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_profile_favorites_profileId_addedAtEpochMs` " +
+                        "ON `profile_favorites` (`profileId`, `addedAtEpochMs`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_watch_history_lastWatchedAtEpochMs` " +
+                        "ON `watch_history` (`lastWatchedAtEpochMs`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_favorite_channels_addedAtEpochMs` " +
+                        "ON `favorite_channels` (`addedAtEpochMs`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_vod_progress_updatedAtEpochMs` " +
+                        "ON `vod_progress` (`updatedAtEpochMs`)",
+                )
+            }
+        }
+
         fun create(context: Context): StreamHubDatabase = Room.databaseBuilder(
             context.applicationContext,
             StreamHubDatabase::class.java,
             DATABASE_NAME,
         )
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
             .build()
     }
 }

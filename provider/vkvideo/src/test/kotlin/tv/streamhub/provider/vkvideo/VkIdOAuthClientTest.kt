@@ -75,6 +75,15 @@ class VkIdOAuthClientTest {
             assertEquals("vk_tok_1", token.token)
             assertEquals("Иван Стример", token.username)
             assertEquals("777", token.userId)
+            assertEquals("dev_123", token.deviceId)
+
+            val refreshed = client.refreshToken(
+                refreshToken = "vk_ref_1",
+                clientId = "51999999",
+                deviceId = "dev_123",
+            ).getOrThrow()
+            assertEquals("vk_tok_1", refreshed.token)
+            assertEquals("dev_123", refreshed.deviceId)
 
             val subs = client.fetchFollowedChannels("vk_tok_1").getOrThrow()
             assertEquals(1, subs.size)

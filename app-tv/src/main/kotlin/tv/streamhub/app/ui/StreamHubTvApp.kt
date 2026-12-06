@@ -80,7 +80,8 @@ fun StreamHubTvApp(
             viewModel = viewModel,
             chatImageLoaders = chatImageLoaders,
             httpClient = httpClient,
-            highlightNickname = configuredNicknames[activePlayback.channel.platform],
+            highlightNickname = configuredNicknames[activePlayback.channel.platform]
+                ?.takeUnless { it == StreamHubViewModel.CONNECTED_NO_USERNAME_LABEL },
             modifier = modifier,
         )
         return
@@ -126,17 +127,26 @@ private fun ActivePlayerHost(
     highlightNickname: String?,
     modifier: Modifier = Modifier,
 ) {
-    PlayerScreen(
-        playback = activePlayback,
-        chat = PlayerChatModel(
+    val multistreamCandidates = remember(state.favoriteLiveStreams, state.liveStreams) {
+        (state.favoriteLiveStreams + state.liveStreams).distinctBy { it.channel.compositeKey }
+    }
+    val chatModel = remember(viewModel, state.settings, chatImageLoaders, highlightNickname) {
+        PlayerChatModel(
             messagesFlow = viewModel.activeChatMessages,
             emoteRegistry = viewModel.emoteRegistry,
             settings = state.settings,
             imageLoader = chatImageLoaders?.forMode(state.settings.emotePerformanceMode),
             highlightNickname = highlightNickname,
-        ),
-        isFavorite = activePlayback.channel.compositeKey in state.favoriteKeys,
-        callbacks = PlayerScreenCallbacks(
+        )
+    }
+    val callbacks = remember(
+        viewModel,
+        activePlayback.channel,
+        activePlayback.title,
+        activePlayback.categoryName,
+        activePlayback.vodInfo,
+    ) {
+        PlayerScreenCallbacks(
             onToggleFavorite = { viewModel.toggleFavorite(activePlayback.channel) },
             onToggleStatsForNerds = viewModel::toggleStatsForNerds,
             onCycleChatDisplayMode = viewModel::cycleChatDisplayMode,
@@ -166,8 +176,10 @@ private fun ActivePlayerHost(
                 }
             },
             onClose = viewModel::closePlayer,
-        ),
-        hooks = PlayerRuntimeHooks(
+        )
+    }
+    val hooks = remember(viewModel, httpClient, multistreamCandidates) {
+        PlayerRuntimeHooks(
             httpClient = httpClient,
             networkReconnectEvents = viewModel.networkReconnectEvents,
             remotePlayerActions = viewModel.remotePlayerActions,
@@ -180,9 +192,15 @@ private fun ActivePlayerHost(
             liveHypeMomentsFlow = viewModel.liveHypeMoments,
             vodHypeHeatmapFlow = viewModel.vodHypeHeatmap,
             privateListeningActiveFlow = viewModel.privateListeningActive,
-            multistreamCandidates = (state.favoriteLiveStreams + state.liveStreams)
-                .distinctBy { it.channel.compositeKey },
-        ),
+            multistreamCandidates = multistreamCandidates,
+        )
+    }
+    PlayerScreen(
+        playback = activePlayback,
+        chat = chatModel,
+        isFavorite = activePlayback.channel.compositeKey in state.favoriteKeys,
+        callbacks = callbacks,
+        hooks = hooks,
         modifier = modifier,
     )
 }

@@ -92,12 +92,7 @@ class TwitchProvider(
             throw IOException("Не указан логин канала Twitch")
         }
         val requestBody = TwitchQueries.buildPlaybackTokenBody(login)
-        val savedOAuth = runCatching { authTokenProvider()?.token?.trim() }
-            .getOrNull()
-            ?.removePrefix("oauth:")
-            ?.removePrefix("Bearer ")
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
+        val savedOAuth = resolveGqlCompatibleOAuthToken()
         val authedToken = savedOAuth?.let { oauth ->
             runCatching {
                 TwitchParsers.parsePlaybackAccessToken(executeGqlPost(requestBody, oauthToken = oauth))
@@ -139,15 +134,38 @@ class TwitchProvider(
     override suspend fun resolveVodSources(vod: VodInfo): Result<List<PlaybackSource>> = runCatching {
         val vodId = vod.id.trim()
         if (vodId.isEmpty()) throw IOException("Не указан ID записи Twitch")
-        val raw = executeGqlPost(TwitchVodAndClipExtractor.buildVodPlaybackTokenBody(vodId))
-        val source = TwitchVodAndClipExtractor.parseVodPlaybackSource(
+        val body = TwitchVodAndClipExtractor.buildVodPlaybackTokenBody(vodId)
+        val savedOAuth = resolveGqlCompatibleOAuthToken()
+        val authedSource = savedOAuth?.let { oauth ->
+            runCatching {
+                TwitchVodAndClipExtractor.parseVodPlaybackSource(
+                    vodId = vodId,
+                    rawJson = executeGqlPost(body, oauthToken = oauth),
+                    randomNonce = Random.nextInt(100_000, 1_000_000),
+                    usherBaseUrl = usherBaseUrl,
+                )
+            }.getOrNull()
+        }
+        val source = authedSource ?: TwitchVodAndClipExtractor.parseVodPlaybackSource(
             vodId = vodId,
-            rawJson = raw,
+            rawJson = executeGqlPost(body),
             randomNonce = Random.nextInt(100_000, 1_000_000),
             usherBaseUrl = usherBaseUrl,
         ) ?: throw IOException("Не удалось получить HLS-поток для записи Twitch #$vodId")
         listOf(source)
     }.onFailure { if (it is CancellationException) throw it }
+
+    private suspend fun resolveGqlCompatibleOAuthToken(): String? {
+        val stored = runCatching { authTokenProvider() }.getOrNull() ?: return null
+        val clientId = stored.clientId.trim()
+        val compatible = clientId.isEmpty() || clientId.equals(PUBLIC_WEB_CLIENT_ID, ignoreCase = true)
+        if (!compatible) return null
+        return stored.token.trim()
+            .removePrefix("oauth:")
+            .removePrefix("Bearer ")
+            .trim()
+            .takeIf { it.isNotEmpty() }
+    }
 
     override suspend fun fetchVodChatChunk(
         vod: VodInfo,
@@ -205,7 +223,7 @@ class TwitchProvider(
         const val DEFAULT_USHER_BASE_URL = "https://usher.ttvnw.net"
         const val PUBLIC_WEB_CLIENT_ID = "kimne78kx3ncx6brgo4mv6wki5h1ko"
         internal const val USER_AGENT =
-            "Mozilla/5.0 (Linux; Android 14; Android TV) AppleWebKit/537.36 StreamHubTV/0.6"
+            "Mozilla/5.0 (Linux; Android 14; Android TV) AppleWebKit/537.36 StreamHubTV/1.2.2"
 
         private const val MAX_GQL_LIMIT = 100
         private const val GQL_BATCH_CHUNK_SIZE = 25

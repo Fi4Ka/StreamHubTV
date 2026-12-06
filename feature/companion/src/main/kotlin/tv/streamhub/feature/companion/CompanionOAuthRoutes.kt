@@ -243,6 +243,20 @@ internal suspend fun ApplicationCall.handleStartPkceOAuth(ctx: CompanionRouteCon
 
 internal suspend fun ApplicationCall.handlePkceBrowserCallback(ctx: CompanionRouteContext) {
     applyCompanionSecurityHeaders()
+    val trustedHost = CompanionRequestSecurity.isTrustedHostAndOrigin(
+        call = this,
+        isWebSocketPath = false,
+        allowedLanIp = ctx.allowedLanIpProvider(),
+        serverPort = ctx.serverPort,
+    )
+    if (!trustedHost) {
+        respondOAuthHtmlResult(
+            success = false,
+            title = "Недоверенный хост",
+            detail = "Запрос отклонён защитой локального сервера (untrusted Host).",
+        )
+        return
+    }
     val platform = parsePkcePlatform(parameters["platform"])
     val code = request.queryParameters["code"]?.trim().orEmpty()
     val state = request.queryParameters["state"]?.trim().orEmpty()

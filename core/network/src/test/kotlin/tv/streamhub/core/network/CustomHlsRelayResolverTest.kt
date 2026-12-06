@@ -38,7 +38,16 @@ class CustomHlsRelayResolverTest {
         assertNull(CustomHlsRelayResolver.validateTemplateOrNull("http://192.168.999.1/{channel}.m3u8"))
         assertNotNull(CustomHlsRelayResolver.validateTemplateOrNull("http://relay.local:8080/{channel}.m3u8"))
         assertNull(CustomHlsRelayResolver.validateTemplateOrNull("https://user:pass@relay.example.com/{channel}.m3u8"))
+        assertNull(CustomHlsRelayResolver.validateTemplateOrNull("http://127.0.0.1:8765/{channel}.m3u8"))
+        assertNull(CustomHlsRelayResolver.validateTemplateOrNull("http://localhost:8765/{channel}.m3u8"))
         assertNull(CustomHlsRelayResolver.validateTemplateOrNull("ftp://relay.example.com/{channel}.m3u8"))
+        assertNull(
+            CustomHlsRelayResolver.buildRelayPlaybackSource(
+                rawTemplate = "https://relay.example.com/{channel}.m3u8",
+                platform = Platform.TWITCH,
+                channelSlug = "..",
+            ),
+        )
         assertNull(
             CustomHlsRelayResolver.buildRelayPlaybackSource(
                 rawTemplate = "https://relay.example.com/{channel}.m3u8",

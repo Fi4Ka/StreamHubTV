@@ -13,6 +13,7 @@ data class PlatformAuthToken(
     val scopes: List<String> = emptyList(),
     val userId: String = "",
     val clientId: String = "",
+    val deviceId: String = "",
 )
 
 @Serializable

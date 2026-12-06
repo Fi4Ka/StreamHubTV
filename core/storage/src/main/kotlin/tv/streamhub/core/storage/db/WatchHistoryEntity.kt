@@ -1,11 +1,15 @@
 package tv.streamhub.core.storage.db
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.WatchHistoryEntry
 
-@Entity(tableName = "watch_history")
+@Entity(
+    tableName = "watch_history",
+    indices = [Index(value = ["lastWatchedAtEpochMs"])],
+)
 data class WatchHistoryEntity(
     @PrimaryKey val compositeKey: String,
     val platform: String,

@@ -114,8 +114,8 @@ private fun KickAndVkOAuthStatusRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        val kickLabel = if (!savedKickUsername.isNullOrBlank()) "✓ Kick: @$savedKickUsername" else "Kick: не подключён"
-        val vkLabel = if (!savedVkUsername.isNullOrBlank()) "✓ VK: $savedVkUsername" else "VK Видео Live: не подключён"
+        val kickLabel = formatConnectedAccountLabel("Kick", savedKickUsername, withAtPrefix = true)
+        val vkLabel = formatConnectedAccountLabel("VK Видео Live", savedVkUsername, withAtPrefix = false)
         Text(
             text = "$kickLabel  •  $vkLabel",
             color = if (!savedKickUsername.isNullOrBlank() || !savedVkUsername.isNullOrBlank()) {
@@ -228,12 +228,13 @@ private fun OAuthStateDetails(
         }
         else -> {
             if (!savedTwitchUsername.isNullOrBlank()) {
+                val twitchDisplay = formatConnectedAccountLabel("Twitch", savedTwitchUsername, withAtPrefix = true)
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Подключён Twitch: @$savedTwitchUsername",
+                        text = twitchDisplay,
                         color = Color(0xFF53FC18),
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -243,4 +244,15 @@ private fun OAuthStateDetails(
             }
         }
     }
+}
+
+private fun formatConnectedAccountLabel(
+    platformLabel: String,
+    username: String?,
+    withAtPrefix: Boolean,
+): String {
+    if (username.isNullOrBlank()) return "$platformLabel: не подключён"
+    if (username == StreamHubViewModel.CONNECTED_NO_USERNAME_LABEL) return "✓ $platformLabel: подключён"
+    val formatted = if (withAtPrefix) "@$username" else username
+    return "✓ $platformLabel: $formatted"
 }

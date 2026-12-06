@@ -475,13 +475,12 @@ class StreamHubViewModelTest {
     }
 
     @Test
-    fun `cycleDnsOverHttpsMode cycles SYSTEM to CLOUDFLARE to GOOGLE and notifies callback`() = runTest {
-        val observedModes = mutableListOf<DnsOverHttpsMode>()
+    fun `cycleDnsOverHttpsMode cycles SYSTEM to CLOUDFLARE to GOOGLE and persists settings`() = runTest {
+        val settingsRepo = FakeSettingsRepository()
         val viewModel = StreamHubViewModel(
             favoritesRepository = FakeFavoritesRepository(),
-            settingsRepository = FakeSettingsRepository(),
+            settingsRepository = settingsRepo,
             providers = emptyList(),
-            onDnsModeChanged = { observedModes += it },
         )
         val collectorJob = backgroundScope.launch { viewModel.uiState.collect() }
         advanceUntilIdle()
@@ -493,8 +492,10 @@ class StreamHubViewModelTest {
         viewModel.cycleDnsOverHttpsMode()
         advanceUntilIdle()
         assertEquals(DnsOverHttpsMode.GOOGLE, viewModel.uiState.value.settings.dnsOverHttpsMode)
-        assertTrue(DnsOverHttpsMode.CLOUDFLARE in observedModes)
-        assertTrue(DnsOverHttpsMode.GOOGLE in observedModes)
+
+        viewModel.cycleDnsOverHttpsMode()
+        advanceUntilIdle()
+        assertEquals(DnsOverHttpsMode.SYSTEM, viewModel.uiState.value.settings.dnsOverHttpsMode)
 
         collectorJob.cancel()
     }

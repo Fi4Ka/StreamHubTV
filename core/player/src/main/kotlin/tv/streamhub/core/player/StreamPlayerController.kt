@@ -215,10 +215,11 @@ class StreamPlayerController(
         prepareCurrentSource()
     }
 
-    fun seekByMs(deltaMs: Long): Boolean {
+    fun seekByMs(deltaMs: Long, fromLiveEdge: Boolean = false): Boolean {
         if (!exoPlayer.isCurrentMediaItemSeekable) return false
         val duration = exoPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L }
-        val rawTarget = (exoPlayer.currentPosition + deltaMs).coerceAtLeast(0L)
+        val anchor = if (fromLiveEdge && duration != null) duration else exoPlayer.currentPosition
+        val rawTarget = (anchor + deltaMs).coerceAtLeast(0L)
         val clamped = if (duration != null) rawTarget.coerceAtMost(duration) else rawTarget
         exoPlayer.seekTo(clamped)
         mutableUiState.update {
@@ -226,6 +227,7 @@ class StreamPlayerController(
                 currentPositionMs = clamped,
                 durationMs = duration ?: it.durationMs,
                 isSeekable = true,
+                isRewoundBehindLive = if (fromLiveEdge && deltaMs < 0L) true else it.isRewoundBehindLive,
             )
         }
         return true
@@ -418,7 +420,7 @@ class StreamPlayerController(
 
     companion object {
         private const val PLAYER_USER_AGENT =
-            "Mozilla/5.0 (Linux; Android 14; Android TV) AppleWebKit/537.36 StreamHubTV/0.6"
+            "Mozilla/5.0 (Linux; Android 14; Android TV) AppleWebKit/537.36 StreamHubTV/1.2.2"
         private const val HIGH_FPS_THRESHOLD = 48f
         private const val FPS_BUCKET_HIGH = 60
         private const val FPS_BUCKET_STANDARD = 30

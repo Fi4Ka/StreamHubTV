@@ -34,7 +34,6 @@ import tv.streamhub.core.domain.model.BuiltInFamilyProfiles
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.ChatDisplayMode
 import tv.streamhub.core.domain.model.ChatMessage
-import tv.streamhub.core.domain.model.DnsOverHttpsMode
 import tv.streamhub.core.domain.model.EmotePerformanceMode
 import tv.streamhub.core.domain.model.FamilyProfile
 import tv.streamhub.core.domain.model.FamilyProfileFilter
@@ -166,14 +165,15 @@ class StreamHubViewModel(
     internal val vodProgressRepository: VodProgressRepository? = null,
     internal val familyProfileRepository: FamilyProfileRepository? = null,
     internal val twitchAuthClient: TwitchDeviceAuthClient? = null,
-    private val onDnsModeChanged: (DnsOverHttpsMode) -> Unit = {},
+    internal val authTokenRefresher: tv.streamhub.app.AuthTokenRefresher? = null,
+    internal val onActiveProfileChanged: (String) -> Unit = {},
     internal val onClearTvEmoteCache: () -> Unit = {},
     private val onPublishHomeChannel: (List<StreamInfo>) -> Unit = {},
 ) : ViewModel() {
 
     private var chatJob: Job? = null
     internal var secondaryChatJob: Job? = null
-    private var resolveSourcesJob: Job? = null
+    internal var resolveSourcesJob: Job? = null
     internal var secondaryResolveJob: Job? = null
     private var refreshJob: Job? = null
     internal var categoryFetchJob: Job? = null
@@ -187,6 +187,7 @@ class StreamHubViewModel(
     internal var vodChatSyncJob: Job? = null
     internal var vodReplayEngine: VodChatReplayEngine? = null
     internal var lastSavedVodPosMs: Long = 0L
+    internal var lastVodHeatmapBufferVersion: Long = -1L
     internal var previousPlayback: ActivePlaybackState? = null
     internal var preOffloadChatMode: ChatDisplayMode = ChatDisplayMode.OVERLAY
 
@@ -227,10 +228,6 @@ class StreamHubViewModel(
     internal val mutableVodHypeHeatmap = MutableStateFlow<List<Float>>(emptyList())
     val vodHypeHeatmap: StateFlow<List<Float>> = mutableVodHypeHeatmap.asStateFlow()
 
-    val watchHistory: StateFlow<List<WatchHistoryEntry>> =
-        (watchHistoryRepository?.observeHistory(limit = 12) ?: MutableStateFlow(emptyList()))
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(), emptyList())
-
     val familyProfiles: StateFlow<List<FamilyProfile>> =
         (familyProfileRepository?.observeProfiles() ?: MutableStateFlow(BuiltInFamilyProfiles.ALL_DEFAULTS))
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(), BuiltInFamilyProfiles.ALL_DEFAULTS)
@@ -243,6 +240,19 @@ class StreamHubViewModel(
             ?: profiles.firstOrNull()
             ?: BuiltInFamilyProfiles.DEFAULT
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(), BuiltInFamilyProfiles.DEFAULT)
+
+    val watchHistory: StateFlow<List<WatchHistoryEntry>> = combine(
+        watchHistoryRepository?.observeHistory(limit = 12) ?: MutableStateFlow(emptyList()),
+        activeFamilyProfile,
+    ) { entries, profile ->
+        entries.filter { entry ->
+            FamilyProfileFilter.isTextAllowed(
+                title = "${entry.displayName} ${entry.title}",
+                categoryName = entry.categoryName,
+                profile = profile,
+            )
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(), emptyList())
 
     val homeCategories: StateFlow<List<String>> = combine(
         catalogState,
@@ -298,17 +308,20 @@ class StreamHubViewModel(
             comp.isRunning && comp.privateListeningEnabled && playback != null
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(), false)
 
+    private val favoritesAndProfile = combine(
+        favoritesRepository.observeFavorites(),
+        activeFamilyProfile,
+    ) { favorites, profile -> favorites to profile }
+
     val uiState: StateFlow<StreamHubUiState> = combine(
         navAndCatalog,
         activePlayback,
-        favoritesRepository.observeFavorites(),
+        favoritesAndProfile,
         settingsRepository.observeSettings(),
         companionState,
-    ) { state, playback, favorites, settings, companion ->
-        onDnsModeChanged(settings.dnsOverHttpsMode)
+    ) { state, playback, favAndProfile, settings, companion ->
+        val (favorites, activeProfile) = favAndProfile
         val filters = state.filters
-        val activeProfile = familyProfiles.value.firstOrNull { it.id == settings.activeProfileId }
-            ?: BuiltInFamilyProfiles.DEFAULT
         val effectiveSettings = if (activeProfile.hideChat) {
             settings.copy(chatDisplayMode = ChatDisplayMode.HIDDEN)
         } else {
@@ -368,7 +381,9 @@ class StreamHubViewModel(
             viewModelScope.launch {
                 tokenRepo.observeTokens().collect { map ->
                     mutableConfiguredNicknames.value = map.mapNotNull { (platform, tok) ->
-                        tok.username.trim().takeIf { it.isNotEmpty() }?.let { platform to it }
+                        tok.token.trim().takeIf { it.isNotEmpty() }?.let {
+                            platform to tok.username.trim().ifEmpty { CONNECTED_NO_USERNAME_LABEL }
+                        }
                     }.toMap()
                 }
             }
@@ -402,7 +417,7 @@ class StreamHubViewModel(
 
     override fun onCleared() {
         companionController?.setActiveChannel(null)
-        companionController?.stop()
+        companionController?.stopAsync()
         super.onCleared()
     }
 
@@ -454,11 +469,21 @@ class StreamHubViewModel(
                     .onFailure { lastError = it.localizedMessage }
             }
 
+            val activeProfile = activeFamilyProfile.value
+            val filteredResults = results
+                .filter { ch ->
+                    FamilyProfileFilter.isTextAllowed(
+                        title = "${ch.displayName} ${ch.slug}",
+                        categoryName = "",
+                        profile = activeProfile,
+                    )
+                }
+                .sortedByDescending { ch -> ch.isLive }
             searchState.update {
                 it.copy(
-                    results = results.sortedByDescending { ch -> ch.isLive },
+                    results = filteredResults,
                     isSearching = false,
-                    errorMessage = if (results.isEmpty()) lastError else null,
+                    errorMessage = if (filteredResults.isEmpty()) lastError else null,
                 )
             }
         }
@@ -520,12 +545,18 @@ class StreamHubViewModel(
         }
         chatJob?.cancel()
         resolveSourcesJob?.cancel()
+        vodChatSyncJob?.cancel()
+        vodChatSyncJob = null
         vodReplayEngine = null
+        lastVodHeatmapBufferVersion = -1L
         chatHypeDetector.reset()
         mutableLiveHypeMoments.value = emptyList()
         mutableVodHypeHeatmap.value = emptyList()
+        mutableActiveRaidAlert.value = null
+        mutableInteractiveEventPill.value = null
         mutableChannelProfile.value = null
         mutableActiveChatMessages.value = emptyList()
+        companionController?.setActivePlaybackSource(null)
         activePlayback.value = ActivePlaybackState(
             channel = channel,
             title = title,
@@ -683,6 +714,7 @@ class StreamHubViewModel(
 
     companion object {
         internal const val MAX_CHAT_MESSAGES = 150
+        internal const val CONNECTED_NO_USERNAME_LABEL = "подключён"
         internal const val CHAT_BATCH_WINDOW_MS = 150L
     }
 }

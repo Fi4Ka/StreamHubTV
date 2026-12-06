@@ -72,5 +72,12 @@ class KickOAuthClientTest {
         assertEquals("kick_ref_1", token.refreshToken)
         assertEquals("KickStreamerRU", token.username)
         assertEquals("42", token.userId)
+
+        val refreshed = client.refreshToken(
+            refreshToken = "kick_ref_1",
+            clientId = "kick_client_123",
+        ).getOrThrow()
+        assertEquals("kick_tok_1", refreshed.token)
+        assertEquals("kick_client_123", refreshed.clientId)
     }
 }

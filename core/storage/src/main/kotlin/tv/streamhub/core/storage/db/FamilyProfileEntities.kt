@@ -2,6 +2,7 @@ package tv.streamhub.core.storage.db
 
 import androidx.room.Dao
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
@@ -22,7 +23,10 @@ data class FamilyProfileEntity(
     val createdAtEpochMs: Long,
 )
 
-@Entity(tableName = "profile_favorites")
+@Entity(
+    tableName = "profile_favorites",
+    indices = [Index(value = ["profileId", "addedAtEpochMs"])],
+)
 data class ProfileFavoriteEntity(
     @PrimaryKey val entryKey: String,
     val profileId: String,

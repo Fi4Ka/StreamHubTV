@@ -90,6 +90,30 @@ class KickOAuthClient(
         }
     }.onFailure { if (it is CancellationException) throw it }
 
+    suspend fun refreshToken(
+        refreshToken: String,
+        clientId: String,
+        clientSecret: String? = null,
+    ): Result<PlatformAuthToken> = runCatching {
+        withContext(ioDispatcher) {
+            val formBuilder = FormBody.Builder()
+                .add("grant_type", "refresh_token")
+                .add("client_id", clientId.trim())
+                .add("refresh_token", refreshToken.trim())
+            clientSecret?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                formBuilder.add("client_secret", it)
+            }
+            val req = Request.Builder()
+                .url("${oauthBaseUrl.trimEnd('/')}/oauth/token")
+                .header("Accept", "application/json")
+                .post(formBuilder.build())
+                .build()
+            val body = executeForBody(req, "Kick OAuth token refresh")
+            parseKickTokenResponse(json, body, clientId.trim())
+                ?: throw IOException("Некорректный ответ обновления токена Kick")
+        }
+    }.onFailure { if (it is CancellationException) throw it }
+
     suspend fun fetchCurrentUser(accessToken: String): Result<KickAuthUserInfo> = runCatching {
         withContext(ioDispatcher) {
             val clean = KickChatSendCodec.sanitizeBearerToken(accessToken)

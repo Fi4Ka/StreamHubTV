@@ -11,7 +11,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -70,7 +69,11 @@ class AppContainer(application: Application) {
 
     private val currentVersionName: String = runCatching {
         application.packageManager.getPackageInfo(application.packageName, 0).versionName
-    }.getOrNull() ?: "1.1.0"
+    }.getOrNull() ?: "1.2.2"
+
+    private val companionIndexHtml: String by lazy {
+        application.assets.open("companion/index.html").bufferedReader().use { it.readText() }
+    }
 
     val diagnostics: AppDiagnosticsCollector = AppDiagnosticsCollector(currentVersionName)
 
@@ -86,22 +89,27 @@ class AppContainer(application: Application) {
         okHttpClient = sharedHttpClient,
     )
 
-    val providers: List<StreamPlatformProvider> = listOf(
-        VkVideoLiveProvider(httpClient = sharedHttpClient),
-        TwitchProvider(
-            httpClient = sharedHttpClient,
-            authTokenProvider = {
-                runCatching { authTokenRepository.observeTokens().first()[Platform.TWITCH] }.getOrNull()
-            },
-        ),
-        KickProvider(httpClient = sharedHttpClient),
-    )
-
     val twitchAuthClient: TwitchDeviceAuthClient = TwitchDeviceAuthClient(httpClient = sharedHttpClient)
 
     val kickOAuthClient: KickOAuthClient = KickOAuthClient(httpClient = sharedHttpClient)
 
     val vkIdOAuthClient: VkIdOAuthClient = VkIdOAuthClient(httpClient = sharedHttpClient)
+
+    val authTokenRefresher: AuthTokenRefresher = AuthTokenRefresher(
+        authTokenRepository = authTokenRepository,
+        twitchAuthClient = twitchAuthClient,
+        kickOAuthClient = kickOAuthClient,
+        vkIdOAuthClient = vkIdOAuthClient,
+    )
+
+    val providers: List<StreamPlatformProvider> = listOf(
+        VkVideoLiveProvider(httpClient = sharedHttpClient),
+        TwitchProvider(
+            httpClient = sharedHttpClient,
+            authTokenProvider = { authTokenRefresher.getFreshToken(Platform.TWITCH) },
+        ),
+        KickProvider(httpClient = sharedHttpClient),
+    )
 
     val networkMonitor: NetworkConnectivityMonitor = NetworkConnectivityMonitor(application)
 
@@ -118,11 +126,13 @@ class AppContainer(application: Application) {
         favoritesRepository = storage.favoritesRepository,
         settingsRepository = storage.settingsRepository,
         authTokenRepository = storage.authTokenRepository,
-        loadWebAssetHtml = {
-            application.assets.open("companion/index.html").bufferedReader().use { it.readText() }
-        },
+        loadWebAssetHtml = { companionIndexHtml },
         httpClient = sharedHttpClient,
     )
+
+    fun setActiveProfileIdSync(profileId: String) {
+        storage.setActiveProfileId(profileId)
+    }
 
     init {
         diagnostics.record("StreamHub TV v$currentVersionName started")
@@ -151,7 +161,8 @@ class AppContainer(application: Application) {
                 ?: return@setChatSender Result.failure(
                     IllegalStateException("Провайдер для ${channel.platform.displayName} не найден"),
                 )
-            provider.sendChatMessage(channel, text, token)
+            val freshToken = authTokenRefresher.refreshIfNeeded(token)
+            provider.sendChatMessage(channel, text, freshToken)
         }
         companionController.setChannelEmotesProvider {
             emoteRegistry.listAvailableEmotes(limit = 48).map { emote ->

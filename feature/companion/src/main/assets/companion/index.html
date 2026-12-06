@@ -355,7 +355,7 @@
       font-weight: 700;
       margin-right: 4px;
       background: rgba(76, 154, 255, 0.2);
-      color: var(--accent);
+      color: var(--primary);
     }
 
     .fav-actions {
@@ -495,6 +495,10 @@
         <span id="privateListenBadge" class="badge off">Выкл</span>
       </div>
       <audio id="privateAudio" controls playsinline style="width:100%;display:none;margin-top:4px;"></audio>
+      <div id="privateAudioFallback" class="row" style="display:none;margin-top:6px;">
+        <span class="hint" style="flex:1;">Chrome/Firefox на Android не играют HLS в &lt;audio&gt; нативно — откройте локальную ссылку в VLC/MPV (или в Safari):</span>
+        <button id="copyPrivateAudioUrlBtn" type="button" class="secondary">Копировать HLS</button>
+      </div>
     </section>
 
     <section class="card">
@@ -700,15 +704,32 @@
 
         const response = await fetch(path, opts);
         if (response.status === 401) {
+          stopWsOnAuthError("Неверный PIN");
           pinCard.classList.add("pin-alert");
           pinInput.focus();
           throw new Error("Неверный PIN-код (401). Проверьте PIN на экране ТВ.");
         }
         if (response.status === 429) {
+          stopWsOnAuthError("Блокировка 30с");
           pinCard.classList.add("pin-alert");
           throw new Error("Слишком много неверных попыток PIN, подождите 30 сек");
         }
         return response;
+      }
+
+      function hydrateInputValue(el, value) {
+        if (!el || document.activeElement === el) return;
+        const normalized = typeof value === "string" ? value : "";
+        el.value = normalized;
+        el.dataset.hydrated = "1";
+      }
+
+      function hydrateSettingsInputs(settings) {
+        if (!settings) return;
+        hydrateInputValue(relayUrlInput, settings.customHlsRelayUrl);
+        hydrateInputValue(twitchClientIdInput, settings.twitchOAuthClientId);
+        hydrateInputValue(kickClientIdInput, settings.kickOAuthClientId);
+        hydrateInputValue(vkClientIdInput, settings.vkIdOAuthClientId);
       }
 
       async function loadState() {
@@ -725,10 +746,14 @@
           }
           const data = await res.json();
           const tokensMap = data.tokens || {};
+          hydrateSettingsInputs(data.settings || null);
           renderChatCard(data.activeChannel || null, tokensMap, data.channelEmotes || []);
           renderFavorites(data.favorites || []);
           renderTokens(tokensMap);
-          updatePrivateListeningUi(Boolean(data.privateListeningEnabled), Boolean(data.activeChannel));
+          const chKey = data.activeChannel
+            ? (data.activeChannel.platform || "") + ":" + (data.activeChannel.slug || "")
+            : "";
+          updatePrivateListeningUi(Boolean(data.privateListeningEnabled), Boolean(data.activeChannel), chKey);
         } catch (err) {
           showToast(err.message || "Не удалось загрузить состояние ТВ", true);
         }
@@ -850,15 +875,29 @@
         });
       }
 
+      let wsAuthBlocked = false;
+      let wsReconnectAttempts = 0;
+
+      function stopWsOnAuthError(label) {
+        wsAuthBlocked = true;
+        clearTimeout(wsReconnectTimer);
+        if (ws) {
+          try { ws.close(); } catch (_) {}
+          ws = null;
+        }
+        wsPill.className = "ws-pill error";
+        wsText.textContent = label || "Ошибка PIN";
+      }
+
       function connectWebSocket() {
         clearTimeout(wsReconnectTimer);
         if (ws) {
           try { ws.close(); } catch (_) {}
           ws = null;
         }
-        if (!currentPin) {
+        if (!currentPin || wsAuthBlocked) {
           wsPill.className = "ws-pill error";
-          wsText.textContent = "Нужен PIN";
+          wsText.textContent = !currentPin ? "Нужен PIN" : "Проверьте PIN";
           return;
         }
 
@@ -875,6 +914,8 @@
         }
 
         ws.onopen = function () {
+          wsAuthBlocked = false;
+          wsReconnectAttempts = 0;
           wsPill.className = "ws-pill connected";
           wsText.textContent = "Подключено к ТВ";
         };
@@ -934,11 +975,20 @@
 
       function scheduleWsReconnect() {
         clearTimeout(wsReconnectTimer);
-        wsReconnectTimer = setTimeout(connectWebSocket, 3000);
+        if (wsAuthBlocked || !currentPin || wsReconnectAttempts >= 8) {
+          wsPill.className = "ws-pill error";
+          wsText.textContent = wsAuthBlocked ? "Проверьте PIN" : "Отключено";
+          return;
+        }
+        const delayMs = Math.min(3000 * Math.pow(1.5, wsReconnectAttempts), 20000);
+        wsReconnectAttempts += 1;
+        wsReconnectTimer = setTimeout(connectWebSocket, delayMs);
       }
 
       savePinBtn.addEventListener("click", function () {
         currentPin = pinInput.value.trim();
+        wsAuthBlocked = false;
+        wsReconnectAttempts = 0;
         try {
           if (currentPin) sessionStorage.setItem(PIN_STORAGE_KEY, currentPin);
           else sessionStorage.removeItem(PIN_STORAGE_KEY);
@@ -1275,7 +1325,10 @@
         }
       });
 
-      function updatePrivateListeningUi(enabled, hasActive) {
+      const privateAudioFallback = document.getElementById("privateAudioFallback");
+      const copyPrivateAudioUrlBtn = document.getElementById("copyPrivateAudioUrlBtn");
+
+      function updatePrivateListeningUi(enabled, hasActive, channelKey) {
         if (!togglePrivateListenBtn || !privateListenBadge || !privateAudio) return;
         privateListenBadge.className = enabled ? "badge ok" : "badge off";
         privateListenBadge.textContent = enabled ? "Активен (ТВ без звука)" : "Выкл";
@@ -1283,18 +1336,47 @@
           ? "🔊 Вернуть звук на ТВ"
           : "🎧 Включить звук на телефоне";
         if (enabled && hasActive && currentPin) {
-          const targetSrc = "/api/private-listening/stream.m3u8?pin=" + encodeURIComponent(currentPin);
+          const chParam = channelKey ? "&ch=" + encodeURIComponent(channelKey) : "";
+          const targetSrc = "/api/private-listening/stream.m3u8?pin=" + encodeURIComponent(currentPin) + chParam;
+          const supportsNativeHls = Boolean(
+            privateAudio.canPlayType &&
+            (privateAudio.canPlayType("application/vnd.apple.mpegurl") ||
+              privateAudio.canPlayType("application/x-mpegURL"))
+          );
           if (privateAudio.getAttribute("data-src") !== targetSrc) {
             privateAudio.setAttribute("data-src", targetSrc);
             privateAudio.src = targetSrc;
+            if (supportsNativeHls) {
+              privateAudio.load();
+            }
           }
-          privateAudio.style.display = "block";
+          privateAudio.style.display = supportsNativeHls ? "block" : "none";
+          if (privateAudioFallback) {
+            privateAudioFallback.style.display = supportsNativeHls ? "none" : "flex";
+          }
         } else {
           privateAudio.pause();
           privateAudio.removeAttribute("src");
           privateAudio.removeAttribute("data-src");
           privateAudio.style.display = "none";
+          if (privateAudioFallback) {
+            privateAudioFallback.style.display = "none";
+          }
         }
+      }
+
+      if (copyPrivateAudioUrlBtn) {
+        copyPrivateAudioUrlBtn.addEventListener("click", async function () {
+          const rel = privateAudio ? privateAudio.getAttribute("data-src") : "";
+          if (!rel) return;
+          const fullUrl = location.origin + rel;
+          try {
+            await navigator.clipboard.writeText(fullUrl);
+            showToast("Локальная HLS-ссылка скопирована — откройте в VLC/MPV", false);
+          } catch (_) {
+            window.prompt("Скопируйте ссылку в VLC/MPV:", fullUrl);
+          }
+        });
       }
 
       if (togglePrivateListenBtn) {
@@ -1303,8 +1385,8 @@
             const res = await apiFetch("/api/private-listening/toggle", { method: "POST" });
             const data = await res.json().catch(function () { return {}; });
             if (!res.ok) throw new Error(data.error || "Не удалось переключить ночной режим");
-            updatePrivateListeningUi(Boolean(data.enabled), Boolean(data.hasActiveStream));
-            if (data.enabled && privateAudio) {
+            updatePrivateListeningUi(Boolean(data.enabled), Boolean(data.hasActiveStream), data.channelName || "");
+            if (data.enabled && privateAudio && privateAudio.style.display !== "none") {
               privateAudio.play().catch(function () {});
             }
             showToast(data.enabled ? "🎧 Звук переведён на телефон" : "🔊 Звук возвращён на ТВ", false);
@@ -1312,6 +1394,13 @@
             showToast(err.message, true);
           }
         });
+      }
+
+      function readClientIdPayload(el) {
+        if (!el) return null;
+        const val = el.value.trim();
+        if (val === "" && el.dataset.hydrated !== "1") return null;
+        return val;
       }
 
       if (oauthClientsForm) {
@@ -1322,9 +1411,9 @@
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
-                twitchClientId: twitchClientIdInput.value.trim(),
-                kickClientId: kickClientIdInput.value.trim(),
-                vkClientId: vkClientIdInput.value.trim()
+                twitchClientId: readClientIdPayload(twitchClientIdInput),
+                kickClientId: readClientIdPayload(kickClientIdInput),
+                vkClientId: readClientIdPayload(vkClientIdInput)
               })
             });
             const data = await res.json().catch(function () { return {}; });

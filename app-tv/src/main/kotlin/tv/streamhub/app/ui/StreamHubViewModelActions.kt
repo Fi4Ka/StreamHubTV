@@ -228,11 +228,12 @@ fun StreamHubViewModel.sendQuickChatReaction(text: String) {
         return
     }
     viewModelScope.launch {
-        val token = tokenRepo.observeTokens().first()[active.channel.platform]
-        if (token == null || token.token.isBlank()) {
+        val rawToken = tokenRepo.observeTokens().first()[active.channel.platform]
+        if (rawToken == null || rawToken.token.isBlank()) {
             showTransientPlayerToast("Сохраните токен ${active.channel.platform.displayName} в QR-компаньоне")
             return@launch
         }
+        val token = authTokenRefresher?.refreshIfNeeded(rawToken) ?: rawToken
         val provider = providers.firstOrNull { it.platform == active.channel.platform }
         if (provider == null) {
             showTransientPlayerToast("Провайдер недоступен")

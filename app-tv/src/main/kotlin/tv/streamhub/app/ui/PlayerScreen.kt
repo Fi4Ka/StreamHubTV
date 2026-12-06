@@ -23,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -448,19 +449,29 @@ private fun LiveChatPanelHost(
 ) {
     val messages by chat.messagesFlow.collectAsStateWithLifecycle()
     val settings = chat.settings
-    ChatOverlayPanel(
-        messages = messages,
-        emoteRegistry = chat.emoteRegistry,
-        emoteMode = settings.emotePerformanceMode,
-        displayMode = displayMode,
-        options = ChatPanelOptions(
+    val panelOptions = remember(
+        settings.chatOverlayOpacity,
+        settings.chatFontScale,
+        settings.hideChatBots,
+        settings.hideChatCommands,
+        chat.highlightNickname,
+        showPlatformTag,
+    ) {
+        ChatPanelOptions(
             opacity = settings.chatOverlayOpacity,
             fontScale = settings.chatFontScale,
             hideBots = settings.hideChatBots,
             hideCommands = settings.hideChatCommands,
             highlightNickname = chat.highlightNickname,
             showPlatformTag = showPlatformTag,
-        ),
+        )
+    }
+    ChatOverlayPanel(
+        messages = messages,
+        emoteRegistry = chat.emoteRegistry,
+        emoteMode = settings.emotePerformanceMode,
+        displayMode = displayMode,
+        options = panelOptions,
         imageLoader = chat.imageLoader,
         modifier = modifier,
     )
@@ -638,6 +649,13 @@ private fun PlayerVideoContainer(
     }
 }
 
+private data class SecondaryPaneRenderSpec(
+    val secondary: ActivePlaybackState,
+    val hasAudio: Boolean,
+    val capPx: Int,
+    val audioOnly: Boolean,
+)
+
 @Composable
 private fun PlayerVideoRow(
     controller: StreamPlayerController,
@@ -646,37 +664,41 @@ private fun PlayerVideoRow(
     val ms = controlsModel.multistream
     val secondary = ms.secondaryPlayback
     val keepScreenOn = controlsModel.playerState.isPlaying
-    if (secondary != null && ms.layoutMode != MultistreamLayoutMode.SPLIT_50_50) {
-        val isAudioMix = ms.layoutMode == MultistreamLayoutMode.AUDIO_MIX
-        Box(modifier = Modifier.fillMaxSize()) {
-            PlayerVideoSurface(
-                controller = controller,
-                keepScreenOn = keepScreenOn,
-                resizeMode = controlsModel.resizeMode,
-            )
-            val secondaryHasAudio = isAudioMix || !ms.primaryAudioFocused ||
-                (controlsModel.playerState.isAdBreakActive && controlsModel.adBreakBehavior != AdBreakBehavior.OFF)
+    val isAudioMix = ms.layoutMode == MultistreamLayoutMode.AUDIO_MIX
+    val secondaryHasAudio = !controlsModel.privateListeningActive && (
+        isAudioMix ||
+            !ms.primaryAudioFocused ||
+            (controlsModel.playerState.isAdBreakActive && controlsModel.adBreakBehavior != AdBreakBehavior.OFF)
+        )
+    val primarySurface = remember(controller) {
+        movableContentOf<Boolean, VideoResizeMode> { keepOn, resize ->
+            PlayerVideoSurface(controller = controller, keepScreenOn = keepOn, resizeMode = resize)
+        }
+    }
+    val secondaryPane = remember(secondary?.channel?.compositeKey) {
+        movableContentOf<SecondaryPaneRenderSpec, Modifier> { spec, mod ->
             SecondaryPlayerPane(
-                secondary = secondary,
-                isAudioFocused = secondaryHasAudio,
+                secondary = spec.secondary,
+                isAudioFocused = spec.hasAudio,
                 httpClient = controlsModel.httpClient,
-                maxVideoHeightPx = 480,
-                audioOnly = isAudioMix,
+                maxVideoHeightPx = spec.capPx,
+                audioOnly = spec.audioOnly,
                 syncDeltaStepNonce = ms.syncStepNonce,
                 pendingSyncDeltaMs = ms.pendingSyncDeltaMs,
                 onProgramDateTimeUpdate = ms.onSecondaryPdtChanged,
-                modifier = if (isAudioMix) {
-                    Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = 20.dp, end = 20.dp)
-                } else {
-                    Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = 20.dp, end = 20.dp)
-                        .width(336.dp)
-                        .height(189.dp)
-                },
+                modifier = mod,
             )
+        }
+    }
+    if (secondary != null && ms.layoutMode != MultistreamLayoutMode.SPLIT_50_50) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            primarySurface(keepScreenOn, controlsModel.resizeMode)
+            val overlayMod = if (isAudioMix) {
+                Modifier.align(Alignment.TopEnd).padding(top = 20.dp, end = 20.dp)
+            } else {
+                Modifier.align(Alignment.TopEnd).padding(top = 20.dp, end = 20.dp).width(336.dp).height(189.dp)
+            }
+            secondaryPane(SecondaryPaneRenderSpec(secondary, secondaryHasAudio, 480, isAudioMix), overlayMod)
         }
         return
     }
@@ -692,25 +714,12 @@ private fun PlayerVideoRow(
                 .fillMaxHeight()
                 .then(if (secondary != null) Modifier.border(2.dp, primaryBorder) else Modifier),
         ) {
-            PlayerVideoSurface(
-                controller = controller,
-                keepScreenOn = keepScreenOn,
-                resizeMode = controlsModel.resizeMode,
-            )
+            primarySurface(keepScreenOn, controlsModel.resizeMode)
         }
         if (secondary != null) {
-            val secondaryHasAudio = !ms.primaryAudioFocused ||
-                (controlsModel.playerState.isAdBreakActive && controlsModel.adBreakBehavior != AdBreakBehavior.OFF)
-            SecondaryPlayerPane(
-                secondary = secondary,
-                isAudioFocused = secondaryHasAudio,
-                httpClient = controlsModel.httpClient,
-                syncDeltaStepNonce = ms.syncStepNonce,
-                pendingSyncDeltaMs = ms.pendingSyncDeltaMs,
-                onProgramDateTimeUpdate = ms.onSecondaryPdtChanged,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight(),
+            secondaryPane(
+                SecondaryPaneRenderSpec(secondary, secondaryHasAudio, 720, false),
+                Modifier.weight(1f).fillMaxHeight(),
             )
         }
     }

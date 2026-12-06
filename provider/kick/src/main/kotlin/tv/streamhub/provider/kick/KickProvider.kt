@@ -31,7 +31,6 @@ import tv.streamhub.core.network.NetworkClientFactory
 import java.io.IOException
 import java.net.URLEncoder
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 
 internal object KickChatSendCodec {
     const val MAX_CHAT_MESSAGE_LENGTH = 500
@@ -81,7 +80,15 @@ class KickProvider(
         val fetchedAtMs: Long,
     )
 
-    private val channelCache = ConcurrentHashMap<String, CachedChannelPayload>()
+    private val channelCacheLock = Any()
+    private val channelCache = object : LinkedHashMap<String, CachedChannelPayload>(
+        MAX_CHANNEL_CACHE_ENTRIES + 1,
+        0.75f,
+        true,
+    ) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedChannelPayload>?): Boolean =
+            size > MAX_CHANNEL_CACHE_ENTRIES
+    }
 
     private val chatClient = KickPusherChatClient(
         httpClient = httpClient,
@@ -315,16 +322,19 @@ class KickProvider(
     private suspend fun fetchChannelRawCached(slug: String): String {
         val normalized = slug.trim().lowercase(Locale.ROOT)
         val now = System.currentTimeMillis()
-        val cached = channelCache[normalized]
+        val cached = synchronized(channelCacheLock) { channelCache[normalized] }
         if (cached != null && now - cached.fetchedAtMs < CHANNEL_CACHE_TTL_MS) {
             return cached.rawJson
         }
         val encoded = URLEncoder.encode(normalized, UTF_8_NAME)
         val raw = executeGet("${baseUrl.trimEnd('/')}/api/v2/channels/$encoded")
-        if (channelCache.size >= MAX_CHANNEL_CACHE_ENTRIES) {
-            channelCache.clear()
+        synchronized(channelCacheLock) {
+            val expiredKeys = channelCache.entries
+                .filter { now - it.value.fetchedAtMs >= CHANNEL_CACHE_TTL_MS }
+                .map { it.key }
+            expiredKeys.forEach { channelCache.remove(it) }
+            channelCache[normalized] = CachedChannelPayload(rawJson = raw, fetchedAtMs = now)
         }
-        channelCache[normalized] = CachedChannelPayload(rawJson = raw, fetchedAtMs = now)
         return raw
     }
 
@@ -357,14 +367,14 @@ class KickProvider(
         const val DEFAULT_BASE_URL = "https://kick.com"
         const val DEFAULT_OFFICIAL_API_BASE_URL = "https://api.kick.com"
         internal const val USER_AGENT =
-            "Mozilla/5.0 (Linux; Android 14; Android TV) StreamHubTV/0.6"
+            "Mozilla/5.0 (Linux; Android 14; Android TV) StreamHubTV/1.2.2"
 
         private const val UTF_8_NAME = "UTF-8"
         private const val MAX_CATALOG_LIMIT = 50
         private const val SEARCH_CATALOG_SAMPLE = 50
         private const val MAX_CONCURRENT_CHANNEL_CHECKS = 5
         private const val CHANNEL_CACHE_TTL_MS = 45_000L
-        private const val MAX_CHANNEL_CACHE_ENTRIES = 128
+        private const val MAX_CHANNEL_CACHE_ENTRIES = 32
         private val VALID_SLUG_REGEX = Regex("^[a-z0-9_-]{2,50}$")
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     }

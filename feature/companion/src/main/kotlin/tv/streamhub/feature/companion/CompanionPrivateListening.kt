@@ -3,17 +3,19 @@ package tv.streamhub.feature.companion
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
-import io.ktor.server.response.respondBytes
+import io.ktor.server.response.respondOutputStream
 import io.ktor.server.response.respondText
+import java.io.ByteArrayOutputStream
+import java.net.InetAddress
 import java.net.URI
 import java.net.URLEncoder
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import tv.streamhub.core.domain.model.PlaybackSource
 
 @Serializable
 internal data class PrivateListeningStatusResponse(
@@ -30,7 +32,7 @@ internal data class ProxiedSegmentTarget(
 
 /**
  * SSRF-proof bounded whitelist registry for Night Mode Private Listening HLS proxy.
- * Only URLs directly parsed from the active TV stream's HLS playlist are ever registered and proxied.
+ * Rejects non-HTTPS, loopback/LAN/link-local hosts, and strips headers across origins.
  */
 internal class PrivateListeningProxyRegistry(
     private val maxEntries: Int = MAX_PROXY_ENTRIES,
@@ -39,18 +41,26 @@ internal class PrivateListeningProxyRegistry(
     private val counter = AtomicLong(1L)
     private val entries = LinkedHashMap<String, ProxiedSegmentTarget>()
 
-    fun register(url: String, headers: Map<String, String>): String? {
+    fun register(
+        url: String,
+        headers: Map<String, String>,
+        originHost: String? = null,
+    ): String? {
         val clean = url.trim()
-        if (!clean.startsWith("https://", ignoreCase = true)) return null
+        val host = extractPublicHttpsHost(clean) ?: return null
+        val scopedHeaders = if (originHost != null && !host.equals(originHost, ignoreCase = true)) {
+            emptyMap()
+        } else {
+            headers
+        }
         synchronized(lock) {
             val existing = entries.entries.firstOrNull { it.value.url == clean }?.key
             if (existing != null) return existing
             if (entries.size >= maxEntries) {
-                val oldest = entries.keys.firstOrNull()
-                if (oldest != null) entries.remove(oldest)
+                entries.keys.firstOrNull()?.let { entries.remove(it) }
             }
             val key = "s${counter.getAndIncrement()}"
-            entries[key] = ProxiedSegmentTarget(url = clean, headers = headers)
+            entries[key] = ProxiedSegmentTarget(url = clean, headers = scopedHeaders)
             return key
         }
     }
@@ -75,15 +85,16 @@ internal class PrivateListeningProxyRegistry(
         pin: String,
     ): String {
         val baseUri = runCatching { URI(baseUrl) }.getOrNull() ?: return rawPlaylist
+        val manifestHost = baseUri.host?.trim()?.lowercase(Locale.ROOT)
         val encodedPin = URLEncoder.encode(pin, "UTF-8")
         return rawPlaylist.lineSequence().joinToString("\n") { line ->
             val trimmed = line.trim()
             when {
                 trimmed.isEmpty() -> line
-                trimmed.startsWith("#") -> rewriteAttributeUris(line, baseUri, headers, encodedPin)
+                trimmed.startsWith("#") -> rewriteAttributeUris(line, baseUri, headers, manifestHost, encodedPin)
                 else -> {
                     val resolved = resolveUrl(baseUri, trimmed)
-                    val key = resolved?.let { register(it, headers) }
+                    val key = resolved?.let { register(it, headers, manifestHost) }
                     if (key != null) "/api/private-listening/seg?k=$key&pin=$encodedPin" else line
                 }
             }
@@ -94,11 +105,12 @@ internal class PrivateListeningProxyRegistry(
         line: String,
         baseUri: URI,
         headers: Map<String, String>,
+        manifestHost: String?,
         encodedPin: String,
     ): String = URI_ATTR_REGEX.replace(line) { match ->
         val rawTarget = match.groupValues[1]
         val resolved = resolveUrl(baseUri, rawTarget)
-        val key = resolved?.let { register(it, headers) }
+        val key = resolved?.let { register(it, headers, manifestHost) }
         if (key != null) """URI="/api/private-listening/seg?k=$key&pin=$encodedPin"""" else match.value
     }
 
@@ -112,8 +124,71 @@ internal class PrivateListeningProxyRegistry(
     }
 }
 
+private const val MAX_PROXY_MANIFEST_BYTES = 512 * 1024
 private const val MAX_PROXY_SEGMENT_BYTES = 8 * 1024 * 1024
+private const val STREAM_BUFFER_BYTES = 16 * 1024
 private val HLS_CONTENT_TYPE = ContentType("application", "vnd.apple.mpegurl")
+private val IPV4_REGEX = Regex("""^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$""")
+
+internal fun createSafeProxyHttpClient(baseClient: OkHttpClient): OkHttpClient =
+    baseClient.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
+internal fun extractPublicHttpsHost(rawUrl: String): String? {
+    val uri = runCatching { URI(rawUrl) }.getOrNull() ?: return null
+    val isHttps = uri.scheme?.equals("https", ignoreCase = true) == true
+    val host = uri.host?.trim()?.lowercase(Locale.ROOT)?.removePrefix("[")?.removeSuffix("]")
+    val blocked = !isHttps || host.isNullOrEmpty() || isForbiddenLocalHostName(host)
+    return if (blocked) null else host
+}
+
+private fun isForbiddenLocalHostName(host: String): Boolean {
+    val hasLocalSuffix = host.endsWith(".local") || host.endsWith(".lan") || host.endsWith(".internal")
+    if (host == "localhost" || hasLocalSuffix) {
+        return true
+    }
+    if (IPV4_REGEX.matches(host)) {
+        return isForbiddenIpv4Literal(host)
+    }
+    if (host.contains(':')) {
+        return host == "::1" || host == "::" || host.startsWith("fe80:") ||
+            host.startsWith("fc") || host.startsWith("fd")
+    }
+    return false
+}
+
+private fun isForbiddenIpv4Literal(host: String): Boolean {
+    val octets = host.split('.').mapNotNull { it.toIntOrNull() }
+    if (octets.size != 4 || octets.any { it !in 0..255 }) return true
+    val a = octets[0]
+    val b = octets[1]
+    return a == 0 || a == 10 || a == 127 || a >= 224 ||
+        (a == 169 && b == 254) ||
+        (a == 172 && b in 16..31) ||
+        (a == 192 && b == 168) ||
+        (a == 100 && b in 64..127)
+}
+
+private fun isPublicResolvedHost(rawUrl: String): Boolean {
+    val host = extractPublicHttpsHost(rawUrl) ?: return false
+    val addresses = runCatching { InetAddress.getAllByName(host) }.getOrNull() ?: return false
+    if (addresses.isEmpty()) return false
+    return addresses.all { addr ->
+        !addr.isAnyLocalAddress &&
+            !addr.isLoopbackAddress &&
+            !addr.isLinkLocalAddress &&
+            !addr.isSiteLocalAddress &&
+            !addr.isMulticastAddress &&
+            !isForbiddenIpv4LiteralIfV4(addr)
+    }
+}
+
+private fun isForbiddenIpv4LiteralIfV4(addr: InetAddress): Boolean {
+    val text = addr.hostAddress ?: return true
+    return IPV4_REGEX.matches(text) && isForbiddenIpv4Literal(text)
+}
 
 internal suspend fun ApplicationCall.handleTogglePrivateListening(ctx: CompanionRouteContext) {
     val active = ctx.activeChannelProvider()
@@ -141,7 +216,7 @@ internal suspend fun ApplicationCall.handlePrivateListeningManifest(ctx: Compani
     }
     val pin = request.headers["X-Companion-Pin"]?.trim()?.takeIf { it.isNotEmpty() }
         ?: request.queryParameters["pin"]?.trim().orEmpty()
-    val fetched = fetchUpstreamText(ctx.httpClient, source.url, source.headers)
+    val fetched = fetchUpstreamText(ctx.proxyHttpClient, source.url, source.headers)
     if (fetched == null) {
         respondJson(HttpStatusCode.BadGateway, ErrorResponse("Не удалось получить HLS-манифест потока"))
         return
@@ -166,7 +241,7 @@ internal suspend fun ApplicationCall.handlePrivateListeningSegment(ctx: Companio
     if (isPlaylist) {
         val pin = request.headers["X-Companion-Pin"]?.trim()?.takeIf { it.isNotEmpty() }
             ?: request.queryParameters["pin"]?.trim().orEmpty()
-        val fetched = fetchUpstreamText(ctx.httpClient, target.url, target.headers)
+        val fetched = fetchUpstreamText(ctx.proxyHttpClient, target.url, target.headers)
         if (fetched == null) {
             respondJson(HttpStatusCode.BadGateway, ErrorResponse("Не удалось загрузить плейлист"))
             return
@@ -180,16 +255,7 @@ internal suspend fun ApplicationCall.handlePrivateListeningSegment(ctx: Companio
         respondText(text = rewritten, contentType = HLS_CONTENT_TYPE, status = HttpStatusCode.OK)
         return
     }
-    val bytesAndType = fetchUpstreamBytes(ctx.httpClient, target.url, target.headers)
-    if (bytesAndType == null) {
-        respondJson(HttpStatusCode.BadGateway, ErrorResponse("Не удалось загрузить сегмент"))
-        return
-    }
-    respondBytes(
-        bytes = bytesAndType.first,
-        contentType = bytesAndType.second,
-        status = HttpStatusCode.OK,
-    )
+    streamUpstreamSegment(ctx.proxyHttpClient, target.url, target.headers)
 }
 
 private suspend fun fetchUpstreamText(
@@ -197,36 +263,72 @@ private suspend fun fetchUpstreamText(
     url: String,
     headers: Map<String, String>,
 ): Pair<String, String>? = withContext(Dispatchers.IO) {
+    if (!isPublicResolvedHost(url)) return@withContext null
     runCatching {
-        val req = buildUpstreamRequest(url, headers)
-        client.newCall(req).execute().use { res ->
-            if (!res.isSuccessful) return@use null
-            val body = res.body?.string().orEmpty()
-            val finalUrl = res.request.url.toString()
-            body to finalUrl
+        client.newCall(buildUpstreamRequest(url, headers)).execute().use { res ->
+            val body = res.body
+            if (!res.isSuccessful || body == null) return@use null
+            if (body.contentLength() > MAX_PROXY_MANIFEST_BYTES) return@use null
+            val text = readBoundedUtf8(body.byteStream(), MAX_PROXY_MANIFEST_BYTES) ?: return@use null
+            text to res.request.url.toString()
         }
     }.getOrNull()
 }
 
-private suspend fun fetchUpstreamBytes(
+private fun readBoundedUtf8(input: java.io.InputStream, maxBytes: Int): String? {
+    val buffer = ByteArray(STREAM_BUFFER_BYTES)
+    val out = ByteArrayOutputStream(minOf(maxBytes, STREAM_BUFFER_BYTES))
+    var total = 0
+    while (true) {
+        val read = input.read(buffer)
+        if (read < 0) break
+        total += read
+        if (total > maxBytes) return null
+        out.write(buffer, 0, read)
+    }
+    return out.toByteArray().toString(Charsets.UTF_8)
+}
+
+private suspend fun ApplicationCall.streamUpstreamSegment(
     client: OkHttpClient,
     url: String,
     headers: Map<String, String>,
-): Pair<ByteArray, ContentType>? = withContext(Dispatchers.IO) {
-    runCatching {
-        val req = buildUpstreamRequest(url, headers)
-        client.newCall(req).execute().use { res ->
-            if (!res.isSuccessful) return@use null
-            val len = res.body?.contentLength() ?: -1L
-            if (len > MAX_PROXY_SEGMENT_BYTES) return@use null
-            val bytes = res.body?.bytes() ?: return@use null
-            if (bytes.size > MAX_PROXY_SEGMENT_BYTES) return@use null
-            val rawType = res.header("Content-Type").orEmpty().substringBefore(';').trim()
-            val contentType = runCatching { ContentType.parse(rawType) }
-                .getOrDefault(ContentType.Application.OctetStream)
-            bytes to contentType
+) {
+    val upstream = withContext(Dispatchers.IO) {
+        if (!isPublicResolvedHost(url)) return@withContext null
+        runCatching {
+            val res = client.newCall(buildUpstreamRequest(url, headers)).execute()
+            val body = res.body
+            if (!res.isSuccessful || body == null || body.contentLength() > MAX_PROXY_SEGMENT_BYTES) {
+                res.close()
+                null
+            } else {
+                res
+            }
+        }.getOrNull()
+    }
+    if (upstream == null) {
+        respondJson(HttpStatusCode.BadGateway, ErrorResponse("Не удалось загрузить сегмент"))
+        return
+    }
+    val rawType = upstream.header("Content-Type").orEmpty().substringBefore(';').trim()
+    val contentType = runCatching { ContentType.parse(rawType) }
+        .getOrDefault(ContentType.Application.OctetStream)
+    upstream.use { res ->
+        val input = res.body?.byteStream() ?: return@use
+        respondOutputStream(contentType = contentType, status = HttpStatusCode.OK) {
+            withContext(Dispatchers.IO) {
+                val buf = ByteArray(STREAM_BUFFER_BYTES)
+                var copied = 0L
+                var read = input.read(buf)
+                while (read >= 0 && copied + read <= MAX_PROXY_SEGMENT_BYTES) {
+                    write(buf, 0, read)
+                    copied += read
+                    read = input.read(buf)
+                }
+            }
         }
-    }.getOrNull()
+    }
 }
 
 private fun buildUpstreamRequest(url: String, headers: Map<String, String>): Request =

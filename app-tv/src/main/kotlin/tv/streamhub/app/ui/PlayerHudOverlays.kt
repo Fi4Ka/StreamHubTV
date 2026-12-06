@@ -240,28 +240,38 @@ private fun LazyListScope.multistreamHudItems(
     onToggleSecondaryPicker: () -> Unit,
 ) {
     if (ms.secondaryPlayback == null) {
-        item { Button(onClick = onToggleSecondaryPicker) { Text(text = "2 окна") } }
+        item(key = "hud_ms_open", contentType = "hud_btn") {
+            Button(onClick = onToggleSecondaryPicker) { Text(text = "2 окна") }
+        }
         return
     }
-    item { Button(onClick = ms.onCycleLayoutMode) { Text(text = "Макет: ${ms.layoutMode.label}") } }
-    item {
+    item(key = "hud_ms_layout", contentType = "hud_btn") {
+        Button(onClick = ms.onCycleLayoutMode) { Text(text = "Макет: ${ms.layoutMode.label}") }
+    }
+    item(key = "hud_ms_audio", contentType = "hud_btn") {
         Button(onClick = ms.onToggleAudioFocus) {
             Text(text = if (ms.primaryAudioFocused) "Звук: 1-е" else "Звук: 2-е")
         }
     }
-    item { Button(onClick = callbacks.onSwapMultistreamWindows) { Text(text = "⇄ Поменять") } }
-    item {
+    item(key = "hud_ms_swap", contentType = "hud_btn") {
+        Button(onClick = callbacks.onSwapMultistreamWindows) { Text(text = "⇄ Поменять") }
+    }
+    item(key = "hud_ms_xchat", contentType = "hud_btn") {
         Button(onClick = callbacks.onToggleUnifiedCrossChat) {
             Text(text = if (ms.unifiedCrossChatEnabled) "Кросс-чат: ВКЛ" else "Кросс-чат: ВЫКЛ")
         }
     }
-    item {
+    item(key = "hud_ms_sync_nudge", contentType = "hud_btn") {
         Button(onClick = { ms.onNudgeSecondarySyncMs(CO_STREAM_SYNC_STEP_MS) }) {
             Text(text = "Sync −1с")
         }
     }
-    item { Button(onClick = ms.onAutoSyncPdt) { Text(text = "Авто Sync") } }
-    item { Button(onClick = callbacks.onCloseSecondaryStream) { Text(text = "Закрыть 2-е") } }
+    item(key = "hud_ms_auto_sync", contentType = "hud_btn") {
+        Button(onClick = ms.onAutoSyncPdt) { Text(text = "Авто Sync") }
+    }
+    item(key = "hud_ms_close", contentType = "hud_btn") {
+        Button(onClick = callbacks.onCloseSecondaryStream) { Text(text = "Закрыть 2-е") }
+    }
 }
 
 private fun LazyListScope.playerUtilityHudItems(

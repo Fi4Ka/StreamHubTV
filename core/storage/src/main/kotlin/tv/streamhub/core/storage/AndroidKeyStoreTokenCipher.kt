@@ -3,7 +3,9 @@ package tv.streamhub.core.storage
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import java.security.GeneralSecurityException
 import java.security.KeyStore
+import java.security.ProviderException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -26,14 +28,33 @@ class AndroidKeyStoreTokenCipher(
     @Volatile
     private var cachedSecretKey: SecretKey? = null
 
-    override fun encrypt(plainText: String): String {
+    override fun encrypt(plainText: String): String = try {
+        encryptInternal(plainText, getOrCreateSecretKey())
+    } catch (_: GeneralSecurityException) {
+        encryptInternal(plainText, recreateSecretKey())
+    } catch (_: ProviderException) {
+        encryptInternal(plainText, recreateSecretKey())
+    }
+
+    private fun encryptInternal(plainText: String, secretKey: SecretKey): String {
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey)
         val iv = cipher.iv
         val encrypted = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
         val ivB64 = Base64.encodeToString(iv, Base64.NO_WRAP)
         val dataB64 = Base64.encodeToString(encrypted, Base64.NO_WRAP)
         return "$PREFIX_V1$ivB64:$dataB64"
+    }
+
+    private fun recreateSecretKey(): SecretKey = synchronized(keyLock) {
+        cachedSecretKey = null
+        runCatching {
+            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            if (keyStore.containsAlias(keyAlias)) {
+                keyStore.deleteEntry(keyAlias)
+            }
+        }
+        createSecretKey().also { cachedSecretKey = it }
     }
 
     override fun decrypt(cipherText: String): String? {

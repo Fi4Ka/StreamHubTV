@@ -24,6 +24,10 @@ class VodChatReplayEngine(
     private var fetchedUpToSec: Long = -1L
     private var lastPosSec: Long = -1L
 
+    @Volatile
+    var bufferVersion: Long = 0L
+        private set
+
     suspend fun syncToPositionMs(positionMs: Long): List<ChatMessage> = mutex.withLock {
         val posSec = (positionMs / 1_000L).coerceAtLeast(0L)
         val backwardSeek = initialized && posSec + BACKWARD_SEEK_TOLERANCE_SEC < lastPosSec
@@ -60,17 +64,23 @@ class VodChatReplayEngine(
         reachedEnd = false
         fetchedUpToSec = -1L
         lastPosSec = -1L
+        bufferVersion += 1L
     }
 
     private suspend fun loadChunkLocked(offsetSeconds: Long, cursor: String?) {
         val chunk = fetchChunk(offsetSeconds, cursor).getOrNull() ?: return
+        var addedAny = false
         chunk.messages.forEach { item ->
             if (seenIds.add(item.message.id)) {
                 buffered += item
+                addedAny = true
             }
             if (item.offsetSeconds > fetchedUpToSec) {
                 fetchedUpToSec = item.offsetSeconds
             }
+        }
+        if (addedAny) {
+            bufferVersion += 1L
         }
         if (buffered.size > MAX_BUFFERED_ITEMS) {
             val dropCount = buffered.size - MAX_BUFFERED_ITEMS

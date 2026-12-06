@@ -42,7 +42,9 @@ object CustomHlsRelayResolver {
     ): PlaybackSource? {
         val validTemplate = validateTemplateOrNull(rawTemplate) ?: return null
         val cleanSlug = channelSlug.trim().lowercase(Locale.ROOT)
-        if (!SAFE_SLUG_REGEX.matches(cleanSlug)) return null
+        if (!SAFE_SLUG_REGEX.matches(cleanSlug) || cleanSlug == "." || ".." in cleanSlug) {
+            return null
+        }
         val encodedSlug = URLEncoder.encode(cleanSlug, "UTF-8")
         val platformToken = when (platform) {
             Platform.VK_VIDEO -> "vk"
@@ -67,12 +69,14 @@ object CustomHlsRelayResolver {
 
     private fun isPrivateLanHost(host: String): Boolean {
         val clean = host.trim().lowercase(Locale.ROOT)
-        if (clean == "localhost" || clean.endsWith(".local") || clean.endsWith(".lan")) {
+        if (clean == "localhost" || clean.startsWith("127.")) {
+            return false
+        }
+        if (clean.endsWith(".local") || clean.endsWith(".lan")) {
             return true
         }
         val octets = parseIpv4Octets(clean) ?: return false
-        return octets[0] == 127 ||
-            octets[0] == 10 ||
+        return octets[0] == 10 ||
             (octets[0] == 192 && octets[1] == 168) ||
             (octets[0] == 172 && octets[1] in 16..31)
     }

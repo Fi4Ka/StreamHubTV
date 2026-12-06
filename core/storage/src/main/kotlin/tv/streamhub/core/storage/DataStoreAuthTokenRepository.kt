@@ -32,6 +32,8 @@ class DataStoreAuthTokenRepository(
         ignoreUnknownKeys = true
         encodeDefaults = true
     }
+    private val cacheLock = Any()
+    private val decryptedCache = HashMap<Platform, Pair<String, PlatformAuthToken>>()
 
     override fun observeTokens(): Flow<Map<Platform, PlatformAuthToken>> =
         context.streamHubAuthTokensDataStore.data
@@ -45,12 +47,25 @@ class DataStoreAuthTokenRepository(
             .map { prefs ->
                 Platform.entries.mapNotNull { platform ->
                     val raw = prefs[keyFor(platform)] ?: return@mapNotNull null
-                    val decryptedJson = cipher.decrypt(raw) ?: return@mapNotNull null
-                    runCatching { json.decodeFromString<PlatformAuthToken>(decryptedJson) }
-                        .getOrNull()
-                        ?.let { platform to it }
+                    resolveToken(platform, raw)?.let { platform to it }
                 }.toMap()
             }
+
+    private fun resolveToken(platform: Platform, rawCipherText: String): PlatformAuthToken? {
+        synchronized(cacheLock) {
+            val cached = decryptedCache[platform]
+            if (cached != null && cached.first == rawCipherText) {
+                return cached.second
+            }
+        }
+        val decryptedJson = cipher.decrypt(rawCipherText) ?: return null
+        val decoded = runCatching { json.decodeFromString<PlatformAuthToken>(decryptedJson) }.getOrNull()
+            ?: return null
+        synchronized(cacheLock) {
+            decryptedCache[platform] = rawCipherText to decoded
+        }
+        return decoded
+    }
 
     override suspend fun saveToken(token: PlatformAuthToken) {
         val stamped = if (token.updatedAtEpochMs == 0L) {
@@ -60,12 +75,18 @@ class DataStoreAuthTokenRepository(
         }
         val encodedJson = json.encodeToString(stamped)
         val encrypted = cipher.encrypt(encodedJson)
+        synchronized(cacheLock) {
+            decryptedCache[token.platform] = encrypted to stamped
+        }
         context.streamHubAuthTokensDataStore.edit { prefs ->
             prefs[keyFor(token.platform)] = encrypted
         }
     }
 
     override suspend fun clearToken(platform: Platform) {
+        synchronized(cacheLock) {
+            decryptedCache.remove(platform)
+        }
         context.streamHubAuthTokensDataStore.edit { prefs ->
             prefs.remove(keyFor(platform))
         }

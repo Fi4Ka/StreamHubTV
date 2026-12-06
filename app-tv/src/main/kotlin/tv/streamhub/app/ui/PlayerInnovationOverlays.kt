@@ -111,7 +111,7 @@ internal fun PlayerSubBarHost(
             onJumpToMoment = { moment ->
                 val ageMs = (System.currentTimeMillis() - moment.timestampEpochMs).coerceAtLeast(5_000L)
                 val targetRewindMs = (ageMs + 15_000L).coerceIn(15_000L, 10 * 60_000L)
-                if (!controller.seekByMs(-targetRewindMs)) {
+                if (!controller.seekByMs(-targetRewindMs, fromLiveEdge = true)) {
                     controller.rewindLive30s()
                 }
                 dismiss()

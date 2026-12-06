@@ -23,10 +23,10 @@ fun StreamHubViewModel.cycleActiveFamilyProfile() {
     val currentIdx = profiles.indexOfFirst { it.id == currentId }.coerceAtLeast(0)
     val nextProfile = profiles[(currentIdx + 1) % profiles.size]
     viewModelScope.launch {
+        onActiveProfileChanged(nextProfile.id)
         settingsRepository.updateSettings { current ->
             current.copy(activeProfileId = nextProfile.id)
         }
-        delay(120L)
         refreshCatalog()
     }
 }
@@ -54,17 +54,22 @@ internal fun StreamHubViewModel.launchChannelSourceResolution(
     provider.resolvePlaybackSources(channel)
         .onSuccess { directSources ->
             val mergedSources = if (relaySource != null) listOf(relaySource) + directSources else directSources
-            companionController?.setActivePlaybackSource(directSources.firstOrNull())
             updateActivePlaybackIfMatching(channel) {
+                companionController?.setActivePlaybackSource(directSources.firstOrNull())
                 it.copy(isLoading = false, sources = mergedSources, errorMessage = null)
             }
         }
         .onFailure { err ->
             updateActivePlaybackIfMatching(channel) {
-                it.copy(
-                    isLoading = false,
-                    errorMessage = err.localizedMessage ?: "Не удалось получить поток трансляции",
-                )
+                if (relaySource != null) {
+                    companionController?.setActivePlaybackSource(relaySource)
+                    it.copy(isLoading = false, sources = listOf(relaySource), errorMessage = null)
+                } else {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = err.localizedMessage ?: "Не удалось получить поток трансляции",
+                    )
+                }
             }
         }
 }

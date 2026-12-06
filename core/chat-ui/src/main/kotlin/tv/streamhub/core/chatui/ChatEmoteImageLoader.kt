@@ -29,13 +29,13 @@ class ChatEmoteImageLoaders(
 ) {
     private val appContext = context.applicationContext
 
-    private val animatedMemoryCache: MemoryCache by lazy {
+    private val animatedMemoryCacheLazy = lazy {
         MemoryCache.Builder(appContext)
             .maxSizePercent(EMOTE_ANIMATED_MEMORY_PERCENT)
             .build()
     }
 
-    private val staticMemoryCache: MemoryCache by lazy {
+    private val staticMemoryCacheLazy = lazy {
         MemoryCache.Builder(appContext)
             .maxSizePercent(EMOTE_STATIC_MEMORY_PERCENT)
             .build()
@@ -53,7 +53,7 @@ class ChatEmoteImageLoaders(
             context = appContext,
             emoteMode = EmotePerformanceMode.ANIMATED,
             okHttpClient = okHttpClient,
-            sharedMemoryCache = animatedMemoryCache,
+            sharedMemoryCache = animatedMemoryCacheLazy.value,
             sharedDiskCache = sharedDiskCache,
         )
     }
@@ -63,7 +63,7 @@ class ChatEmoteImageLoaders(
             context = appContext,
             emoteMode = EmotePerformanceMode.STATIC,
             okHttpClient = okHttpClient,
-            sharedMemoryCache = staticMemoryCache,
+            sharedMemoryCache = staticMemoryCacheLazy.value,
             sharedDiskCache = sharedDiskCache,
         )
     }
@@ -76,8 +76,12 @@ class ChatEmoteImageLoaders(
     }
 
     fun clearMemoryCache() {
-        animatedMemoryCache.clear()
-        staticMemoryCache.clear()
+        if (animatedMemoryCacheLazy.isInitialized()) {
+            animatedMemoryCacheLazy.value.clear()
+        }
+        if (staticMemoryCacheLazy.isInitialized()) {
+            staticMemoryCacheLazy.value.clear()
+        }
     }
 }
 

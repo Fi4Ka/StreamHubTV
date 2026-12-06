@@ -69,6 +69,7 @@ internal class CompanionRouteContext(
     val channelEmotesProvider: () -> List<CompanionEmoteOption> = { emptyList() },
     val diagnosticsProvider: () -> String = { "{}" },
     val httpClient: OkHttpClient = NetworkClientFactory.createOkHttpClient(),
+    val proxyHttpClient: OkHttpClient = createSafeProxyHttpClient(httpClient),
     val activePlaybackSourceProvider: () -> PlaybackSource? = { null },
     val privateListeningEnabledProvider: () -> Boolean = { false },
     val onTogglePrivateListening: () -> Boolean = { false },
@@ -137,6 +138,8 @@ fun Application.configureCompanionRouting(
         activePlaybackSourceProvider = activePlaybackSourceProvider,
         privateListeningEnabledProvider = privateListeningEnabledProvider,
         onTogglePrivateListening = onTogglePrivateListening,
+        privateListeningProxy = attributes.getOrNull(CompanionPrivateListeningProxyAttrKey)
+            ?: PrivateListeningProxyRegistry(),
         allowedLanIpProvider = allowedLanIpProvider,
         serverPort = serverPort,
         pkceBridge = pkceBridge,
@@ -179,6 +182,8 @@ private const val WS_MAX_FRAME_BYTES = 4_096L
 
 private val CompanionPinGuardAttrKey = io.ktor.util.AttributeKey<Unit>("CompanionPinGuardInstalled")
 internal val CompanionWsHubAttrKey = io.ktor.util.AttributeKey<CompanionWsHub>("CompanionWsHub")
+internal val CompanionPrivateListeningProxyAttrKey =
+    io.ktor.util.AttributeKey<PrivateListeningProxyRegistry>("CompanionPrivateListeningProxy")
 
 private fun createSecurityGuardPlugin(
     pinGuard: PinGuard,
@@ -205,8 +210,9 @@ private fun createSecurityGuardPlugin(
                     ErrorResponse("Forbidden: untrusted Host or Origin"),
                 )
             } else {
+                val allowQueryPin = isWsPath || path.startsWith("/api/private-listening/")
                 val headerPin = call.request.headers[HEADER_COMPANION_PIN]?.trim()
-                val queryPin = call.request.queryParameters[QUERY_PIN]?.trim()
+                val queryPin = if (allowQueryPin) call.request.queryParameters[QUERY_PIN]?.trim() else null
                 val providedPin = headerPin?.takeIf { it.isNotEmpty() } ?: queryPin
                 val clientIp = call.request.local.remoteHost
                 when (val decision = pinGuard.verify(providedPin, clientIp)) {
@@ -554,8 +560,6 @@ private suspend fun ApplicationCall.handleRemoteControl(ctx: CompanionRouteConte
 
 private suspend fun ApplicationCall.handleDiagnosticsExport(ctx: CompanionRouteContext) {
     val payload = ctx.diagnosticsProvider()
-    response.header("X-Content-Type-Options", "nosniff")
-    response.header(HttpHeaders.CacheControl, "no-store")
     response.header(
         HttpHeaders.ContentDisposition,
         ContentDisposition.Attachment
@@ -608,8 +612,6 @@ internal suspend inline fun <reified T> ApplicationCall.respondJson(
     status: HttpStatusCode,
     body: T,
 ) {
-    response.header("X-Content-Type-Options", "nosniff")
-    response.header(HttpHeaders.CacheControl, "no-store")
     respondText(
         text = routeJson.encodeToString(body),
         contentType = ContentType.Application.Json.withCharset(Charsets.UTF_8),

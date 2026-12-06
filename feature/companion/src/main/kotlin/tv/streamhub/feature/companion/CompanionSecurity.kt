@@ -146,12 +146,36 @@ class PinGuard(
 }
 
 internal object CompanionRequestSecurity {
+    private const val LOCAL_IP_CACHE_TTL_MS = 20_000L
+    private val localIpCacheLock = Any()
+    private var cachedLocalIps: List<String> = emptyList()
+    private var cachedLocalIpsAtMs: Long = 0L
+
     private val mutatingMethods = setOf(
         HttpMethod.Post,
         HttpMethod.Delete,
         HttpMethod.Put,
         HttpMethod.Patch,
     )
+
+    fun invalidateLocalIpCache() {
+        synchronized(localIpCacheLock) {
+            cachedLocalIpsAtMs = 0L
+        }
+    }
+
+    private fun getCachedLocalIpv4Addresses(): List<String> {
+        val now = System.currentTimeMillis()
+        synchronized(localIpCacheLock) {
+            if (cachedLocalIpsAtMs > 0L && now - cachedLocalIpsAtMs < LOCAL_IP_CACHE_TTL_MS) {
+                return cachedLocalIps
+            }
+            val detected = detectAllLocalIpv4Addresses()
+            cachedLocalIps = detected
+            cachedLocalIpsAtMs = now
+            return detected
+        }
+    }
 
     fun isTrustedHostAndOrigin(
         call: ApplicationCall,
@@ -184,7 +208,7 @@ internal object CompanionRequestSecurity {
         add("localhost")
         add("127.0.0.1")
         allowedLanIp?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }?.let(::add)
-        detectAllLocalIpv4Addresses().forEach { add(it.lowercase(Locale.ROOT)) }
+        getCachedLocalIpv4Addresses().forEach { add(it.lowercase(Locale.ROOT)) }
     }
 
     private fun buildAllowedHostHeaders(
