@@ -72,11 +72,24 @@ fun StreamHubViewModel.cancelTwitchQrLogin() {
 
 fun StreamHubViewModel.disconnectTwitchAccount() {
     cancelTwitchQrLogin()
+    disconnectPlatformAccount(Platform.TWITCH)
+    mutableTwitchOAuthState.value = TwitchOAuthUiState.Idle
+}
+
+fun StreamHubViewModel.disconnectPlatformAccount(platform: Platform) {
     val tokenRepo = authTokenRepository ?: return
     viewModelScope.launch {
-        tokenRepo.clearToken(Platform.TWITCH)
-        mutableTwitchOAuthState.value = TwitchOAuthUiState.Idle
-        diagnostics?.record("Twitch OAuth account disconnected")
+        tokenRepo.clearToken(platform)
+        diagnostics?.record("${platform.shortBadge} account disconnected")
+    }
+}
+
+fun StreamHubViewModel.ensureCompanionStartedForOAuth() {
+    val controller = companionController ?: return
+    if (!controller.state.value.isRunning) {
+        viewModelScope.launch(Dispatchers.IO) {
+            controller.start()
+        }
     }
 }
 

@@ -59,6 +59,8 @@ data class AppSettings(
     val preferredHomeLanguage: StreamLanguageFilter = StreamLanguageFilter.ALL,
     val preferredHomePlatform: Platform? = null,
     val twitchOAuthClientId: String = "",
+    val kickOAuthClientId: String = "",
+    val vkIdOAuthClientId: String = "",
     val spoilerFreeVodMode: Boolean = false,
     val activeProfileId: String = "default",
 )

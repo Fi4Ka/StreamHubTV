@@ -44,12 +44,17 @@ internal data class OAuthLoginCallbacks(
     val onCancelTwitchQrLogin: () -> Unit = {},
     val onImportTwitchFollows: () -> Unit = {},
     val onDisconnectTwitch: () -> Unit = {},
+    val onOpenCompanionOAuth: () -> Unit = {},
+    val onDisconnectKick: () -> Unit = {},
+    val onDisconnectVk: () -> Unit = {},
 )
 
 @Composable
 internal fun OAuthLoginCard(
     oauthState: TwitchOAuthUiState,
     savedTwitchUsername: String?,
+    savedKickUsername: String? = null,
+    savedVkUsername: String? = null,
     callbacks: OAuthLoginCallbacks,
 ) {
     Column(
@@ -66,13 +71,13 @@ internal fun OAuthLoginCard(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = "Вход в Twitch по QR / коду (OAuth Device Flow)",
+                    text = "Аккаунты Twitch / Kick / VK Видео Live (OAuth QR & PKCE)",
                     color = MaterialTheme.colorScheme.onSurface,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    text = "Автоимпорт подписок в Избранное и отправка сообщений в чат без ручного ввода токена",
+                    text = "Импорт подписок, чат от своего ника и просмотр без пре-ролла (Turbo/подписки)",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 13.sp,
                 )
@@ -89,6 +94,47 @@ internal fun OAuthLoginCard(
             savedTwitchUsername = savedTwitchUsername,
             callbacks = callbacks,
         )
+
+        KickAndVkOAuthStatusRow(
+            savedKickUsername = savedKickUsername,
+            savedVkUsername = savedVkUsername,
+            callbacks = callbacks,
+        )
+    }
+}
+
+@Composable
+private fun KickAndVkOAuthStatusRow(
+    savedKickUsername: String?,
+    savedVkUsername: String?,
+    callbacks: OAuthLoginCallbacks,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val kickLabel = if (!savedKickUsername.isNullOrBlank()) "✓ Kick: @$savedKickUsername" else "Kick: не подключён"
+        val vkLabel = if (!savedVkUsername.isNullOrBlank()) "✓ VK: $savedVkUsername" else "VK Видео Live: не подключён"
+        Text(
+            text = "$kickLabel  •  $vkLabel",
+            color = if (!savedKickUsername.isNullOrBlank() || !savedVkUsername.isNullOrBlank()) {
+                Color(0xFF53FC18)
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            fontSize = 13.sp,
+            modifier = Modifier.weight(1f),
+        )
+        Button(onClick = callbacks.onOpenCompanionOAuth) {
+            Text(text = "Войти Kick / VK (QR)")
+        }
+        if (!savedKickUsername.isNullOrBlank()) {
+            Button(onClick = callbacks.onDisconnectKick) { Text(text = "Выйти Kick") }
+        }
+        if (!savedVkUsername.isNullOrBlank()) {
+            Button(onClick = callbacks.onDisconnectVk) { Text(text = "Выйти VK") }
+        }
     }
 }
 

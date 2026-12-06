@@ -552,12 +552,29 @@
     </section>
 
     <section class="card">
-      <h2>Twitch Public Client-ID (для входа по QR)</h2>
-      <p class="hint">Бесплатный Client-ID типа Public с dev.twitch.tv/console/apps для кнопки «Войти в Twitch по QR» и автоимпорта подписок.</p>
-      <form id="twitchClientIdForm" class="row">
-        <input id="twitchClientIdInput" type="text" placeholder="Ваш Twitch Public Client-ID (пусто = сбросить)">
-        <button type="submit" class="secondary">Сохранить</button>
+      <h2>🔐 Вход в аккаунты через OAuth (Twitch / Kick / VK Видео Live)</h2>
+      <p class="hint">Один раз укажите бесплатный Public Client-ID (dev.twitch.tv, dev.kick.com, id.vk.com) — дальше вход по PKCE в 1 клик с автосохранением токена в AES-GCM на ТВ.</p>
+      <form id="oauthClientsForm" class="col">
+        <input id="twitchClientIdInput" type="text" placeholder="Twitch Public Client-ID (для QR-входа на ТВ)">
+        <input id="kickClientIdInput" type="text" placeholder="Kick OAuth 2.1 Client-ID">
+        <input id="vkClientIdInput" type="text" placeholder="VK ID Client-ID (VK Видео Live)">
+        <button type="submit" class="secondary">Сохранить Client-ID</button>
       </form>
+      <div class="row">
+        <button id="startKickOAuthBtn" type="button" class="success">Войти в Kick (OAuth PKCE)</button>
+        <button id="startVkOAuthBtn" type="button">Войти в VK Видео Live (VK ID)</button>
+      </div>
+      <div class="col">
+        <input id="oauthCustomRedirectInput" type="text" placeholder="Опционально: свой Redirect URI (если в консоли указан https://localhost/...)">
+        <div class="row">
+          <input id="oauthCallbackUrlInput" type="text" placeholder="Если браузер редиректнул на localhost — вставьте ссылку с ?code=...">
+          <select id="oauthCallbackPlatform" style="flex:0 0 110px;">
+            <option value="KICK">Kick</option>
+            <option value="VK_VIDEO">VK</option>
+          </select>
+          <button id="completeOAuthUrlBtn" type="button" class="secondary small">Завершить</button>
+        </div>
+      </div>
     </section>
 
     <section class="card">
@@ -603,8 +620,16 @@
       const importBackupBtn = document.getElementById("importBackupBtn");
       const relayForm = document.getElementById("relayForm");
       const relayUrlInput = document.getElementById("relayUrlInput");
-      const twitchClientIdForm = document.getElementById("twitchClientIdForm");
+      const oauthClientsForm = document.getElementById("oauthClientsForm");
       const twitchClientIdInput = document.getElementById("twitchClientIdInput");
+      const kickClientIdInput = document.getElementById("kickClientIdInput");
+      const vkClientIdInput = document.getElementById("vkClientIdInput");
+      const startKickOAuthBtn = document.getElementById("startKickOAuthBtn");
+      const startVkOAuthBtn = document.getElementById("startVkOAuthBtn");
+      const oauthCustomRedirectInput = document.getElementById("oauthCustomRedirectInput");
+      const oauthCallbackUrlInput = document.getElementById("oauthCallbackUrlInput");
+      const oauthCallbackPlatform = document.getElementById("oauthCallbackPlatform");
+      const completeOAuthUrlBtn = document.getElementById("completeOAuthUrlBtn");
       const togglePrivateListenBtn = document.getElementById("togglePrivateListenBtn");
       const privateListenBadge = document.getElementById("privateListenBadge");
       const privateAudio = document.getElementById("privateAudio");
@@ -1289,19 +1314,70 @@
         });
       }
 
-      if (twitchClientIdForm) {
-        twitchClientIdForm.addEventListener("submit", async function (e) {
+      if (oauthClientsForm) {
+        oauthClientsForm.addEventListener("submit", async function (e) {
           e.preventDefault();
-          const clientId = twitchClientIdInput.value.trim();
           try {
-            const res = await apiFetch("/api/settings/twitch-client-id", {
+            const res = await apiFetch("/api/settings/oauth-clients", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ clientId: clientId })
+              body: JSON.stringify({
+                twitchClientId: twitchClientIdInput.value.trim(),
+                kickClientId: kickClientIdInput.value.trim(),
+                vkClientId: vkClientIdInput.value.trim()
+              })
             });
             const data = await res.json().catch(function () { return {}; });
             if (!res.ok) throw new Error(data.error || "Некорректный Client-ID");
-            showToast(data.configured ? "Twitch Client-ID сохранён" : "Twitch Client-ID сброшен", false);
+            showToast("OAuth Client-ID сохранены на ТВ", false);
+            refreshStateAfterMutation();
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        });
+      }
+
+      async function launchPkceOAuth(platformId) {
+        try {
+          const customRedirect = oauthCustomRedirectInput ? oauthCustomRedirectInput.value.trim() : "";
+          const res = await apiFetch("/api/oauth/" + encodeURIComponent(platformId) + "/start", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ redirectUri: customRedirect || null })
+          });
+          const data = await res.json().catch(function () { return {}; });
+          if (!res.ok || !data.authorizeUrl) {
+            throw new Error(data.error || "Не удалось запустить OAuth PKCE");
+          }
+          if (oauthCallbackPlatform) oauthCallbackPlatform.value = platformId;
+          window.open(data.authorizeUrl, "_blank", "noopener");
+          showToast("Открыто окно входа (" + platformLabel(platformId) + ")", false);
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      }
+
+      if (startKickOAuthBtn) startKickOAuthBtn.addEventListener("click", function () { launchPkceOAuth("KICK"); });
+      if (startVkOAuthBtn) startVkOAuthBtn.addEventListener("click", function () { launchPkceOAuth("VK_VIDEO"); });
+
+      if (completeOAuthUrlBtn) {
+        completeOAuthUrlBtn.addEventListener("click", async function () {
+          const cbUrl = oauthCallbackUrlInput.value.trim();
+          const platformId = oauthCallbackPlatform ? oauthCallbackPlatform.value : "KICK";
+          if (!cbUrl) {
+            showToast("Вставьте ссылку после редиректа с ?code=...", true);
+            return;
+          }
+          try {
+            const res = await apiFetch("/api/oauth/" + encodeURIComponent(platformId) + "/complete-url", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ callbackUrl: cbUrl })
+            });
+            const data = await res.json().catch(function () { return {}; });
+            if (!res.ok) throw new Error(data.error || "Ошибка завершения входа");
+            oauthCallbackUrlInput.value = "";
+            showToast("Вход выполнен: " + (data.username || platformLabel(platformId)), false);
             refreshStateAfterMutation();
           } catch (err) {
             showToast(err.message, true);

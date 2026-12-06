@@ -73,6 +73,10 @@ internal class CompanionRouteContext(
     val privateListeningEnabledProvider: () -> Boolean = { false },
     val onTogglePrivateListening: () -> Boolean = { false },
     val privateListeningProxy: PrivateListeningProxyRegistry = PrivateListeningProxyRegistry(),
+    val allowedLanIpProvider: () -> String? = { null },
+    val serverPort: Int = CompanionServerState.DEFAULT_PORT,
+    val pkceBridge: CompanionPkceBridge = CompanionPkceBridge(),
+    val pkceSessions: PkceSessionStore = PkceSessionStore(),
 )
 
 fun Application.configureCompanionRouting(
@@ -97,6 +101,7 @@ fun Application.configureCompanionRouting(
     activePlaybackSourceProvider: () -> PlaybackSource? = { null },
     privateListeningEnabledProvider: () -> Boolean = { false },
     onTogglePrivateListening: () -> Boolean = { false },
+    pkceBridge: CompanionPkceBridge = CompanionPkceBridge(),
 ) {
     if (!attributes.contains(CompanionPinGuardAttrKey)) {
         attributes.put(CompanionPinGuardAttrKey, Unit)
@@ -132,6 +137,9 @@ fun Application.configureCompanionRouting(
         activePlaybackSourceProvider = activePlaybackSourceProvider,
         privateListeningEnabledProvider = privateListeningEnabledProvider,
         onTogglePrivateListening = onTogglePrivateListening,
+        allowedLanIpProvider = allowedLanIpProvider,
+        serverPort = serverPort,
+        pkceBridge = pkceBridge,
     )
     routing {
         get("/") {
@@ -141,6 +149,9 @@ fun Application.configureCompanionRouting(
                 contentType = ContentType.Text.Html.withCharset(Charsets.UTF_8),
                 status = HttpStatusCode.OK,
             )
+        }
+        get("/oauth/callback/{platform}") {
+            call.handlePkceBrowserCallback(ctx)
         }
         route("/api") {
             registerApiRoutes(ctx)
@@ -236,6 +247,9 @@ private fun Route.registerApiRoutes(ctx: CompanionRouteContext) {
     post("/passport") { call.handleImportPassport(ctx) }
     post("/settings/relay") { call.handleSetRelayUrl(ctx) }
     post("/settings/twitch-client-id") { call.handleSetTwitchClientId(ctx) }
+    post("/settings/oauth-clients") { call.handleSaveOAuthClients(ctx) }
+    post("/oauth/{platform}/start") { call.handleStartPkceOAuth(ctx) }
+    post("/oauth/{platform}/complete-url") { call.handleCompletePkceFromUrl(ctx) }
     post("/private-listening/toggle") { call.handleTogglePrivateListening(ctx) }
     get("/private-listening/stream.m3u8") { call.handlePrivateListeningManifest(ctx) }
     get("/private-listening/seg") { call.handlePrivateListeningSegment(ctx) }

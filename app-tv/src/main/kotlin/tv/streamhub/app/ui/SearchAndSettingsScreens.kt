@@ -395,6 +395,8 @@ internal fun SettingsScreen(
     callbacks: SettingsCallbacks,
     oauthState: TwitchOAuthUiState = TwitchOAuthUiState.Idle,
     savedTwitchUsername: String? = null,
+    savedKickUsername: String? = null,
+    savedVkUsername: String? = null,
     oauthCallbacks: OAuthLoginCallbacks = OAuthLoginCallbacks(),
 ) {
     LazyColumn(
@@ -418,6 +420,8 @@ internal fun SettingsScreen(
             OAuthLoginCard(
                 oauthState = oauthState,
                 savedTwitchUsername = savedTwitchUsername,
+                savedKickUsername = savedKickUsername,
+                savedVkUsername = savedVkUsername,
                 callbacks = oauthCallbacks,
             )
         }

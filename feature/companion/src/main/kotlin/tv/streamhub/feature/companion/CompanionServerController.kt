@@ -69,6 +69,7 @@ class CompanionServerController(
     }
     private val channelEmotesRef = AtomicReference<() -> List<CompanionEmoteOption>> { emptyList() }
     private val diagnosticsRef = AtomicReference<() -> String> { "{}" }
+    private val pkceBridgeRef = AtomicReference(CompanionPkceBridge())
     private var server: EmbeddedServer<*, *>? = null
     private var engineJob: Job? = null
     private var idleStopJob: Job? = null
@@ -170,6 +171,10 @@ class CompanionServerController(
         diagnosticsRef.set(provider)
     }
 
+    fun setPkceBridge(bridge: CompanionPkceBridge) {
+        pkceBridgeRef.set(bridge)
+    }
+
     fun start() {
         synchronized(lock) {
             if (mutableState.value.isRunning && server != null) {
@@ -269,6 +274,7 @@ class CompanionServerController(
                 activePlaybackSourceProvider = activePlaybackSourceRef::get,
                 privateListeningEnabledProvider = { mutableState.value.privateListeningEnabled },
                 onTogglePrivateListening = ::togglePrivateListening,
+                pkceBridge = pkceBridgeRef.get(),
             )
         }
         return engineScope.embeddedServer(

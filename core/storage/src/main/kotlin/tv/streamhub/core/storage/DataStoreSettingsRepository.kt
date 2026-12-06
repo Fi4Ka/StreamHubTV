@@ -84,6 +84,8 @@ class DataStoreSettingsRepository(
             runCatching { Platform.valueOf(raw) }.getOrNull()
         } ?: defaults.preferredHomePlatform,
         twitchOAuthClientId = prefs[KEY_TWITCH_OAUTH_CLIENT_ID] ?: defaults.twitchOAuthClientId,
+        kickOAuthClientId = prefs[KEY_KICK_OAUTH_CLIENT_ID] ?: defaults.kickOAuthClientId,
+        vkIdOAuthClientId = prefs[KEY_VK_ID_OAUTH_CLIENT_ID] ?: defaults.vkIdOAuthClientId,
         spoilerFreeVodMode = prefs[KEY_SPOILER_FREE_VOD] ?: defaults.spoilerFreeVodMode,
         activeProfileId = prefs[KEY_ACTIVE_PROFILE_ID]?.takeIf { it.isNotBlank() } ?: defaults.activeProfileId,
     )
@@ -161,6 +163,8 @@ class DataStoreSettingsRepository(
             prefs.remove(KEY_HOME_PLATFORM)
         }
         prefs[KEY_TWITCH_OAUTH_CLIENT_ID] = settings.twitchOAuthClientId.trim()
+        prefs[KEY_KICK_OAUTH_CLIENT_ID] = settings.kickOAuthClientId.trim()
+        prefs[KEY_VK_ID_OAUTH_CLIENT_ID] = settings.vkIdOAuthClientId.trim()
         prefs[KEY_SPOILER_FREE_VOD] = settings.spoilerFreeVodMode
         prefs[KEY_ACTIVE_PROFILE_ID] = settings.activeProfileId.trim().ifEmpty { "default" }
     }
@@ -211,6 +215,8 @@ class DataStoreSettingsRepository(
         val KEY_HOME_LANGUAGE = stringPreferencesKey("home_language")
         val KEY_HOME_PLATFORM = stringPreferencesKey("home_platform")
         val KEY_TWITCH_OAUTH_CLIENT_ID = stringPreferencesKey("twitch_oauth_client_id")
+        val KEY_KICK_OAUTH_CLIENT_ID = stringPreferencesKey("kick_oauth_client_id")
+        val KEY_VK_ID_OAUTH_CLIENT_ID = stringPreferencesKey("vk_id_oauth_client_id")
         val KEY_SPOILER_FREE_VOD = booleanPreferencesKey("spoiler_free_vod_mode")
         val KEY_ACTIVE_PROFILE_ID = stringPreferencesKey("active_profile_id")
     }

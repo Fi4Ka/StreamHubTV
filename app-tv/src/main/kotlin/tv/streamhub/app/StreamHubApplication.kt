@@ -34,10 +34,14 @@ import tv.streamhub.core.network.DynamicDohDns
 import tv.streamhub.core.network.NetworkClientFactory
 import tv.streamhub.core.storage.StreamHubStorage
 import tv.streamhub.feature.companion.CompanionEmoteOption
+import tv.streamhub.feature.companion.CompanionPkceBridge
+import tv.streamhub.feature.companion.CompanionPkceCompletionResult
 import tv.streamhub.feature.companion.CompanionServerController
+import tv.streamhub.provider.kick.KickOAuthClient
 import tv.streamhub.provider.kick.KickProvider
 import tv.streamhub.provider.twitch.TwitchDeviceAuthClient
 import tv.streamhub.provider.twitch.TwitchProvider
+import tv.streamhub.provider.vkvideo.VkIdOAuthClient
 import tv.streamhub.provider.vkvideo.VkVideoLiveProvider
 
 private const val COIL_MEMORY_CACHE_PERCENT = 0.10
@@ -94,6 +98,10 @@ class AppContainer(application: Application) {
     )
 
     val twitchAuthClient: TwitchDeviceAuthClient = TwitchDeviceAuthClient(httpClient = sharedHttpClient)
+
+    val kickOAuthClient: KickOAuthClient = KickOAuthClient(httpClient = sharedHttpClient)
+
+    val vkIdOAuthClient: VkIdOAuthClient = VkIdOAuthClient(httpClient = sharedHttpClient)
 
     val networkMonitor: NetworkConnectivityMonitor = NetworkConnectivityMonitor(application)
 
@@ -153,7 +161,52 @@ class AppContainer(application: Application) {
         companionController.setDiagnosticsProvider {
             diagnostics.exportRedactedJson()
         }
+        companionController.setPkceBridge(buildCompanionPkceBridge())
     }
+
+    private fun buildCompanionPkceBridge(): CompanionPkceBridge = CompanionPkceBridge(
+        buildAuthorizeUrl = { platform, clientId, redirectUri, state, challenge ->
+            when (platform) {
+                Platform.KICK -> kickOAuthClient.buildAuthorizeUrl(clientId, redirectUri, state, challenge)
+                Platform.VK_VIDEO -> vkIdOAuthClient.buildAuthorizeUrl(clientId, redirectUri, state, challenge)
+                Platform.TWITCH -> null
+            }
+        },
+        completeAuthorization = { platform, clientId, code, deviceId, redirectUri, verifier, state ->
+            when (platform) {
+                Platform.KICK -> kickOAuthClient.exchangeAuthorizationCode(
+                    clientId = clientId,
+                    code = code,
+                    redirectUri = redirectUri,
+                    codeVerifier = verifier,
+                ).map { token ->
+                    authTokenRepository.saveToken(token)
+                    diagnostics.record("Kick OAuth PKCE connected as ${token.username}")
+                    CompanionPkceCompletionResult(username = token.username.ifBlank { "Kick" })
+                }
+                Platform.VK_VIDEO -> vkIdOAuthClient.exchangeAuthorizationCode(
+                    clientId = clientId,
+                    code = code,
+                    deviceId = deviceId,
+                    redirectUri = redirectUri,
+                    codeVerifier = verifier,
+                    state = state,
+                ).map { token ->
+                    authTokenRepository.saveToken(token)
+                    val followed = vkIdOAuthClient.fetchFollowedChannels(token.token).getOrDefault(emptyList())
+                    if (followed.isNotEmpty()) {
+                        favoritesRepository.addFavorites(followed)
+                    }
+                    diagnostics.record("VK ID OAuth PKCE connected (${followed.size} follows)")
+                    CompanionPkceCompletionResult(
+                        username = token.username.ifBlank { "VK" },
+                        importedCount = followed.size,
+                    )
+                }
+                Platform.TWITCH -> Result.failure(UnsupportedOperationException("Use Twitch QR Device Flow"))
+            }
+        },
+    )
 }
 
 class StreamHubApplication : Application(), ImageLoaderFactory {
