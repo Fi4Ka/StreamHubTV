@@ -1,15 +1,23 @@
 package tv.streamhub.core.player
 
+import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.Metadata
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.hls.playlist.DefaultHlsPlaylistParserFactory
+import androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
+import androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist
+import androidx.media3.exoplayer.hls.playlist.HlsPlaylist
+import androidx.media3.exoplayer.hls.playlist.HlsPlaylistParserFactory
+import androidx.media3.exoplayer.upstream.ParsingLoadable
+import java.io.InputStream
 
 sealed interface AdBreakSignal {
     data class Started(val expectedDurationSec: Int = DEFAULT_AD_TIMEOUT_SEC) : AdBreakSignal
     data object Ended : AdBreakSignal
 
     companion object {
-        const val DEFAULT_AD_TIMEOUT_SEC = 45
+        const val DEFAULT_AD_TIMEOUT_SEC = 30
     }
 }
 
@@ -25,6 +33,7 @@ object AdBreakDetector {
         "amazon-ad",
         "ad-pod",
         "commercial-break-start",
+        "x-tv-twitch-ad",
     )
     private val AD_END_MARKERS = listOf(
         "scte35-in",
@@ -55,6 +64,23 @@ object AdBreakDetector {
         return null
     }
 
+    fun inspectPlaylistLines(lines: List<String>, wasAdActive: Boolean): AdBreakSignal? {
+        var foundStart: AdBreakSignal.Started? = null
+        var foundEnd = false
+        for (line in lines) {
+            when (val sig = inspectRawText(line)) {
+                is AdBreakSignal.Started -> foundStart = sig
+                AdBreakSignal.Ended -> foundEnd = true
+                null -> Unit
+            }
+        }
+        return when {
+            foundStart != null -> foundStart
+            foundEnd || wasAdActive -> AdBreakSignal.Ended
+            else -> null
+        }
+    }
+
     @OptIn(UnstableApi::class)
     fun inspectMetadata(metadata: Metadata): AdBreakSignal? {
         for (index in 0 until metadata.length()) {
@@ -62,5 +88,48 @@ object AdBreakDetector {
             inspectRawText(entryText)?.let { return it }
         }
         return null
+    }
+}
+
+/**
+ * Media3 HLS playlist parser wrapper that inspects `#EXT-X-DATERANGE` tags and segment titles
+ * on every media playlist refresh to detect server-side Twitch/HLS ad breaks accurately.
+ */
+@OptIn(UnstableApi::class)
+internal class AdBreakHlsPlaylistParserFactory(
+    private val onSignal: (AdBreakSignal) -> Unit,
+    private val delegate: HlsPlaylistParserFactory = DefaultHlsPlaylistParserFactory(),
+) : HlsPlaylistParserFactory {
+
+    @Volatile
+    private var lastObservedAdActive: Boolean = false
+
+    override fun createPlaylistParser(): ParsingLoadable.Parser<HlsPlaylist> =
+        wrapParser(delegate.createPlaylistParser())
+
+    override fun createPlaylistParser(
+        multivariantPlaylist: HlsMultivariantPlaylist,
+        previousMediaPlaylist: HlsMediaPlaylist?,
+    ): ParsingLoadable.Parser<HlsPlaylist> =
+        wrapParser(delegate.createPlaylistParser(multivariantPlaylist, previousMediaPlaylist))
+
+    private fun wrapParser(
+        inner: ParsingLoadable.Parser<HlsPlaylist>,
+    ): ParsingLoadable.Parser<HlsPlaylist> = ParsingLoadable.Parser { uri: Uri, inputStream: InputStream ->
+        val playlist = inner.parse(uri, inputStream)
+        if (playlist is HlsMediaPlaylist) {
+            val lines = ArrayList<String>(playlist.tags.size + 6)
+            lines.addAll(playlist.tags)
+            playlist.segments.takeLast(4).forEach { seg ->
+                if (seg.title.isNotBlank()) lines.add(seg.title)
+                if (seg.url.isNotBlank()) lines.add(seg.url)
+            }
+            val signal = AdBreakDetector.inspectPlaylistLines(lines, lastObservedAdActive)
+            if (signal != null) {
+                lastObservedAdActive = signal is AdBreakSignal.Started
+                onSignal(signal)
+            }
+        }
+        playlist
     }
 }

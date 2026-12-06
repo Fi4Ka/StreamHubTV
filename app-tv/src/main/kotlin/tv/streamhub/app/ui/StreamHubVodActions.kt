@@ -159,7 +159,8 @@ fun StreamHubViewModel.onVodPositionTick(positionMs: Long, durationMs: Long) {
     val vod = playback.vodInfo ?: return
     val engine = vodReplayEngine
     if (engine != null) {
-        viewModelScope.launch {
+        vodChatSyncJob?.cancel()
+        vodChatSyncJob = viewModelScope.launch {
             val visible = engine.syncToPositionMs(positionMs)
             if (activePlayback.value?.vodInfo?.compositeKey == vod.compositeKey) {
                 mutableActiveChatMessages.value = visible

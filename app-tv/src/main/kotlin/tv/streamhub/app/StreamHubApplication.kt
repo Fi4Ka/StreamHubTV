@@ -11,6 +11,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -19,6 +20,7 @@ import tv.streamhub.app.system.GitHubReleaseUpdater
 import tv.streamhub.app.system.NetworkConnectivityMonitor
 import tv.streamhub.app.system.TvHomeChannelPublisher
 import tv.streamhub.core.chatui.ChatEmoteImageLoaders
+import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.provider.StreamPlatformProvider
 import tv.streamhub.core.domain.repository.AuthTokenRepository
 import tv.streamhub.core.domain.repository.FavoritesRepository
@@ -79,7 +81,12 @@ class AppContainer(application: Application) {
 
     val providers: List<StreamPlatformProvider> = listOf(
         VkVideoLiveProvider(httpClient = sharedHttpClient),
-        TwitchProvider(httpClient = sharedHttpClient),
+        TwitchProvider(
+            httpClient = sharedHttpClient,
+            authTokenProvider = {
+                runCatching { authTokenRepository.observeTokens().first()[Platform.TWITCH] }.getOrNull()
+            },
+        ),
         KickProvider(httpClient = sharedHttpClient),
     )
 
@@ -147,7 +154,7 @@ class StreamHubApplication : Application(), ImageLoaderFactory {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW && ::container.isInitialized) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN && ::container.isInitialized) {
             container.chatEmoteImageLoaders.clearMemoryCache()
             Coil.imageLoader(this).memoryCache?.clear()
         }

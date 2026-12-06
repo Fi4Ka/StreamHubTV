@@ -20,7 +20,9 @@ import kotlinx.coroutines.flow.map
 import tv.streamhub.core.domain.model.AppSettings
 import tv.streamhub.core.domain.model.ChatDisplayMode
 import tv.streamhub.core.domain.model.EmotePerformanceMode
+import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.PlayerBufferProfile
+import tv.streamhub.core.domain.model.StreamLanguageFilter
 import tv.streamhub.core.domain.repository.SettingsRepository
 
 private val Context.streamHubSettingsDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -47,24 +49,43 @@ class DataStoreSettingsRepository(
                 mapPreferencesToSettings(prefs, cachedDefaultSettings)
             }
 
-    private fun mapPreferencesToSettings(prefs: Preferences, defaults: AppSettings): AppSettings = AppSettings(
-        emotePerformanceMode = prefs.readEnumOrDefault(KEY_EMOTE_MODE, defaults.emotePerformanceMode),
-        maxEmoteFps = prefs[KEY_MAX_EMOTE_FPS] ?: defaults.maxEmoteFps,
-        bufferProfile = prefs.readEnumOrDefault(KEY_BUFFER_PROFILE, defaults.bufferProfile),
-        chatOverlayEnabled = prefs[KEY_CHAT_OVERLAY] ?: defaults.chatOverlayEnabled,
-        chatDisplayMode = prefs.readEnumOrDefault(KEY_CHAT_DISPLAY_MODE, defaults.chatDisplayMode),
-        chatOverlayOpacity = prefs[KEY_CHAT_OPACITY] ?: defaults.chatOverlayOpacity,
-        chatFontScale = prefs[KEY_CHAT_FONT_SCALE] ?: defaults.chatFontScale,
-        showStatsForNerds = prefs[KEY_STATS_FOR_NERDS] ?: defaults.showStatsForNerds,
-        autoFrameRateEnabled = prefs[KEY_AUTO_FRAME_RATE] ?: defaults.autoFrameRateEnabled,
-        tunneledPlaybackEnabled = prefs[KEY_TUNNELED_PLAYBACK] ?: defaults.tunneledPlaybackEnabled,
-        audioBoostDb = (prefs[KEY_AUDIO_BOOST_DB] ?: defaults.audioBoostDb).coerceIn(0, MAX_AUDIO_BOOST_DB),
+    private fun mapPreferencesToSettings(prefs: Preferences, defaults: AppSettings): AppSettings =
+        applyFeatureSettings(
+            base = AppSettings(
+                emotePerformanceMode = prefs.readEnumOrDefault(KEY_EMOTE_MODE, defaults.emotePerformanceMode),
+                maxEmoteFps = prefs[KEY_MAX_EMOTE_FPS] ?: defaults.maxEmoteFps,
+                bufferProfile = prefs.readEnumOrDefault(KEY_BUFFER_PROFILE, defaults.bufferProfile),
+                chatOverlayEnabled = prefs[KEY_CHAT_OVERLAY] ?: defaults.chatOverlayEnabled,
+                chatDisplayMode = prefs.readEnumOrDefault(KEY_CHAT_DISPLAY_MODE, defaults.chatDisplayMode),
+                chatOverlayOpacity = prefs[KEY_CHAT_OPACITY] ?: defaults.chatOverlayOpacity,
+                chatFontScale = prefs[KEY_CHAT_FONT_SCALE] ?: defaults.chatFontScale,
+                showStatsForNerds = prefs[KEY_STATS_FOR_NERDS] ?: defaults.showStatsForNerds,
+                autoFrameRateEnabled = prefs[KEY_AUTO_FRAME_RATE] ?: defaults.autoFrameRateEnabled,
+                tunneledPlaybackEnabled = prefs[KEY_TUNNELED_PLAYBACK] ?: defaults.tunneledPlaybackEnabled,
+                audioBoostDb = (prefs[KEY_AUDIO_BOOST_DB] ?: defaults.audioBoostDb).coerceIn(0, MAX_AUDIO_BOOST_DB),
+            ),
+            prefs = prefs,
+            defaults = defaults,
+        )
+
+    private fun applyFeatureSettings(
+        base: AppSettings,
+        prefs: Preferences,
+        defaults: AppSettings,
+    ): AppSettings = base.copy(
         showClockOverlay = prefs[KEY_SHOW_CLOCK] ?: defaults.showClockOverlay,
         hideChatBots = prefs[KEY_HIDE_CHAT_BOTS] ?: defaults.hideChatBots,
         hideChatCommands = prefs[KEY_HIDE_CHAT_COMMANDS] ?: defaults.hideChatCommands,
         dnsOverHttpsMode = prefs.readEnumOrDefault(KEY_DOH_MODE, defaults.dnsOverHttpsMode),
         adBreakBehavior = prefs.readEnumOrDefault(KEY_AD_BREAK_BEHAVIOR, defaults.adBreakBehavior),
         customHlsRelayUrl = prefs[KEY_CUSTOM_HLS_RELAY_URL] ?: defaults.customHlsRelayUrl,
+        preferredHomeLanguage = prefs.readEnumOrDefault(KEY_HOME_LANGUAGE, defaults.preferredHomeLanguage),
+        preferredHomePlatform = prefs[KEY_HOME_PLATFORM]?.let { raw ->
+            runCatching { Platform.valueOf(raw) }.getOrNull()
+        } ?: defaults.preferredHomePlatform,
+        twitchOAuthClientId = prefs[KEY_TWITCH_OAUTH_CLIENT_ID] ?: defaults.twitchOAuthClientId,
+        spoilerFreeVodMode = prefs[KEY_SPOILER_FREE_VOD] ?: defaults.spoilerFreeVodMode,
+        activeProfileId = prefs[KEY_ACTIVE_PROFILE_ID]?.takeIf { it.isNotBlank() } ?: defaults.activeProfileId,
     )
 
     private inline fun <reified T : Enum<T>> Preferences.readEnumOrDefault(
@@ -132,6 +153,16 @@ class DataStoreSettingsRepository(
         prefs[KEY_DOH_MODE] = settings.dnsOverHttpsMode.name
         prefs[KEY_AD_BREAK_BEHAVIOR] = settings.adBreakBehavior.name
         prefs[KEY_CUSTOM_HLS_RELAY_URL] = settings.customHlsRelayUrl.trim()
+        prefs[KEY_HOME_LANGUAGE] = settings.preferredHomeLanguage.name
+        val platformName = settings.preferredHomePlatform?.name
+        if (platformName != null) {
+            prefs[KEY_HOME_PLATFORM] = platformName
+        } else {
+            prefs.remove(KEY_HOME_PLATFORM)
+        }
+        prefs[KEY_TWITCH_OAUTH_CLIENT_ID] = settings.twitchOAuthClientId.trim()
+        prefs[KEY_SPOILER_FREE_VOD] = settings.spoilerFreeVodMode
+        prefs[KEY_ACTIVE_PROFILE_ID] = settings.activeProfileId.trim().ifEmpty { "default" }
     }
 
     private fun computeDefaultSettings(): AppSettings {
@@ -177,5 +208,10 @@ class DataStoreSettingsRepository(
         val KEY_DOH_MODE = stringPreferencesKey("doh_mode")
         val KEY_AD_BREAK_BEHAVIOR = stringPreferencesKey("ad_break_behavior")
         val KEY_CUSTOM_HLS_RELAY_URL = stringPreferencesKey("custom_hls_relay_url")
+        val KEY_HOME_LANGUAGE = stringPreferencesKey("home_language")
+        val KEY_HOME_PLATFORM = stringPreferencesKey("home_platform")
+        val KEY_TWITCH_OAUTH_CLIENT_ID = stringPreferencesKey("twitch_oauth_client_id")
+        val KEY_SPOILER_FREE_VOD = booleanPreferencesKey("spoiler_free_vod_mode")
+        val KEY_ACTIVE_PROFILE_ID = stringPreferencesKey("active_profile_id")
     }
 }

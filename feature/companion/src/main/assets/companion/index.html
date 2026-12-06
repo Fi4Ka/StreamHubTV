@@ -588,15 +588,16 @@
       const toastEl = document.getElementById("toast");
 
       const PIN_STORAGE_KEY = "streamhub_companion_pin";
+      const hashParams = new URLSearchParams((location.hash || "").replace(/^#/, ""));
       const urlParams = new URLSearchParams(location.search);
-      const urlPin = (urlParams.get("pin") || "").trim();
+      const urlPin = (hashParams.get("pin") || urlParams.get("pin") || "").trim();
       let storedPin = "";
       try { storedPin = (sessionStorage.getItem(PIN_STORAGE_KEY) || "").trim(); } catch (_) {}
       let currentPin = urlPin || storedPin;
       if (currentPin) {
         try { sessionStorage.setItem(PIN_STORAGE_KEY, currentPin); } catch (_) {}
       }
-      if (urlParams.has("pin") && window.history && typeof window.history.replaceState === "function") {
+      if ((hashParams.has("pin") || urlParams.has("pin")) && window.history && typeof window.history.replaceState === "function") {
         window.history.replaceState(null, "", "/");
       }
       let ws = null;

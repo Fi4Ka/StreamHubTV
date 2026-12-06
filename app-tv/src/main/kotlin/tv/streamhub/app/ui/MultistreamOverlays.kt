@@ -52,6 +52,8 @@ internal fun SecondaryPlayerPane(
     isAudioFocused: Boolean,
     httpClient: OkHttpClient?,
     modifier: Modifier = Modifier,
+    maxVideoHeightPx: Int = SECONDARY_MAX_VIDEO_HEIGHT_PX,
+    audioOnly: Boolean = false,
     syncDeltaStepNonce: Int = 0,
     pendingSyncDeltaMs: Long = 0L,
     onProgramDateTimeUpdate: (Long?) -> Unit = {},
@@ -64,15 +66,17 @@ internal fun SecondaryPlayerPane(
             okHttpClient = httpClient,
             handleAudioFocus = false,
             enableMediaSession = false,
-        ).apply {
-            setMaxVideoCap(
-                maxHeightPx = SECONDARY_MAX_VIDEO_HEIGHT_PX,
-                maxFps = SECONDARY_MAX_VIDEO_FPS,
-            )
-        }
+        )
     }
     val playerState by controller.uiState.collectAsStateWithLifecycle()
 
+    LaunchedEffect(controller, maxVideoHeightPx, audioOnly) {
+        controller.setMaxVideoCap(
+            maxHeightPx = maxVideoHeightPx,
+            maxFps = SECONDARY_MAX_VIDEO_FPS,
+        )
+        controller.setAudioOnly(audioOnly)
+    }
     LaunchedEffect(controller, secondary.sources) {
         if (secondary.sources.isNotEmpty()) {
             controller.play(secondary.sources)
@@ -90,6 +94,16 @@ internal fun SecondaryPlayerPane(
         onProgramDateTimeUpdate(playerState.programDateTimeMs)
     }
     BindSecondaryPlayerLifecycle(controller = controller)
+
+    if (audioOnly) {
+        AudioMixStatusBadge(
+            secondary = secondary,
+            isBuffering = playerState.isBuffering,
+            playerError = playerState.errorMessage,
+            modifier = modifier,
+        )
+        return
+    }
 
     val borderColor = if (isAudioFocused) Color(0xFF53FC18) else Color(0x44FFFFFF)
     Box(
@@ -110,6 +124,35 @@ internal fun SecondaryPlayerPane(
             playerError = playerState.errorMessage,
             isBuffering = playerState.isBuffering,
             modifier = Modifier.align(Alignment.Center),
+        )
+    }
+}
+
+@Composable
+private fun AudioMixStatusBadge(
+    secondary: ActivePlaybackState,
+    isBuffering: Boolean,
+    playerError: String?,
+    modifier: Modifier = Modifier,
+) {
+    val statusText = when {
+        secondary.isLoading || isBuffering -> "⏳ Подключение аудио..."
+        secondary.errorMessage != null || playerError != null -> "⚠ Ошибка аудио"
+        else -> "🎧 Аудио-микс: ${secondary.channel.displayName} (${secondary.channel.platform.shortBadge})"
+    }
+    Box(
+        modifier = modifier
+            .background(Color(0xD9101620), RoundedCornerShape(10.dp))
+            .border(1.5.dp, Color(0xFF53FC18), RoundedCornerShape(10.dp))
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+    ) {
+        Text(
+            text = statusText,
+            color = Color.White,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

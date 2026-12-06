@@ -163,6 +163,9 @@ private fun createSecurityGuardPlugin(
         val isWsPath = path == "/ws" || path.startsWith("/ws/")
         val isApiPath = path == "/api" || path.startsWith("/api/")
         if (isWsPath || isApiPath) {
+            if (isApiPath) {
+                call.applyCompanionSecurityHeaders()
+            }
             val trustedRequest = CompanionRequestSecurity.isTrustedHostAndOrigin(
                 call = call,
                 isWebSocketPath = isWsPath,
@@ -216,6 +219,7 @@ private fun Route.registerApiRoutes(ctx: CompanionRouteContext) {
     get("/passport") { call.handleExportPassport(ctx) }
     post("/passport") { call.handleImportPassport(ctx) }
     post("/settings/relay") { call.handleSetRelayUrl(ctx) }
+    post("/settings/twitch-client-id") { call.handleSetTwitchClientId(ctx) }
 }
 
 private suspend fun ApplicationCall.handleGetState(ctx: CompanionRouteContext) {

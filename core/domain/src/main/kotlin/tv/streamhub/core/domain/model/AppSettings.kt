@@ -56,4 +56,9 @@ data class AppSettings(
     val dnsOverHttpsMode: DnsOverHttpsMode = DnsOverHttpsMode.SYSTEM,
     val adBreakBehavior: AdBreakBehavior = AdBreakBehavior.DIM_10_PERCENT,
     val customHlsRelayUrl: String = "",
+    val preferredHomeLanguage: StreamLanguageFilter = StreamLanguageFilter.ALL,
+    val preferredHomePlatform: Platform? = null,
+    val twitchOAuthClientId: String = "",
+    val spoilerFreeVodMode: Boolean = false,
+    val activeProfileId: String = "default",
 )

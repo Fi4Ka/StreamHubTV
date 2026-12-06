@@ -317,7 +317,7 @@ class CompanionServerController(
         (PIN_MIN + secureRandom.nextInt(PIN_SPAN)).toString()
 
     private fun buildQrTargetUrl(ipAddress: String, targetPort: Int, pin: String): String =
-        "http://$ipAddress:$targetPort/?pin=$pin"
+        "http://$ipAddress:$targetPort/#pin=$pin"
 
     companion object {
         const val NO_LAN_ERROR_MESSAGE = "Не найдено подключение к Wi-Fi / LAN"

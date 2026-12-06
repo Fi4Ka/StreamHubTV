@@ -65,10 +65,25 @@ object CustomHlsRelayResolver {
         )
     }
 
-    private fun isPrivateLanHost(host: String): Boolean =
-        host == "localhost" ||
-            host == "127.0.0.1" ||
-            host.startsWith("192.168.") ||
-            host.startsWith("10.") ||
-            host.matches(Regex("^172\\.(1[6-9]|2[0-9]|3[0-1])\\..*"))
+    private fun isPrivateLanHost(host: String): Boolean {
+        val clean = host.trim().lowercase(Locale.ROOT)
+        if (clean == "localhost" || clean.endsWith(".local") || clean.endsWith(".lan")) {
+            return true
+        }
+        val octets = parseIpv4Octets(clean) ?: return false
+        return octets[0] == 127 ||
+            octets[0] == 10 ||
+            (octets[0] == 192 && octets[1] == 168) ||
+            (octets[0] == 172 && octets[1] in 16..31)
+    }
+
+    internal fun parseIpv4Octets(host: String): IntArray? {
+        val parts = host.split('.')
+        if (parts.size != 4) return null
+        val parsed = parts.map { part ->
+            val validToken = part.isNotEmpty() && part.length <= 3 && part.all { it.isDigit() }
+            if (validToken) part.toIntOrNull()?.takeIf { it in 0..255 } else null
+        }
+        return if (parsed.any { it == null }) null else IntArray(4) { parsed[it]!! }
+    }
 }

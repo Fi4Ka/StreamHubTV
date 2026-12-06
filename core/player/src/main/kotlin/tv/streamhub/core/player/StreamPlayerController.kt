@@ -78,8 +78,25 @@ class StreamPlayerController(
     private var maxVideoFpsCap: Int? = null
     private var extraLiveOffsetMs: Long = 0L
     private var initialStartPositionMs: Long = 0L
+    private var isLivePlayback: Boolean = true
+    @Volatile
     private var adBreakExpireAtMs: Long = 0L
     private val timelineWindow = androidx.media3.common.Timeline.Window()
+
+    private fun handleAdBreakSignal(signal: AdBreakSignal) {
+        when (signal) {
+            is AdBreakSignal.Started -> {
+                adBreakExpireAtMs = System.currentTimeMillis() + signal.expectedDurationSec * 1_000L
+                mutableUiState.update {
+                    it.copy(isAdBreakActive = true, adBreakRemainingSec = signal.expectedDurationSec)
+                }
+            }
+            AdBreakSignal.Ended -> {
+                adBreakExpireAtMs = 0L
+                mutableUiState.update { it.copy(isAdBreakActive = false, adBreakRemainingSec = 0) }
+            }
+        }
+    }
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -87,17 +104,7 @@ class StreamPlayerController(
         }
 
         override fun onMetadata(metadata: Metadata) {
-            when (val signal = AdBreakDetector.inspectMetadata(metadata)) {
-                is AdBreakSignal.Started -> {
-                    adBreakExpireAtMs = System.currentTimeMillis() + signal.expectedDurationSec * 1_000L
-                    mutableUiState.update { it.copy(isAdBreakActive = true) }
-                }
-                AdBreakSignal.Ended -> {
-                    adBreakExpireAtMs = 0L
-                    mutableUiState.update { it.copy(isAdBreakActive = false) }
-                }
-                null -> Unit
-            }
+            AdBreakDetector.inspectMetadata(metadata)?.let(::handleAdBreakSignal)
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -180,6 +187,7 @@ class StreamPlayerController(
     fun play(
         playbackSources: List<PlaybackSource>,
         startPositionMs: Long = 0L,
+        isLive: Boolean = true,
     ) {
         if (playbackSources.isEmpty()) {
             mutableUiState.update {
@@ -190,7 +198,8 @@ class StreamPlayerController(
             }
             return
         }
-        sources = if (bufferProfile == PlayerBufferProfile.LOW_LATENCY) {
+        isLivePlayback = isLive
+        sources = if (isLive && bufferProfile == PlayerBufferProfile.LOW_LATENCY) {
             playbackSources.sortedByDescending { it.isLowLatency }
         } else {
             playbackSources
@@ -222,12 +231,12 @@ class StreamPlayerController(
         return true
     }
 
-    fun toggleAudioOnly() {
-        val nextEnabled = !mutableUiState.value.isAudioOnly
+    fun setAudioOnly(enabled: Boolean) {
+        if (mutableUiState.value.isAudioOnly == enabled) return
         exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
-            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, nextEnabled)
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, enabled)
             .build()
-        mutableUiState.update { it.copy(isAudioOnly = nextEnabled) }
+        mutableUiState.update { it.copy(isAudioOnly = enabled) }
     }
 
     fun rewindLive30s(): Boolean {
@@ -325,11 +334,17 @@ class StreamPlayerController(
     }
 
     fun refreshStats() {
-        val pdtMs = resolveCurrentProgramDateTimeMs()
+        val pdtMs = resolveProgramDateTimeMs(exoPlayer, timelineWindow)
         val durationMs = exoPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
         val positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-        val adStillActive = adBreakExpireAtMs > 0L && System.currentTimeMillis() < adBreakExpireAtMs
+        val now = System.currentTimeMillis()
+        val adStillActive = adBreakExpireAtMs > 0L && now < adBreakExpireAtMs
         if (!adStillActive && adBreakExpireAtMs > 0L) adBreakExpireAtMs = 0L
+        val adRemainingSec = if (adStillActive) {
+            ((adBreakExpireAtMs - now) / 1_000L).toInt().coerceAtLeast(1)
+        } else {
+            0
+        }
         mutableUiState.update {
             it.copy(
                 stats = buildStatsSnapshot(),
@@ -338,6 +353,7 @@ class StreamPlayerController(
                 durationMs = durationMs,
                 isSeekable = exoPlayer.isCurrentMediaItemSeekable,
                 isAdBreakActive = adStillActive,
+                adBreakRemainingSec = adRemainingSec,
             )
         }
     }
@@ -381,7 +397,14 @@ class StreamPlayerController(
                 activeSourceLabel = source.qualityLabel,
             )
         }
-        val mediaSource = buildLiveMediaSource(source, bufferProfile, okHttpClient, PLAYER_USER_AGENT)
+        val mediaSource = buildLiveMediaSource(
+            source = source,
+            bufferProfile = bufferProfile,
+            okHttpClient = okHttpClient,
+            userAgent = PLAYER_USER_AGENT,
+            isLive = isLivePlayback,
+            onAdBreakSignal = ::handleAdBreakSignal,
+        )
         exoPlayer.setMediaSource(mediaSource)
         if (initialStartPositionMs > 0L) {
             exoPlayer.seekTo(initialStartPositionMs)
@@ -390,35 +413,8 @@ class StreamPlayerController(
         exoPlayer.playWhenReady = true
     }
 
-    private fun resolveCurrentProgramDateTimeMs(): Long? {
-        val timeline = exoPlayer.currentTimeline
-        if (timeline.isEmpty) return null
-        val windowIdx = exoPlayer.currentMediaItemIndex
-        if (windowIdx !in 0 until timeline.windowCount) return null
-        timeline.getWindow(windowIdx, timelineWindow)
-        val startMs = timelineWindow.windowStartTimeMs
-        return if (startMs != C.TIME_UNSET && startMs > 0L) startMs + exoPlayer.currentPosition else null
-    }
-
-    private fun buildStatsSnapshot(): PlayerStatsSnapshot {
-        val video = exoPlayer.videoFormat
-        val audio = exoPlayer.audioFormat
-        val rawFrameRate = (video?.frameRate ?: 0f).takeIf { it.isFinite() && it > 0f } ?: 0f
-        val bufferedMs = (exoPlayer.bufferedPosition - exoPlayer.currentPosition).coerceAtLeast(0L)
-        val liveLatencyMs = exoPlayer.currentLiveOffset.takeIf { it != C.TIME_UNSET && it >= 0L }
-        return PlayerStatsSnapshot(
-            resolution = formatVideoResolution(video?.width ?: 0, video?.height ?: 0),
-            fps = formatVideoFps(rawFrameRate),
-            videoFrameRateRaw = rawFrameRate,
-            videoBitrateKbps = (video?.bitrate ?: 0).coerceAtLeast(0) / 1000,
-            videoCodec = video?.codecs ?: video?.sampleMimeType ?: "—",
-            audioCodec = audio?.codecs ?: audio?.sampleMimeType ?: "—",
-            droppedFrames = totalDroppedFrames,
-            bufferedMs = bufferedMs,
-            liveLatencyMs = liveLatencyMs,
-            playbackStateLabel = mapPlaybackStateLabel(exoPlayer.playbackState, exoPlayer.isPlaying),
-        )
-    }
+    private fun buildStatsSnapshot(): PlayerStatsSnapshot =
+        buildPlayerStatsSnapshot(exoPlayer, totalDroppedFrames)
 
     companion object {
         private const val PLAYER_USER_AGENT =
@@ -504,12 +500,55 @@ class StreamPlayerController(
     }
 }
 
+fun StreamPlayerController.toggleAudioOnly() {
+    setAudioOnly(!uiState.value.isAudioOnly)
+}
+
+private fun resolveProgramDateTimeMs(
+    exoPlayer: ExoPlayer,
+    timelineWindow: androidx.media3.common.Timeline.Window,
+): Long? {
+    val timeline = exoPlayer.currentTimeline
+    if (timeline.isEmpty) return null
+    val windowIdx = exoPlayer.currentMediaItemIndex
+    if (windowIdx !in 0 until timeline.windowCount) return null
+    timeline.getWindow(windowIdx, timelineWindow)
+    val startMs = timelineWindow.windowStartTimeMs
+    return if (startMs != C.TIME_UNSET && startMs > 0L) startMs + exoPlayer.currentPosition else null
+}
+
+@OptIn(UnstableApi::class)
+private fun buildPlayerStatsSnapshot(
+    exoPlayer: ExoPlayer,
+    totalDroppedFrames: Int,
+): PlayerStatsSnapshot {
+    val video = exoPlayer.videoFormat
+    val audio = exoPlayer.audioFormat
+    val rawFrameRate = (video?.frameRate ?: 0f).takeIf { it.isFinite() && it > 0f } ?: 0f
+    val bufferedMs = (exoPlayer.bufferedPosition - exoPlayer.currentPosition).coerceAtLeast(0L)
+    val liveLatencyMs = exoPlayer.currentLiveOffset.takeIf { it != C.TIME_UNSET && it >= 0L }
+    return PlayerStatsSnapshot(
+        resolution = formatVideoResolution(video?.width ?: 0, video?.height ?: 0),
+        fps = formatVideoFps(rawFrameRate),
+        videoFrameRateRaw = rawFrameRate,
+        videoBitrateKbps = (video?.bitrate ?: 0).coerceAtLeast(0) / 1000,
+        videoCodec = video?.codecs ?: video?.sampleMimeType ?: "—",
+        audioCodec = audio?.codecs ?: audio?.sampleMimeType ?: "—",
+        droppedFrames = totalDroppedFrames,
+        bufferedMs = bufferedMs,
+        liveLatencyMs = liveLatencyMs,
+        playbackStateLabel = mapPlaybackStateLabel(exoPlayer.playbackState, exoPlayer.isPlaying),
+    )
+}
+
 @OptIn(UnstableApi::class)
 private fun buildLiveMediaSource(
     source: PlaybackSource,
     bufferProfile: PlayerBufferProfile,
     okHttpClient: OkHttpClient?,
     userAgent: String,
+    isLive: Boolean = true,
+    onAdBreakSignal: (AdBreakSignal) -> Unit = {},
 ): MediaSource {
     val dataSourceFactory: DataSource.Factory = if (okHttpClient != null) {
         OkHttpDataSource.Factory(okHttpClient)
@@ -532,25 +571,31 @@ private fun buildLiveMediaSource(
             }
     }
 
-    val baseTargetMs = PlayerBufferConfig.liveTargetOffsetMsFor(bufferProfile)
-    val targetOffsetMs = if (source.isLowLatency) {
-        baseTargetMs
-    } else {
-        baseTargetMs.coerceAtLeast(PlayerBufferConfig.LIVE_OFFSET_BALANCED_MS)
-    }
-    val mediaItem = MediaItem.Builder()
-        .setUri(source.url)
-        .setLiveConfiguration(
+    val mediaItemBuilder = MediaItem.Builder().setUri(source.url)
+    if (isLive) {
+        val baseTargetMs = PlayerBufferConfig.liveTargetOffsetMsFor(bufferProfile)
+        val targetOffsetMs = if (source.isLowLatency) {
+            baseTargetMs
+        } else {
+            baseTargetMs.coerceAtLeast(PlayerBufferConfig.LIVE_OFFSET_BALANCED_MS)
+        }
+        mediaItemBuilder.setLiveConfiguration(
             MediaItem.LiveConfiguration.Builder()
                 .setTargetOffsetMs(targetOffsetMs)
                 .setMinPlaybackSpeed(PlayerBufferConfig.LIVE_CATCHUP_MIN_SPEED)
                 .setMaxPlaybackSpeed(PlayerBufferConfig.LIVE_CATCHUP_MAX_SPEED)
                 .build(),
         )
-        .build()
+    }
+    val mediaItem = mediaItemBuilder.build()
     return when (source.protocol) {
         StreamProtocol.HLS -> HlsMediaSource.Factory(dataSourceFactory)
             .setAllowChunklessPreparation(true)
+            .apply {
+                if (isLive) {
+                    setPlaylistParserFactory(AdBreakHlsPlaylistParserFactory(onAdBreakSignal))
+                }
+            }
             .createMediaSource(mediaItem)
 
         StreamProtocol.DASH -> DashMediaSource.Factory(dataSourceFactory)

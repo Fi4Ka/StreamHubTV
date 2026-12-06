@@ -15,7 +15,8 @@ class InMemoryCookieJar : CookieJar {
     override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
         if (cookies.isEmpty()) return
         val now = System.currentTimeMillis()
-        store.compute(url.host) { _, previous ->
+        synchronized(store) {
+            val previous = store[url.host]
             val active = previous.orEmpty()
                 .filter { it.expiresAt >= now }
                 .associateBy { cookieKey(it) }
@@ -27,7 +28,11 @@ class InMemoryCookieJar : CookieJar {
                     active[cookieKey(cookie)] = cookie
                 }
             }
-            active.values.toList().takeIf { it.isNotEmpty() }
+            if (active.isEmpty()) {
+                store.remove(url.host)
+            } else {
+                store[url.host] = active.values.toList()
+            }
         }
     }
 

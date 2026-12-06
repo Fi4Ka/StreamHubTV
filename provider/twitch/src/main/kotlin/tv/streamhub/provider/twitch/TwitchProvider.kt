@@ -36,6 +36,7 @@ class TwitchProvider(
     private val gqlUrl: String = DEFAULT_GQL_URL,
     private val usherBaseUrl: String = DEFAULT_USHER_BASE_URL,
     webSocketFactory: WebSocket.Factory = httpClient,
+    private val authTokenProvider: suspend () -> PlatformAuthToken? = { null },
 ) : StreamPlatformProvider, CatalogFilterCapableProvider {
 
     private val chatClient = TwitchIrcChatClient(webSocketFactory = webSocketFactory)
@@ -90,8 +91,20 @@ class TwitchProvider(
         if (login.isEmpty()) {
             throw IOException("Не указан логин канала Twitch")
         }
-        val rawTokenJson = executeGqlPost(TwitchQueries.buildPlaybackTokenBody(login))
-        val token = TwitchParsers.parsePlaybackAccessToken(rawTokenJson)
+        val requestBody = TwitchQueries.buildPlaybackTokenBody(login)
+        val savedOAuth = runCatching { authTokenProvider()?.token?.trim() }
+            .getOrNull()
+            ?.removePrefix("oauth:")
+            ?.removePrefix("Bearer ")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        val authedToken = savedOAuth?.let { oauth ->
+            runCatching {
+                TwitchParsers.parsePlaybackAccessToken(executeGqlPost(requestBody, oauthToken = oauth))
+            }.getOrNull()
+        }
+        val token = authedToken
+            ?: TwitchParsers.parsePlaybackAccessToken(executeGqlPost(requestBody))
             ?: throw IOException("Канал ${channel.displayName} сейчас не в эфире или токен потока недоступен")
 
         val masterUrl = TwitchParsers.buildUsherMasterPlaylistUrl(
@@ -160,8 +173,11 @@ class TwitchProvider(
             TwitchParsers.parseUserLiveStreamsBatch(raw)
         }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
 
-    private suspend fun executeGqlPost(jsonBody: String): String = withContext(ioDispatcher) {
-        val request = Request.Builder()
+    private suspend fun executeGqlPost(
+        jsonBody: String,
+        oauthToken: String? = null,
+    ): String = withContext(ioDispatcher) {
+        val requestBuilder = Request.Builder()
             .url(gqlUrl)
             .header("Client-ID", PUBLIC_WEB_CLIENT_ID)
             .header("Accept", "application/json")
@@ -170,7 +186,10 @@ class TwitchProvider(
             .header("Referer", "https://www.twitch.tv/")
             .header("User-Agent", USER_AGENT)
             .post(jsonBody.toRequestBody(JSON_MEDIA_TYPE))
-            .build()
+        if (!oauthToken.isNullOrBlank()) {
+            requestBuilder.header("Authorization", "OAuth $oauthToken")
+        }
+        val request = requestBuilder.build()
 
         httpClient.newCall(request).execute().use { response ->
             val body = response.body?.string().orEmpty()

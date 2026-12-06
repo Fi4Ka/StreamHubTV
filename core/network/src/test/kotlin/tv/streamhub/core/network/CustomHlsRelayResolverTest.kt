@@ -33,6 +33,10 @@ class CustomHlsRelayResolverTest {
     @Test
     fun `rejects public cleartext HTTP, embedded credentials, and unsafe channel slugs`() {
         assertNull(CustomHlsRelayResolver.validateTemplateOrNull("http://public-proxy.example.com/{channel}.m3u8"))
+        assertNull(CustomHlsRelayResolver.validateTemplateOrNull("http://192.168.evil.com/{channel}.m3u8"))
+        assertNull(CustomHlsRelayResolver.validateTemplateOrNull("http://10.evil.com/{channel}.m3u8"))
+        assertNull(CustomHlsRelayResolver.validateTemplateOrNull("http://192.168.999.1/{channel}.m3u8"))
+        assertNotNull(CustomHlsRelayResolver.validateTemplateOrNull("http://relay.local:8080/{channel}.m3u8"))
         assertNull(CustomHlsRelayResolver.validateTemplateOrNull("https://user:pass@relay.example.com/{channel}.m3u8"))
         assertNull(CustomHlsRelayResolver.validateTemplateOrNull("ftp://relay.example.com/{channel}.m3u8"))
         assertNull(

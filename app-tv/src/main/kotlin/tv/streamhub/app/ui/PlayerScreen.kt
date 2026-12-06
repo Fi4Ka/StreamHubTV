@@ -552,35 +552,12 @@ private fun PlayerVideoContainer(
             )
         }
 
-        controlsModel.activeRaidAlert?.let { raid ->
-            RaidRadarBanner(
-                raid = raid,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 24.dp),
-            )
-        } ?: if (controlsModel.playerState.isAdBreakActive && controlsModel.adBreakBehavior != AdBreakBehavior.OFF) {
-            val adText = when {
-                controlsModel.secondaryPlayback != null -> "🔇 Рекламная пауза • звук переключён на 2-е окно"
-                controlsModel.adBreakBehavior == AdBreakBehavior.MUTE -> "🔇 Рекламная пауза • звук выключен"
-                else -> "🔉 Рекламная пауза • громкость снижена до 10%"
-            }
-            PlayerStatusBadge(
-                text = adText,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 24.dp),
-            )
-        } else {
-            controlsModel.toastMessage?.let { toast ->
-                PlayerStatusBadge(
-                    text = toast,
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = 24.dp),
-                )
-            }
-        }
+        PlayerTopCenterBanner(
+            controlsModel = controlsModel,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 24.dp),
+        )
 
         controlsModel.interactiveEventPill?.let { pillText ->
             InteractiveEventPill(
@@ -612,6 +589,32 @@ private fun PlayerVideoContainer(
 }
 
 @Composable
+private fun PlayerTopCenterBanner(
+    controlsModel: PlayerControlsModel,
+    modifier: Modifier = Modifier,
+) {
+    val raid = controlsModel.activeRaidAlert
+    when {
+        raid != null -> RaidRadarBanner(raid = raid, modifier = modifier)
+        controlsModel.playerState.isAdBreakActive -> {
+            val remSec = controlsModel.playerState.adBreakRemainingSec
+            val timerSuffix = if (remSec > 0) " (~${remSec}с)" else ""
+            val adText = when {
+                controlsModel.secondaryPlayback != null && controlsModel.adBreakBehavior != AdBreakBehavior.OFF ->
+                    "🔇 Рекламная пауза$timerSuffix • звук на 2-м окне"
+                controlsModel.adBreakBehavior == AdBreakBehavior.MUTE ->
+                    "🔇 Рекламная пауза$timerSuffix • звук выключен"
+                controlsModel.adBreakBehavior == AdBreakBehavior.DIM_10_PERCENT ->
+                    "🔉 Рекламная пауза$timerSuffix • громкость 10% • эфир продолжится сам"
+                else -> "📺 Рекламная пауза Twitch$timerSuffix • эфир продолжится автоматически"
+            }
+            PlayerStatusBadge(text = adText, modifier = modifier)
+        }
+        controlsModel.toastMessage != null -> PlayerStatusBadge(text = controlsModel.toastMessage, modifier = modifier)
+    }
+}
+
+@Composable
 private fun PlayerVideoRow(
     controller: StreamPlayerController,
     controlsModel: PlayerControlsModel,
@@ -619,27 +622,36 @@ private fun PlayerVideoRow(
     val ms = controlsModel.multistream
     val secondary = ms.secondaryPlayback
     val keepScreenOn = controlsModel.playerState.isPlaying
-    if (secondary != null && ms.layoutMode == MultistreamLayoutMode.PIP_80_20) {
+    if (secondary != null && ms.layoutMode != MultistreamLayoutMode.SPLIT_50_50) {
+        val isAudioMix = ms.layoutMode == MultistreamLayoutMode.AUDIO_MIX
         Box(modifier = Modifier.fillMaxSize()) {
             PlayerVideoSurface(
                 controller = controller,
                 keepScreenOn = keepScreenOn,
                 resizeMode = controlsModel.resizeMode,
             )
-            val secondaryHasAudio = !ms.primaryAudioFocused ||
+            val secondaryHasAudio = isAudioMix || !ms.primaryAudioFocused ||
                 (controlsModel.playerState.isAdBreakActive && controlsModel.adBreakBehavior != AdBreakBehavior.OFF)
             SecondaryPlayerPane(
                 secondary = secondary,
                 isAudioFocused = secondaryHasAudio,
                 httpClient = controlsModel.httpClient,
+                maxVideoHeightPx = 480,
+                audioOnly = isAudioMix,
                 syncDeltaStepNonce = ms.syncStepNonce,
                 pendingSyncDeltaMs = ms.pendingSyncDeltaMs,
                 onProgramDateTimeUpdate = ms.onSecondaryPdtChanged,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 20.dp, end = 20.dp)
-                    .width(336.dp)
-                    .height(189.dp),
+                modifier = if (isAudioMix) {
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 20.dp, end = 20.dp)
+                } else {
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 20.dp, end = 20.dp)
+                        .width(336.dp)
+                        .height(189.dp)
+                },
             )
         }
         return
@@ -695,11 +707,15 @@ private fun BindPlayerLifecycle(
     val hasError = (playback.errorMessage ?: controlsModel.playerState.errorMessage) != null
     val showStatsForNerds = controlsModel.showStatsForNerds
 
-    LaunchedEffect(controller, playback.sources, playback.startPositionMs) {
-        if (playback.sources.isNotEmpty()) controller.play(playback.sources, playback.startPositionMs)
+    val isLiveContent = playback.contentKind == PlaybackContentKind.LIVE
+    LaunchedEffect(controller, playback.sources, playback.startPositionMs, isLiveContent) {
+        if (playback.sources.isNotEmpty()) {
+            controller.play(playback.sources, playback.startPositionMs, isLive = isLiveContent)
+        }
     }
-    LaunchedEffect(controller, showStatsForNerds) {
-        if (!showStatsForNerds) return@LaunchedEffect
+    val needPeriodicStats = showStatsForNerds || controlsModel.playerState.isAdBreakActive
+    LaunchedEffect(controller, needPeriodicStats) {
+        if (!needPeriodicStats) return@LaunchedEffect
         while (true) {
             controller.refreshStats()
             delay(1_000L)

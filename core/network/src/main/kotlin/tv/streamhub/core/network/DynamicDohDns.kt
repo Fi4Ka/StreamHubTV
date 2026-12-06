@@ -83,7 +83,6 @@ class DynamicDohDns(
     companion object {
         private const val DOH_TIMEOUT_SEC = 4L
         private const val DOH_CALL_TIMEOUT_SEC = 5L
-        private val IPV4_LITERAL_REGEX = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
 
         internal fun defaultBootstrapClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(DOH_TIMEOUT_SEC, TimeUnit.SECONDS)
@@ -97,7 +96,7 @@ class DynamicDohDns(
                 lower.endsWith(".local") ||
                 lower.endsWith(".lan") ||
                 lower.contains(':') ||
-                IPV4_LITERAL_REGEX.matches(lower)
+                CustomHlsRelayResolver.parseIpv4Octets(lower) != null
         }
 
         internal fun prioritizeIpv4(addresses: List<InetAddress>): List<InetAddress> =

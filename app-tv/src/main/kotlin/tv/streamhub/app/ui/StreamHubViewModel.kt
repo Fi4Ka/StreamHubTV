@@ -178,6 +178,7 @@ class StreamHubViewModel(
     internal var raidClearJob: Job? = null
     internal var eventPillClearJob: Job? = null
     internal var vodProfileJob: Job? = null
+    internal var vodChatSyncJob: Job? = null
     internal var vodReplayEngine: VodChatReplayEngine? = null
     internal var lastSavedVodPosMs: Long = 0L
     internal var previousPlayback: ActivePlaybackState? = null
@@ -303,7 +304,14 @@ class StreamHubViewModel(
     )
 
     init {
-        refreshCatalog()
+        viewModelScope.launch {
+            val initialSettings = runCatching { settingsRepository.observeSettings().first() }.getOrNull()
+            if (initialSettings != null) {
+                selectedHomeLanguage.value = initialSettings.preferredHomeLanguage
+                selectedHomePlatform.value = initialSettings.preferredHomePlatform
+            }
+            refreshCatalog()
+        }
         viewModelScope.launch {
             runCatching { emoteRegistry.loadGlobalEmotes() }
         }
@@ -364,6 +372,9 @@ class StreamHubViewModel(
 
     fun selectHomePlatform(platform: Platform?) {
         selectedHomePlatform.value = platform
+        viewModelScope.launch {
+            settingsRepository.updateSettings { it.copy(preferredHomePlatform = platform) }
+        }
     }
 
     fun selectSearchPlatform(platform: Platform?) {
@@ -555,6 +566,8 @@ class StreamHubViewModel(
         secondaryResolveJob = null
         raidClearJob?.cancel()
         eventPillClearJob?.cancel()
+        vodChatSyncJob?.cancel()
+        vodChatSyncJob = null
         vodReplayEngine = null
         lastSavedVodPosMs = 0L
         previousPlayback = null

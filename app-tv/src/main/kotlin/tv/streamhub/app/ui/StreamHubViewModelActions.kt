@@ -67,6 +67,9 @@ fun StreamHubViewModel.selectHomeLanguage(language: StreamLanguageFilter) {
     categoryFetchJob?.cancel()
     categoryCatalogStreams.value = null
     mutableIsCategoryLoading.value = false
+    viewModelScope.launch {
+        settingsRepository.updateSettings { it.copy(preferredHomeLanguage = language) }
+    }
     refreshCatalog()
 }
 

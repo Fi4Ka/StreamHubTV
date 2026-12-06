@@ -44,6 +44,7 @@ enum class VideoResizeMode(val label: String) {
 enum class MultistreamLayoutMode(val label: String) {
     SPLIT_50_50("50/50"),
     PIP_80_20("PiP 80/20"),
+    AUDIO_MIX("Аудио-микс"),
 }
 
 data class PlayerUiState(
@@ -57,6 +58,7 @@ data class PlayerUiState(
     val durationMs: Long = 0L,
     val isSeekable: Boolean = false,
     val isAdBreakActive: Boolean = false,
+    val adBreakRemainingSec: Int = 0,
     val errorMessage: String? = null,
     val activeSourceLabel: String = "",
     val qualities: List<VideoQualityOption> = listOf(VideoQualityOption.Auto),

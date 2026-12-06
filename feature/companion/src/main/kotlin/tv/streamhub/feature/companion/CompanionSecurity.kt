@@ -160,7 +160,8 @@ internal object CompanionRequestSecurity {
         serverPort: Int,
     ): Boolean {
         val allowedHostNames = buildAllowedHostNames(allowedLanIp)
-        val allowedHostHeaders = buildAllowedHostHeaders(allowedHostNames, serverPort)
+        val allowTestPort80 = call.request.local.serverPort == 80
+        val allowedHostHeaders = buildAllowedHostHeaders(allowedHostNames, serverPort, allowTestPort80)
 
         val rawHostHeader = call.request.headers[HttpHeaders.Host]?.trim()?.lowercase(Locale.ROOT)
         val effectiveHost = rawHostHeader
@@ -189,13 +190,15 @@ internal object CompanionRequestSecurity {
     private fun buildAllowedHostHeaders(
         allowedHostNames: Set<String>,
         serverPort: Int,
+        allowTestPort80: Boolean = false,
     ): Set<String> = buildSet {
         for (host in allowedHostNames) {
             add(host)
             add("$host:$serverPort")
         }
-        // ktor-server-test-host WebSocket client uses localhost:80 by default
-        add("localhost:80")
+        if (allowTestPort80) {
+            add("localhost:80")
+        }
     }
 
     private fun isAllowedOrigin(

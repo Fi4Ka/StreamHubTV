@@ -18,10 +18,15 @@ fun StreamHubViewModel.startTwitchQrLogin() {
     oauthJob?.cancel()
     oauthJob = viewModelScope.launch {
         mutableTwitchOAuthState.value = TwitchOAuthUiState.RequestingCode
-        val session = authClient.requestDeviceCode().getOrElse { err ->
-            mutableTwitchOAuthState.value = TwitchOAuthUiState.Error(
-                err.message ?: "Не удалось запросить код авторизации Twitch",
-            )
+        val configuredClientId = uiState.value.settings.twitchOAuthClientId.trim()
+        val effectiveClientId = configuredClientId.ifBlank { TwitchDeviceAuthClient.DEFAULT_DEVICE_CLIENT_ID }
+        val session = authClient.requestDeviceCode(clientId = effectiveClientId).getOrElse { err ->
+            val hint = if (configuredClientId.isBlank()) {
+                "Укажите свой Twitch Public Client-ID (dev.twitch.tv) через QR-Компаньон"
+            } else {
+                err.message ?: "Не удалось запросить код авторизации Twitch"
+            }
+            mutableTwitchOAuthState.value = TwitchOAuthUiState.Error(hint)
             return@launch
         }
         val qrMatrix = withContext(Dispatchers.Default) {
@@ -38,7 +43,7 @@ fun StreamHubViewModel.startTwitchQrLogin() {
         var pollIntervalMs = session.intervalSec * 1_000L
         while (System.currentTimeMillis() < deadlineMs) {
             delay(pollIntervalMs)
-            when (val poll = authClient.pollDeviceToken(session.deviceCode)) {
+            when (val poll = authClient.pollDeviceToken(session.deviceCode, clientId = effectiveClientId)) {
                 DeviceTokenPollResult.Pending -> Unit
                 DeviceTokenPollResult.SlowDown -> pollIntervalMs += 2_000L
                 DeviceTokenPollResult.Expired -> {

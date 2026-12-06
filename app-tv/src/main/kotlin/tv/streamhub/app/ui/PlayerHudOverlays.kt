@@ -26,6 +26,7 @@ import tv.streamhub.core.domain.model.ChatDisplayMode
 import tv.streamhub.core.domain.model.PlaybackContentKind
 import tv.streamhub.core.player.PlayerUiState
 import tv.streamhub.core.player.StreamPlayerController
+import tv.streamhub.core.player.toggleAudioOnly
 
 private const val CO_STREAM_SYNC_STEP_MS = 1_000L
 private const val VOD_SEEK_SHORT_MS = 10_000L

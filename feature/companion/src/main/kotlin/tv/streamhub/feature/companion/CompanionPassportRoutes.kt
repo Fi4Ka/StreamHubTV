@@ -17,6 +17,40 @@ internal data class RelayUrlResponse(
     val enabled: Boolean,
 )
 
+@Serializable
+internal data class TwitchClientIdRequest(
+    val clientId: String = "",
+)
+
+@Serializable
+internal data class TwitchClientIdResponse(
+    val configured: Boolean,
+)
+
+private val VALID_TWITCH_CLIENT_ID = Regex("^[a-zA-Z0-9]{15,40}$")
+
+internal suspend fun ApplicationCall.handleSetTwitchClientId(ctx: CompanionRouteContext) {
+    val body = when (val parsed = receiveBoundedJson<TwitchClientIdRequest>()) {
+        JsonBodyOutcome.PayloadTooLargeResponded -> return
+        JsonBodyOutcome.InvalidJson -> {
+            respondJson(HttpStatusCode.BadRequest, ErrorResponse("Invalid JSON"))
+            return
+        }
+        is JsonBodyOutcome.Ok -> parsed.value
+    }
+    val raw = body.clientId.trim()
+    if (raw.isNotEmpty() && !VALID_TWITCH_CLIENT_ID.matches(raw)) {
+        respondJson(HttpStatusCode.BadRequest, ErrorResponse("Некорректный формат Twitch Client-ID"))
+        return
+    }
+    ctx.settingsRepository.updateSettings { current ->
+        current.copy(twitchOAuthClientId = raw)
+    }
+    ctx.onEventMessage(if (raw.isEmpty()) "Twitch Client-ID сброшен" else "Сохранён Twitch Public Client-ID")
+    ctx.wsHub.broadcastStateUpdated()
+    respondJson(HttpStatusCode.OK, TwitchClientIdResponse(configured = raw.isNotEmpty()))
+}
+
 internal suspend fun ApplicationCall.handleSetRelayUrl(ctx: CompanionRouteContext) {
     val body = when (val parsed = receiveBoundedJson<RelayUrlRequest>()) {
         JsonBodyOutcome.PayloadTooLargeResponded -> return
