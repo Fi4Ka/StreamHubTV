@@ -66,6 +66,7 @@ internal fun SecondaryPlayerPane(
             okHttpClient = httpClient,
             handleAudioFocus = false,
             enableMediaSession = false,
+            detectAdBreaks = false,
         )
     }
     val playerState by controller.uiState.collectAsStateWithLifecycle()

@@ -71,7 +71,6 @@ fun StreamHubTvApp(
     val activePlayback = state.activePlayback
     val liveHubListState = rememberLazyListState()
     val tabFocusRequesters = remember { List(TvDestination.entries.size) { FocusRequester() } }
-    var initialTabFocusRequested by remember { mutableStateOf(false) }
 
     if (activePlayback != null) {
         ActivePlayerHost(
@@ -111,8 +110,6 @@ fun StreamHubTvApp(
         viewModel = viewModel,
         liveHubListState = liveHubListState,
         tabFocusRequesters = tabFocusRequesters,
-        shouldRequestInitialTabFocus = !initialTabFocusRequested,
-        onInitialTabFocusApplied = { initialTabFocusRequested = true },
         modifier = modifier,
     )
 }
@@ -211,8 +208,6 @@ private fun StreamHubBrowseShell(
     viewModel: StreamHubViewModel,
     liveHubListState: LazyListState,
     tabFocusRequesters: List<FocusRequester>,
-    shouldRequestInitialTabFocus: Boolean,
-    onInitialTabFocusApplied: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val coroutineScope = rememberCoroutineScope()
@@ -233,11 +228,8 @@ private fun StreamHubBrowseShell(
     LaunchedEffect(state.selectedDestination) {
         exitConfirmArmed = false
     }
-    LaunchedEffect(shouldRequestInitialTabFocus) {
-        if (shouldRequestInitialTabFocus) {
-            onInitialTabFocusApplied()
-            runCatching { tabFocusRequesters[state.selectedDestination.ordinal].requestFocus() }
-        }
+    LaunchedEffect(Unit) {
+        runCatching { tabFocusRequesters[state.selectedDestination.ordinal].requestFocus() }
     }
 
     val interceptRootBack = state.selectedDestination != TvDestination.LIVE ||
@@ -393,7 +385,7 @@ private fun SettingsDestinationHost(
         settings = state.settings,
         companion = state.companion,
         otaState = otaState,
-        currentVersionName = viewModel.otaUpdater?.currentVersionName ?: "1.2.1",
+        currentVersionName = viewModel.otaUpdater?.currentVersionName ?: "1.2.3",
         oauthState = oauthState,
         savedTwitchUsername = configuredNicknames[tv.streamhub.core.domain.model.Platform.TWITCH],
         savedKickUsername = configuredNicknames[tv.streamhub.core.domain.model.Platform.KICK],
@@ -529,12 +521,14 @@ internal fun EmptyStateTvCard(
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 )
                 Text(
                     text = description,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 12.sp,
                     maxLines = 2,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 )
             }
         }
@@ -545,18 +539,23 @@ internal fun EmptyStateTvCard(
 internal fun PlatformBadgeChip(
     text: String,
     accentColor: Color,
+    textColor: Color = accentColor,
 ) {
     Box(
         modifier = Modifier
             .background(
-                color = accentColor.copy(alpha = 0.22f),
+                color = Color(0xD90D1117),
+                shape = RoundedCornerShape(6.dp),
+            )
+            .background(
+                color = accentColor.copy(alpha = 0.24f),
                 shape = RoundedCornerShape(6.dp),
             )
             .padding(horizontal = 8.dp, vertical = 4.dp),
     ) {
         Text(
             text = text,
-            color = accentColor,
+            color = textColor,
             fontSize = 12.sp,
             fontWeight = FontWeight.Bold,
         )

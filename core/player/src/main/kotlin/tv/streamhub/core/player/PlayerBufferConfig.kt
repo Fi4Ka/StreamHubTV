@@ -9,6 +9,9 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.LoadControl
+import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import tv.streamhub.core.domain.model.PlayerBufferProfile
 
 data class BufferParameters(
@@ -94,11 +97,29 @@ object StreamPlayerFactory {
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
+        val adaptiveFactory = AdaptiveTrackSelection.Factory(
+            ABR_MIN_DURATION_FOR_QUALITY_INCREASE_MS,
+            ABR_MAX_DURATION_FOR_QUALITY_DECREASE_MS,
+            ABR_MIN_DURATION_TO_RETAIN_AFTER_DISCARD_MS,
+            ABR_BANDWIDTH_FRACTION,
+        )
+        val trackSelector = DefaultTrackSelector(appContext, adaptiveFactory)
+        val bandwidthMeter = DefaultBandwidthMeter.Builder(appContext)
+            .setInitialBitrateEstimate(TV_INITIAL_BITRATE_ESTIMATE_BPS)
+            .build()
         return ExoPlayer.Builder(appContext, renderersFactory)
+            .setTrackSelector(trackSelector)
+            .setBandwidthMeter(bandwidthMeter)
             .setLoadControl(PlayerBufferConfig.createLoadControl(profile))
             .setAudioAttributes(audioAttributes, handleAudioFocus)
             .setHandleAudioBecomingNoisy(handleAudioFocus)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
     }
+
+    private const val ABR_MIN_DURATION_FOR_QUALITY_INCREASE_MS = 3_000
+    private const val ABR_MAX_DURATION_FOR_QUALITY_DECREASE_MS = 10_000
+    private const val ABR_MIN_DURATION_TO_RETAIN_AFTER_DISCARD_MS = 10_000
+    private const val ABR_BANDWIDTH_FRACTION = 0.75f
+    private const val TV_INITIAL_BITRATE_ESTIMATE_BPS = 5_000_000L
 }

@@ -295,6 +295,6 @@ class DefaultEmoteRegistry(
         const val DEFAULT_BTTV_BASE_URL = "https://api.betterttv.net/3"
         const val DEFAULT_FFZ_BASE_URL = "https://api.frankerfacez.com/v1"
         private const val USER_AGENT =
-            "Mozilla/5.0 (Linux; Android 14; Android TV) AppleWebKit/537.36 StreamHubTV/0.6"
+            "Mozilla/5.0 (Linux; Android 14; Android TV) AppleWebKit/537.36 StreamHubTV/1.2.3"
     }
 }

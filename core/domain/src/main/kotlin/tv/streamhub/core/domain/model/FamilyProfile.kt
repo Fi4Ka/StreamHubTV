@@ -22,6 +22,9 @@ object BuiltInFamilyProfiles {
         "Casino",
         "Virtual Casino",
         "Pools, Hot Tubs, and Beaches",
+        "Pools, Hot Tubs",
+        "Hot Tubs",
+        "Bikinis",
         "Poker",
         "Blackjack",
         "Gambling",
@@ -66,10 +69,10 @@ object FamilyProfileFilter {
         "слоты",
         "slots",
         "рулетка",
-        "деп",
         "gambling",
         "алкострим",
     )
+    private val WHOLE_WORD_BLOCKED_REGEX = Regex("""(^|[^\p{L}\d])деп($|[^\p{L}\d])""")
 
     fun isStreamAllowed(stream: StreamInfo, profile: FamilyProfile): Boolean =
         isTextAllowed(title = stream.title, categoryName = stream.categoryName, profile = profile)
@@ -84,6 +87,9 @@ object FamilyProfileFilter {
         if (!profile.isKidSafe) return true
 
         val titleLower = title.lowercase()
-        return KID_BLOCKED_TITLE_KEYWORDS.none { keyword -> keyword in titleLower || keyword in categoryLower }
+        val keywordHit = KID_BLOCKED_TITLE_KEYWORDS.any { keyword ->
+            keyword in titleLower || keyword in categoryLower
+        }
+        return !keywordHit && !WHOLE_WORD_BLOCKED_REGEX.containsMatchIn(titleLower)
     }
 }

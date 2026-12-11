@@ -3,6 +3,7 @@ package tv.streamhub.core.network
 import kotlinx.serialization.json.Json
 import okhttp3.Cookie
 import okhttp3.CookieJar
+import okhttp3.Dispatcher
 import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
@@ -83,6 +84,12 @@ object NetworkClientFactory {
         readTimeoutSeconds: Long = 20,
         dns: Dns = Dns.SYSTEM,
     ): OkHttpClient = OkHttpClient.Builder()
+        .dispatcher(
+            Dispatcher().apply {
+                maxRequests = 64
+                maxRequestsPerHost = 12
+            },
+        )
         .cookieJar(cookieJar)
         .dns(dns)
         .connectTimeout(connectTimeoutSeconds, TimeUnit.SECONDS)

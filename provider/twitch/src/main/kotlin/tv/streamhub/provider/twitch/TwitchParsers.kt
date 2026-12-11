@@ -281,14 +281,18 @@ internal object TwitchParsers {
         )
     }
 
+    private val isoUtcFormat = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat =
+            SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("UTC")
+            }
+    }
+
     internal fun parseIsoTimestampMs(rawIso: String?): Long? {
         val trimmed = rawIso?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         return runCatching {
             val normalized = trimmed.replace(FRACTIONAL_SECONDS_REGEX, "Z")
-            val parser = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
-                timeZone = TimeZone.getTimeZone("UTC")
-            }
-            parser.parse(normalized)?.time
+            isoUtcFormat.get()?.parse(normalized)?.time
         }.getOrNull()
     }
 

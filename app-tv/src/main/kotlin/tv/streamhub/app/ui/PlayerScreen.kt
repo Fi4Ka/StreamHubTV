@@ -18,12 +18,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -415,15 +415,17 @@ private fun PlayerScreenLayout(
             if (displayMode == ChatDisplayMode.OVERLAY) {
                 val isPipActive = controlsModel.secondaryPlayback != null &&
                     controlsModel.multistream.layoutMode == MultistreamLayoutMode.PIP_80_20
+                val hudVisible = controlsModel.controlsVisible
+                val (chatAlignment, bottomPad, heightFraction) = computeOverlayChatPlacement(hudVisible, isPipActive)
                 LiveChatPanelHost(
                     chat = chat,
                     displayMode = ChatDisplayMode.OVERLAY,
                     showPlatformTag = showPlatformTag,
                     modifier = Modifier
-                        .align(if (isPipActive) Alignment.BottomEnd else Alignment.CenterEnd)
-                        .padding(end = 24.dp, bottom = if (isPipActive) 24.dp else 0.dp)
+                        .align(chatAlignment)
+                        .padding(top = if (hudVisible) 76.dp else 0.dp, end = 24.dp, bottom = bottomPad)
                         .width(380.dp)
-                        .fillMaxHeight(if (isPipActive) 0.52f else 0.75f),
+                        .fillMaxHeight(heightFraction),
                 )
             }
         }
@@ -613,20 +615,22 @@ private fun PlayerVideoContainer(
             )
         }
 
-        PlayerTopCenterBanner(
-            controlsModel = controlsModel,
+        Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .padding(top = 24.dp),
-        )
-
-        controlsModel.interactiveEventPill?.let { pillText ->
-            InteractiveEventPill(
-                text = pillText,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 74.dp),
-            )
+                .widthIn(max = 480.dp)
+                .padding(
+                    top = if (controlsModel.showStatsForNerds) 144.dp else 20.dp,
+                    start = 16.dp,
+                    end = 16.dp,
+                ),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            PlayerTopCenterBanner(controlsModel = controlsModel)
+            controlsModel.interactiveEventPill?.let { pillText ->
+                InteractiveEventPill(text = pillText)
+            }
         }
 
         PlayerCenterStatusOverlay(
@@ -649,13 +653,6 @@ private fun PlayerVideoContainer(
     }
 }
 
-private data class SecondaryPaneRenderSpec(
-    val secondary: ActivePlaybackState,
-    val hasAudio: Boolean,
-    val capPx: Int,
-    val audioOnly: Boolean,
-)
-
 @Composable
 private fun PlayerVideoRow(
     controller: StreamPlayerController,
@@ -663,63 +660,45 @@ private fun PlayerVideoRow(
 ) {
     val ms = controlsModel.multistream
     val secondary = ms.secondaryPlayback
-    val keepScreenOn = controlsModel.playerState.isPlaying
-    val isAudioMix = ms.layoutMode == MultistreamLayoutMode.AUDIO_MIX
-    val secondaryHasAudio = !controlsModel.privateListeningActive && (
-        isAudioMix ||
-            !ms.primaryAudioFocused ||
-            (controlsModel.playerState.isAdBreakActive && controlsModel.adBreakBehavior != AdBreakBehavior.OFF)
-        )
-    val primarySurface = remember(controller) {
-        movableContentOf<Boolean, VideoResizeMode> { keepOn, resize ->
-            PlayerVideoSurface(controller = controller, keepScreenOn = keepOn, resizeMode = resize)
+    val isSplit = secondary != null && ms.layoutMode == MultistreamLayoutMode.SPLIT_50_50
+    val isAudioMix = secondary != null && ms.layoutMode == MultistreamLayoutMode.AUDIO_MIX
+    val secondaryHasAudio = computeSecondaryHasAudio(
+        privateListeningActive = controlsModel.privateListeningActive,
+        isAudioMix = isAudioMix,
+        primaryAudioFocused = ms.primaryAudioFocused,
+        isAdBreakActive = controlsModel.playerState.isAdBreakActive,
+        adBreakBehavior = controlsModel.adBreakBehavior,
+    )
+    Box(modifier = Modifier.fillMaxSize()) {
+        val primaryMod = if (isSplit) {
+            val borderColor = if (ms.primaryAudioFocused) Color(0xFF53FC18) else Color(0x44FFFFFF)
+            Modifier.align(Alignment.CenterStart).fillMaxWidth(0.5f).fillMaxHeight().border(2.dp, borderColor)
+        } else {
+            Modifier.fillMaxSize()
         }
-    }
-    val secondaryPane = remember(secondary?.channel?.compositeKey) {
-        movableContentOf<SecondaryPaneRenderSpec, Modifier> { spec, mod ->
+        Box(modifier = primaryMod) {
+            PlayerVideoSurface(
+                controller = controller,
+                keepScreenOn = controlsModel.playerState.isPlaying,
+                resizeMode = controlsModel.resizeMode,
+            )
+        }
+        if (secondary != null) {
+            val secondaryMod = when {
+                isSplit -> Modifier.align(Alignment.CenterEnd).fillMaxWidth(0.5f).fillMaxHeight()
+                isAudioMix -> Modifier.align(Alignment.TopEnd).padding(top = 68.dp, end = 24.dp)
+                else -> Modifier.align(Alignment.TopEnd).padding(top = 68.dp, end = 24.dp).width(336.dp).height(189.dp)
+            }
             SecondaryPlayerPane(
-                secondary = spec.secondary,
-                isAudioFocused = spec.hasAudio,
+                secondary = secondary,
+                isAudioFocused = secondaryHasAudio,
                 httpClient = controlsModel.httpClient,
-                maxVideoHeightPx = spec.capPx,
-                audioOnly = spec.audioOnly,
+                maxVideoHeightPx = if (isSplit) 720 else 480,
+                audioOnly = isAudioMix,
                 syncDeltaStepNonce = ms.syncStepNonce,
                 pendingSyncDeltaMs = ms.pendingSyncDeltaMs,
                 onProgramDateTimeUpdate = ms.onSecondaryPdtChanged,
-                modifier = mod,
-            )
-        }
-    }
-    if (secondary != null && ms.layoutMode != MultistreamLayoutMode.SPLIT_50_50) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            primarySurface(keepScreenOn, controlsModel.resizeMode)
-            val overlayMod = if (isAudioMix) {
-                Modifier.align(Alignment.TopEnd).padding(top = 20.dp, end = 20.dp)
-            } else {
-                Modifier.align(Alignment.TopEnd).padding(top = 20.dp, end = 20.dp).width(336.dp).height(189.dp)
-            }
-            secondaryPane(SecondaryPaneRenderSpec(secondary, secondaryHasAudio, 480, isAudioMix), overlayMod)
-        }
-        return
-    }
-    Row(modifier = Modifier.fillMaxSize()) {
-        val primaryBorder = when {
-            secondary == null -> Color.Transparent
-            ms.primaryAudioFocused -> Color(0xFF53FC18)
-            else -> Color(0x44FFFFFF)
-        }
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight()
-                .then(if (secondary != null) Modifier.border(2.dp, primaryBorder) else Modifier),
-        ) {
-            primarySurface(keepScreenOn, controlsModel.resizeMode)
-        }
-        if (secondary != null) {
-            secondaryPane(
-                SecondaryPaneRenderSpec(secondary, secondaryHasAudio, 720, false),
-                Modifier.weight(1f).fillMaxHeight(),
+                modifier = secondaryMod,
             )
         }
     }
@@ -746,11 +725,13 @@ private fun BindPlayerLifecycle(
             controller.play(playback.sources, playback.startPositionMs, isLive = isLiveContent)
         }
     }
-    val needPeriodicStats = showStatsForNerds || controlsModel.playerState.isAdBreakActive
-    LaunchedEffect(controller, needPeriodicStats) {
-        if (!needPeriodicStats) return@LaunchedEffect
+    val needPeriodicTick = showStatsForNerds ||
+        (isLiveContent && controlsModel.adBreakBehavior != AdBreakBehavior.OFF) ||
+        controlsModel.playerState.isAdBreakActive
+    LaunchedEffect(controller, needPeriodicTick, showStatsForNerds) {
+        if (!needPeriodicTick) return@LaunchedEffect
         while (true) {
-            controller.refreshStats()
+            controller.refreshStats(includeFullStats = showStatsForNerds)
             delay(1_000L)
         }
     }

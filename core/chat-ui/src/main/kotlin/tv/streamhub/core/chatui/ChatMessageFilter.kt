@@ -10,7 +10,6 @@ data class CollapsedChatItem(
 
 object ChatMessageFilter {
     private const val DEFAULT_SPAM_COLLAPSE_WINDOW_MS = 10_000L
-    private val MULTI_SPACE_REGEX = Regex("\\s+")
     private val KNOWN_BOT_USERNAMES: Set<String> = setOf(
         "nightbot",
         "streamelements",
@@ -20,6 +19,8 @@ object ChatMessageFilter {
         "wizebot",
         "botrix",
         "kickbot",
+        "chatbot",
+        "vkchatbot",
         "soundalerts",
         "kofistreambot",
         "playwithviewersbot",
@@ -67,7 +68,7 @@ object ChatMessageFilter {
         val result = ArrayList<CollapsedChatItem>(messages.size)
         var lastNormalizedKey = ""
         for (msg in messages) {
-            val normalizedKey = msg.text.trim().replace(MULTI_SPACE_REGEX, " ").lowercase(Locale.ROOT)
+            val normalizedKey = normalizeSpamKey(msg.text)
             val prev = result.lastOrNull()
             val canCollapse = prev != null &&
                 normalizedKey.isNotEmpty() &&
@@ -83,5 +84,25 @@ object ChatMessageFilter {
             }
         }
         return result
+    }
+
+    private fun normalizeSpamKey(raw: String): String {
+        val sb = StringBuilder(raw.length)
+        var inWhitespace = true
+        for (ch in raw) {
+            if (ch.isWhitespace()) {
+                if (!inWhitespace) {
+                    sb.append(' ')
+                    inWhitespace = true
+                }
+            } else {
+                sb.append(ch.lowercaseChar())
+                inWhitespace = false
+            }
+        }
+        if (sb.isNotEmpty() && sb[sb.length - 1] == ' ') {
+            sb.setLength(sb.length - 1)
+        }
+        return sb.toString()
     }
 }

@@ -202,7 +202,7 @@ private fun RecentlyWatchedRow(
 ) {
     LazyRow(
         horizontalArrangement = Arrangement.spacedBy(16.dp),
-        contentPadding = PaddingValues(vertical = 4.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
     ) {
         items(entries, key = { "hist_${it.compositeKey}" }, contentType = { "history_card" }) { entry ->
             EmptyStateTvCard(
@@ -266,7 +266,7 @@ private fun FavoritesLiveRow(
 ) {
     LazyRow(
         horizontalArrangement = Arrangement.spacedBy(16.dp),
-        contentPadding = PaddingValues(vertical = 4.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
     ) {
         if (favoriteLiveStreams.isNotEmpty()) {
             items(
@@ -310,13 +310,18 @@ private fun PopularStreamsRow(
 ) {
     LazyRow(
         horizontalArrangement = Arrangement.spacedBy(16.dp),
-        contentPadding = PaddingValues(vertical = 4.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
     ) {
         if (liveStreams.isEmpty()) {
             item(key = "pop_empty", contentType = "empty_card") {
                 val targetPlatform = selectedPlatform
+                val emptyTitle = when {
+                    isRefreshing -> "Загрузка эфиров..."
+                    targetPlatform != null -> "Нет эфиров по фильтру"
+                    else -> "Эфиры не загружены"
+                }
                 EmptyStateTvCard(
-                    title = if (isRefreshing) "Загрузка эфиров..." else "Эфиры не загружены",
+                    title = emptyTitle,
                     description = "Нажмите OK, чтобы повторить запрос к каталогу трансляций.",
                     badgeText = targetPlatform?.shortBadge ?: "ALL",
                     badgeColor = Color(targetPlatform?.accentColorHex ?: Platform.VK_VIDEO.accentColorHex),
@@ -528,6 +533,7 @@ private fun StreamCardThumbnail(stream: StreamInfo) {
             PlatformBadgeChip(
                 text = "LIVE • ${formatViewerCount(stream.viewerCount)}",
                 accentColor = Color(0xFFE53935),
+                textColor = Color.White,
             )
         }
         val langTag = stream.language.trim().uppercase(Locale.ROOT)
@@ -539,7 +545,8 @@ private fun StreamCardThumbnail(stream: StreamInfo) {
             ) {
                 PlatformBadgeChip(
                     text = langTag,
-                    accentColor = Color(0xCC1E2634),
+                    accentColor = Color(0xFF58657A),
+                    textColor = Color.White,
                 )
             }
         }

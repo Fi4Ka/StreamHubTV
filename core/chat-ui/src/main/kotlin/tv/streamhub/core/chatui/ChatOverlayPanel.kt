@@ -14,6 +14,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -84,6 +85,12 @@ fun ChatOverlayPanel(
         }
         ChatMessageFilter.collapseSpam(filtered).asReversed()
     }
+    val newestItem = collapsedReversed.firstOrNull()
+    LaunchedEffect(newestItem?.message?.id, newestItem?.repeatCount) {
+        if (collapsedReversed.isNotEmpty()) {
+            listState.scrollToItem(0)
+        }
+    }
 
     val backgroundColor = when (displayMode) {
         ChatDisplayMode.SIDEBAR -> ChatPanelBackground
@@ -127,6 +134,18 @@ fun ChatOverlayPanel(
             }
         }
     }
+}
+
+private fun ensureReadableOnDark(color: Color): Color {
+    val luminance = 0.2126f * color.red + 0.7152f * color.green + 0.0722f * color.blue
+    if (luminance >= 0.24f) return color
+    val boost = ((0.36f - luminance) / 0.36f).coerceIn(0.35f, 0.72f)
+    return Color(
+        red = (color.red + (1f - color.red) * boost).coerceIn(0f, 1f),
+        green = (color.green + (1f - color.green) * boost).coerceIn(0f, 1f),
+        blue = (color.blue + (1f - color.blue) * boost).coerceIn(0f, 1f),
+        alpha = color.alpha,
+    )
 }
 
 @Composable
@@ -248,7 +267,7 @@ private fun buildRenderedMessage(
         }
         withStyle(
             SpanStyle(
-                color = Color(message.authorColorHex),
+                color = ensureReadableOnDark(Color(message.authorColorHex)),
                 fontWeight = FontWeight.Bold,
             ),
         ) {

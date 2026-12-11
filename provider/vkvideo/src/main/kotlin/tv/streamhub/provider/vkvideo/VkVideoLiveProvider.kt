@@ -243,17 +243,35 @@ class VkVideoLiveProvider(
     }.onFailure { if (it is CancellationException) throw it }
 
     override suspend fun resolveVodSources(vod: VodInfo): Result<List<PlaybackSource>> = runCatching {
-        val sources = VkVodAndClipExtractor.buildVodPlaybackSources(vod)
+        val direct = VkVodAndClipExtractor.buildVodPlaybackSources(vod)
+        if (direct.isNotEmpty()) return@runCatching direct
+        val slug = vod.channel.slug.ifBlank { vod.channel.id }.trim()
+        val vodId = vod.id.trim()
+        if (slug.isEmpty() || vodId.isEmpty()) {
+            throw IOException("Поток записи VK Видео Live недоступен")
+        }
+        val encodedSlug = encodeSlugPath(slug)
+        val encodedVodId = encodeSlugPath(vodId)
+        val detailRaw = executeGet(
+            "${baseUrl.trimEnd('/')}/blog/$encodedSlug/public_video_stream/record/$encodedVodId",
+        )
+        val resolvedUrl = VkVodAndClipExtractor.parseVodDetailPlaybackUrl(detailRaw)
+        val sources = VkVodAndClipExtractor.buildVodPlaybackSources(resolvedUrl)
         if (sources.isEmpty()) throw IOException("Поток записи VK Видео Live недоступен")
         sources
-    }
+    }.onFailure { if (it is CancellationException) throw it }
 
     override suspend fun getChannelClips(channel: Channel, limit: Int): Result<List<ClipInfo>> = runCatching {
         val slug = channel.slug.ifBlank { channel.id }.trim()
         if (slug.isEmpty()) return@runCatching emptyList()
         val encoded = encodeSlugPath(slug)
         val safeLimit = limit.coerceIn(1, 30)
-        val raw = executeGet("${baseUrl.trimEnd('/')}/blog/$encoded/public_video_stream/clip/?limit=$safeLimit")
+        val raw = runCatching {
+            executeGet("${baseUrl.trimEnd('/')}/blog/$encoded/public_video_stream/clip/?limit=$safeLimit")
+        }.getOrElse { err ->
+            if (err.message?.contains("HTTP 404") == true) return@runCatching emptyList()
+            throw err
+        }
         VkVodAndClipExtractor.parseChannelClips(channel, raw, safeLimit)
     }.onFailure { if (it is CancellationException) throw it }
 

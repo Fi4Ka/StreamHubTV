@@ -1,6 +1,7 @@
 package tv.streamhub.core.player
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -8,42 +9,58 @@ import org.junit.Test
 class AdBreakDetectorTest {
 
     @Test
-    fun `detects HLS stitched-ad and SCTE35-OUT start markers with duration`() {
-        val twitchAd = AdBreakDetector.inspectRawText(
-            """EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad",DURATION=30.0""",
+    fun `extractAdTimeRanges aligns stitched ad to PDT and excludes trailing live gameplay`() {
+        val adStart = AdBreakDetector.parseIsoUtcEpochMs("2026-12-11T10:00:00.000Z")!!
+        val liveResume = adStart + 30_000L
+        val tags = listOf(
+            """#EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad",START-DATE="2026-12-11T10:00:00.000Z",DURATION=30.000""",
+            """#EXT-X-DATERANGE:ID="q0",CLASS="twitch-ad-quartile",START-DATE="2026-12-11T10:00:28.000Z",DURATION=2.000,X-TV-TWITCH-AD-QUARTILE="4"""",
+            """#EXT-X-DATERANGE:ID="src-live",CLASS="twitch-stream-source",START-DATE="2026-12-11T10:00:30.000Z",X-TV-TWITCH-STREAM-SOURCE="live"""",
         )
-        assertTrue(twitchAd is AdBreakSignal.Started)
-        assertEquals(30, (twitchAd as AdBreakSignal.Started).expectedDurationSec)
+        val segments = listOf(
+            PlaylistSegmentWindow(adStart + 26_000L, adStart + 28_000L, title = "Amazon|ad-1"),
+            PlaylistSegmentWindow(adStart + 28_000L, liveResume, title = "Amazon|ad-2"),
+            PlaylistSegmentWindow(liveResume, liveResume + 2_000L, title = "live"),
+            PlaylistSegmentWindow(liveResume + 2_000L, liveResume + 4_000L, title = "live"),
+        )
 
-        val scteAd = AdBreakDetector.inspectRawText("SCTE35-OUT=0xFC30,PLANNED-DURATION=60.5")
-        assertTrue(scteAd is AdBreakSignal.Started)
-        assertEquals(60, (scteAd as AdBreakSignal.Started).expectedDurationSec)
+        val ranges = AdBreakDetector.extractAdTimeRanges(tags, segments)
+        assertEquals(1, ranges.size)
+        assertEquals(adStart, ranges[0].startPdtMs)
+        assertEquals(liveResume, ranges[0].endPdtMs)
+
+        // During ad -> active; right after live resumes -> NOT active even though stitched-ad tag lingers!
+        assertNotNull(AdBreakDetector.findActiveAdRange(ranges, adStart + 15_000L))
+        assertNull(AdBreakDetector.findActiveAdRange(ranges, adStart - 5_000L))
+        assertNull(AdBreakDetector.findActiveAdRange(ranges, liveResume + 500L))
     }
 
     @Test
-    fun `detects ad end markers and ignores regular stream metadata`() {
-        assertEquals(AdBreakSignal.Ended, AdBreakDetector.inspectRawText("SCTE35-IN=0xFC30"))
-        assertEquals(AdBreakSignal.Ended, AdBreakDetector.inspectRawText("twitch-ad-end"))
-        assertNull(AdBreakDetector.inspectRawText("TIT2: Now Playing Lo-Fi Beats"))
-        assertNull(AdBreakDetector.inspectRawText(""))
+    fun `ignores quartile tags, empty zero-duration pods, and bare SCTE35-OUT without ad segments`() {
+        val tags = listOf(
+            """#EXT-X-DATERANGE:ID="empty",CLASS="twitch-stitched-ad",START-DATE="2026-12-11T10:00:00Z",DURATION=0.000""",
+            """#EXT-X-DATERANGE:ID="unfilled",CLASS="twitch-stitched-ad",START-DATE="2026-12-11T10:01:00Z",DURATION=30.0,X-TV-TWITCH-AD-POD-FILLED-DURATION="0"""",
+            """#EXT-X-DATERANGE:ID="q1",CLASS="twitch-ad-quartile",START-DATE="2026-12-11T10:02:00Z",DURATION=2.0,X-TV-TWITCH-AD-QUARTILE="1"""",
+            """#EXT-X-DATERANGE:ID="scte",SCTE35-OUT=0xFC30,START-DATE="2026-12-11T10:03:00Z",PLANNED-DURATION=60.0""",
+        )
+        val liveStart = AdBreakDetector.parseIsoUtcEpochMs("2026-12-11T10:00:00Z")!!
+        val segments = listOf(
+            PlaylistSegmentWindow(liveStart, liveStart + 2_000L, title = "live"),
+        )
+        assertTrue(AdBreakDetector.extractAdTimeRanges(tags, segments).isEmpty())
+        assertNull(AdBreakDetector.inspectRawText("""CLASS="twitch-ad-quartile",DURATION=2.0,X-TV-TWITCH-AD-QUARTILE="2""""))
+        assertNull(AdBreakDetector.inspectRawText("""CLASS="twitch-stitched-ad",DURATION=0.0"""))
     }
 
     @Test
-    fun `inspectPlaylistLines detects twitch-stitched-ad start and clears when ad leaves sliding window`() {
-        val start = AdBreakDetector.inspectPlaylistLines(
-            lines = listOf(
-                "#EXT-X-PROGRAM-DATE-TIME:2026-12-06T09:00:00Z",
-                """#EXT-X-DATERANGE:ID="stitched-ad-42",CLASS="twitch-stitched-ad",DURATION=15.0""",
-            ),
-            wasAdActive = false,
+    fun `trims stitched-ad tag if live segments already replaced the slot`() {
+        val start = AdBreakDetector.parseIsoUtcEpochMs("2026-12-11T11:00:00Z")!!
+        val tags = listOf(
+            """#EXT-X-DATERANGE:ID="ad-1",CLASS="twitch-stitched-ad",START-DATE="2026-12-11T11:00:00Z",DURATION=30.0""",
         )
-        assertTrue(start is AdBreakSignal.Started)
-        assertEquals(15, (start as AdBreakSignal.Started).expectedDurationSec)
-
-        val end = AdBreakDetector.inspectPlaylistLines(
-            lines = listOf("#EXT-X-PROGRAM-DATE-TIME:2026-12-06T09:00:20Z", "live-segment-100.ts"),
-            wasAdActive = true,
+        val segments = listOf(
+            PlaylistSegmentWindow(start, start + 30_000L, title = "live"),
         )
-        assertEquals(AdBreakSignal.Ended, end)
+        assertTrue(AdBreakDetector.extractAdTimeRanges(tags, segments).isEmpty())
     }
 }

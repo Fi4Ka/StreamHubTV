@@ -310,6 +310,6 @@ internal class VkVideoChatClient(
         private const val FALLBACK_RECONNECT_MS = 2_000L
         private const val ORIGIN_HEADER = "https://live.vkvideo.ru"
         private const val USER_AGENT =
-            "Mozilla/5.0 (Linux; Android 14; Android TV) AppleWebKit/537.36 StreamHubTV/0.6"
+            "Mozilla/5.0 (Linux; Android 14; Android TV) AppleWebKit/537.36 StreamHubTV/1.2.3"
     }
 }

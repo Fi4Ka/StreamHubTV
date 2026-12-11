@@ -47,6 +47,27 @@ internal fun computePrimaryAudioVolume(
     }
 }
 
+internal fun computeSecondaryHasAudio(
+    privateListeningActive: Boolean,
+    isAudioMix: Boolean,
+    primaryAudioFocused: Boolean,
+    isAdBreakActive: Boolean,
+    adBreakBehavior: AdBreakBehavior,
+): Boolean {
+    if (privateListeningActive) return false
+    val adOverride = isAdBreakActive && adBreakBehavior != AdBreakBehavior.OFF
+    return isAudioMix || !primaryAudioFocused || adOverride
+}
+
+internal fun computeOverlayChatPlacement(
+    controlsVisible: Boolean,
+    isPipActive: Boolean,
+): Triple<Alignment, androidx.compose.ui.unit.Dp, Float> = when {
+    controlsVisible -> Triple(Alignment.TopEnd, 188.dp, 0.52f)
+    isPipActive -> Triple(Alignment.BottomEnd, 24.dp, 0.52f)
+    else -> Triple(Alignment.CenterEnd, 0.dp, 0.75f)
+}
+
 @Composable
 internal fun PlayerTopCenterBanner(
     controlsModel: PlayerControlsModel,
@@ -55,17 +76,17 @@ internal fun PlayerTopCenterBanner(
     val raid = controlsModel.activeRaidAlert
     when {
         raid != null -> RaidRadarBanner(raid = raid, modifier = modifier)
-        controlsModel.playerState.isAdBreakActive -> {
+        controlsModel.playerState.isAdBreakActive && controlsModel.adBreakBehavior != AdBreakBehavior.OFF -> {
             val remSec = controlsModel.playerState.adBreakRemainingSec
             val timerSuffix = if (remSec > 0) " (~${remSec}с)" else ""
+            val platformName = controlsModel.playback.channel.platform.displayName
             val adText = when {
-                controlsModel.secondaryPlayback != null && controlsModel.adBreakBehavior != AdBreakBehavior.OFF ->
+                controlsModel.secondaryPlayback != null ->
                     "🔇 Рекламная пауза$timerSuffix • звук на 2-м окне"
                 controlsModel.adBreakBehavior == AdBreakBehavior.MUTE ->
-                    "🔇 Рекламная пауза$timerSuffix • звук выключен"
-                controlsModel.adBreakBehavior == AdBreakBehavior.DIM_10_PERCENT ->
-                    "🔉 Рекламная пауза$timerSuffix • громкость 10% • эфир продолжится сам"
-                else -> "📺 Рекламная пауза Twitch$timerSuffix • эфир продолжится автоматически"
+                    "🔇 Рекламная пауза $platformName$timerSuffix • звук выключен"
+                else ->
+                    "🔉 Рекламная пауза $platformName$timerSuffix • громкость 10% • эфир продолжится сам"
             }
             PlayerStatusBadge(text = adText, modifier = modifier)
         }

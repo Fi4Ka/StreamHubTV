@@ -176,6 +176,13 @@ internal fun extractKickThumbnailUrl(element: JsonElement?): String? = when (ele
     else -> null
 }
 
+private val kickIsoUtcFormat = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat =
+        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+}
+
 internal fun parseKickTimestampMs(raw: String?): Long? {
     val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     return runCatching {
@@ -183,10 +190,7 @@ internal fun parseKickTimestampMs(raw: String?): Long? {
             .replace(' ', 'T')
             .let { if (it.endsWith("Z")) it else "${it}Z" }
             .replace(KICK_FRACTIONAL_SECONDS_REGEX, "Z")
-        val parser = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
-            timeZone = TimeZone.getTimeZone("UTC")
-        }
-        parser.parse(normalized)?.time
+        kickIsoUtcFormat.get()?.parse(normalized)?.time
     }.getOrNull()
 }
 

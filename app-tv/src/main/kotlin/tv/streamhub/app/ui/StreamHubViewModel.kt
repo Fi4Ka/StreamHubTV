@@ -426,6 +426,12 @@ class StreamHubViewModel(
     }
 
     fun selectHomePlatform(platform: Platform?) {
+        if (selectedHomePlatform.value != platform) {
+            categoryFetchJob?.cancel()
+            selectedHomeCategory.value = null
+            categoryCatalogStreams.value = null
+            mutableIsCategoryLoading.value = false
+        }
         selectedHomePlatform.value = platform
         viewModelScope.launch {
             settingsRepository.updateSettings { it.copy(preferredHomePlatform = platform) }

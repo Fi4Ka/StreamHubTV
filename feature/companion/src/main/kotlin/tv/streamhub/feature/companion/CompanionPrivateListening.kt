@@ -48,11 +48,7 @@ internal class PrivateListeningProxyRegistry(
     ): String? {
         val clean = url.trim()
         val host = extractPublicHttpsHost(clean) ?: return null
-        val scopedHeaders = if (originHost != null && !host.equals(originHost, ignoreCase = true)) {
-            emptyMap()
-        } else {
-            headers
-        }
+        val scopedHeaders = scopeProxyHeaders(headers, targetHost = host, originHost = originHost)
         synchronized(lock) {
             val existing = entries.entries.firstOrNull { it.value.url == clean }?.key
             if (existing != null) return existing
@@ -126,9 +122,31 @@ internal class PrivateListeningProxyRegistry(
 
 private const val MAX_PROXY_MANIFEST_BYTES = 512 * 1024
 private const val MAX_PROXY_SEGMENT_BYTES = 8 * 1024 * 1024
+private const val MAX_PROXY_REDIRECTS = 3
 private const val STREAM_BUFFER_BYTES = 16 * 1024
 private val HLS_CONTENT_TYPE = ContentType("application", "vnd.apple.mpegurl")
 private val IPV4_REGEX = Regex("""^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$""")
+private val SAFE_SUBDOMAIN_HEADERS = setOf("referer", "origin", "user-agent")
+
+private fun scopeProxyHeaders(
+    headers: Map<String, String>,
+    targetHost: String,
+    originHost: String?,
+): Map<String, String> {
+    if (originHost == null || targetHost.equals(originHost, ignoreCase = true)) return headers
+    if (sharesRegistrableDomain(targetHost, originHost)) {
+        return headers.filterKeys { it.lowercase(Locale.ROOT) in SAFE_SUBDOMAIN_HEADERS }
+    }
+    return emptyMap()
+}
+
+private fun sharesRegistrableDomain(hostA: String, hostB: String): Boolean {
+    val partsA = hostA.lowercase(Locale.ROOT).split('.')
+    val partsB = hostB.lowercase(Locale.ROOT).split('.')
+    if (partsA.size < 2 || partsB.size < 2) return false
+    return partsA[partsA.lastIndex] == partsB[partsB.lastIndex] &&
+        partsA[partsA.lastIndex - 1] == partsB[partsB.lastIndex - 1]
+}
 
 internal fun createSafeProxyHttpClient(baseClient: OkHttpClient): OkHttpClient =
     baseClient.newBuilder()
@@ -263,16 +281,52 @@ private suspend fun fetchUpstreamText(
     url: String,
     headers: Map<String, String>,
 ): Pair<String, String>? = withContext(Dispatchers.IO) {
-    if (!isPublicResolvedHost(url)) return@withContext null
-    runCatching {
-        client.newCall(buildUpstreamRequest(url, headers)).execute().use { res ->
-            val body = res.body
-            if (!res.isSuccessful || body == null) return@use null
-            if (body.contentLength() > MAX_PROXY_MANIFEST_BYTES) return@use null
-            val text = readBoundedUtf8(body.byteStream(), MAX_PROXY_MANIFEST_BYTES) ?: return@use null
-            text to res.request.url.toString()
+    val response = executeSafeUpstreamGet(client, url, headers) ?: return@withContext null
+    response.use { res ->
+        val body = res.body ?: return@use null
+        if (body.contentLength() > MAX_PROXY_MANIFEST_BYTES) return@use null
+        val text = readBoundedUtf8(body.byteStream(), MAX_PROXY_MANIFEST_BYTES) ?: return@use null
+        text to res.request.url.toString()
+    }
+}
+
+private fun executeSafeUpstreamGet(
+    client: OkHttpClient,
+    initialUrl: String,
+    initialHeaders: Map<String, String>,
+): okhttp3.Response? {
+    var currentUrl = initialUrl
+    var currentHeaders = initialHeaders
+    val initialHost = extractPublicHttpsHost(initialUrl)
+    var finalResponse: okhttp3.Response? = null
+    var hop = 0
+    var active = true
+    while (active && hop <= MAX_PROXY_REDIRECTS) {
+        val res = if (isPublicResolvedHost(currentUrl)) {
+            runCatching { client.newCall(buildUpstreamRequest(currentUrl, currentHeaders)).execute() }.getOrNull()
+        } else {
+            null
         }
-    }.getOrNull()
+        if (res == null) {
+            active = false
+        } else if (res.code in 301..308 && hop < MAX_PROXY_REDIRECTS) {
+            val location = res.header("Location")?.trim()
+            res.close()
+            val resolved = location?.let { loc -> runCatching { URI(currentUrl).resolve(loc).toString() }.getOrNull() }
+            val nextHost = resolved?.let(::extractPublicHttpsHost)
+            if (resolved != null && nextHost != null) {
+                currentHeaders = scopeProxyHeaders(initialHeaders, nextHost, initialHost)
+                currentUrl = resolved
+                hop += 1
+            } else {
+                active = false
+            }
+        } else {
+            if (res.isSuccessful && res.body != null) finalResponse = res else res.close()
+            active = false
+        }
+    }
+    return finalResponse
 }
 
 private fun readBoundedUtf8(input: java.io.InputStream, maxBytes: Int): String? {
@@ -295,17 +349,14 @@ private suspend fun ApplicationCall.streamUpstreamSegment(
     headers: Map<String, String>,
 ) {
     val upstream = withContext(Dispatchers.IO) {
-        if (!isPublicResolvedHost(url)) return@withContext null
-        runCatching {
-            val res = client.newCall(buildUpstreamRequest(url, headers)).execute()
-            val body = res.body
-            if (!res.isSuccessful || body == null || body.contentLength() > MAX_PROXY_SEGMENT_BYTES) {
-                res.close()
-                null
-            } else {
-                res
-            }
-        }.getOrNull()
+        val res = executeSafeUpstreamGet(client, url, headers) ?: return@withContext null
+        val len = res.body?.contentLength() ?: -1L
+        if (len > MAX_PROXY_SEGMENT_BYTES) {
+            res.close()
+            null
+        } else {
+            res
+        }
     }
     if (upstream == null) {
         respondJson(HttpStatusCode.BadGateway, ErrorResponse("Не удалось загрузить сегмент"))

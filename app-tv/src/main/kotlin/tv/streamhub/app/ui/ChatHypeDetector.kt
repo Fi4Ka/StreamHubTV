@@ -30,12 +30,14 @@ class ChatHypeDetector(
     private val detectedMoments = ArrayList<HypeMoment>()
     private var ewmaBaseline: Float = INITIAL_BASELINE_SCORE
     private var lastTriggerAtMs: Long = 0L
+    private var warmupUntilMs: Long = 0L
 
     fun reset() {
         windowEvents.clear()
         detectedMoments.clear()
         ewmaBaseline = INITIAL_BASELINE_SCORE
         lastTriggerAtMs = 0L
+        warmupUntilMs = clockMs() + WARMUP_WINDOW_MS
     }
 
     fun recentMoments(): List<HypeMoment> {
@@ -49,14 +51,20 @@ class ChatHypeDetector(
         val now = clockMs()
         pruneWindow(now)
 
-        messages.forEach { msg ->
+        val liveMessages = messages.filter { msg ->
+            val ts = msg.timestampEpochMs
+            ts <= REAL_EPOCH_THRESHOLD_MS || (now - ts) <= MAX_BACKFILL_AGE_MS
+        }
+        if (liveMessages.isEmpty()) return null
+
+        liveMessages.forEach { msg ->
             val (weight, token) = scoreMessage(msg.text)
             windowEvents.addLast(WeightedEvent(timestampMs = now, weight = weight, hypeToken = token))
         }
 
         val currentScore = windowEvents.fold(0f) { acc, ev -> acc + ev.weight }
         val threshold = maxOf(MIN_SPIKE_SCORE, ewmaBaseline * SPIKE_MULTIPLIER)
-        val cooldownReady = now - lastTriggerAtMs >= TRIGGER_COOLDOWN_MS
+        val cooldownReady = now >= warmupUntilMs && (now - lastTriggerAtMs >= TRIGGER_COOLDOWN_MS)
 
         var triggered: HypeMoment? = null
         if (currentScore >= threshold && cooldownReady) {
@@ -101,6 +109,9 @@ class ChatHypeDetector(
 
     companion object {
         private const val WINDOW_MS = 5_000L
+        private const val WARMUP_WINDOW_MS = 5_000L
+        private const val MAX_BACKFILL_AGE_MS = 15_000L
+        private const val REAL_EPOCH_THRESHOLD_MS = 1_000_000_000_000L
         private const val MOMENT_RETENTION_MS = 10 * 60_000L
         private const val TRIGGER_COOLDOWN_MS = 25_000L
         private const val INITIAL_BASELINE_SCORE = 4.0f

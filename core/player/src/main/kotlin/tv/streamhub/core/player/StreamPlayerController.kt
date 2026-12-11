@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
-import androidx.media3.common.Metadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
@@ -51,6 +50,7 @@ class StreamPlayerController(
     private val okHttpClient: OkHttpClient? = null,
     handleAudioFocus: Boolean = true,
     enableMediaSession: Boolean = true,
+    private val detectAdBreaks: Boolean = true,
 ) {
     val exoPlayer: ExoPlayer = StreamPlayerFactory.create(
         context = context,
@@ -79,32 +79,32 @@ class StreamPlayerController(
     private var extraLiveOffsetMs: Long = 0L
     private var initialStartPositionMs: Long = 0L
     private var isLivePlayback: Boolean = true
+    private val adRangesLock = Any()
     @Volatile
-    private var adBreakExpireAtMs: Long = 0L
+    private var playbackGeneration: Long = 0L
+    @Volatile
+    private var observedAdRanges: List<AdTimeRange> = emptyList()
     private val timelineWindow = androidx.media3.common.Timeline.Window()
 
-    private fun handleAdBreakSignal(signal: AdBreakSignal) {
-        when (signal) {
-            is AdBreakSignal.Started -> {
-                adBreakExpireAtMs = System.currentTimeMillis() + signal.expectedDurationSec * 1_000L
-                mutableUiState.update {
-                    it.copy(isAdBreakActive = true, adBreakRemainingSec = signal.expectedDurationSec)
-                }
-            }
-            AdBreakSignal.Ended -> {
-                adBreakExpireAtMs = 0L
-                mutableUiState.update { it.copy(isAdBreakActive = false, adBreakRemainingSec = 0) }
-            }
+    private fun handleObservedAdRanges(
+        generation: Long,
+        ranges: List<AdTimeRange>,
+        playlistEndPdtMs: Long,
+    ) {
+        if (!detectAdBreaks || !isLivePlayback || generation != playbackGeneration) return
+        synchronized(adRangesLock) {
+            if (generation != playbackGeneration) return
+            observedAdRanges = AdBreakDetector.mergeRecentRanges(
+                existing = observedAdRanges,
+                incoming = ranges,
+                referencePdtMs = playlistEndPdtMs,
+            )
         }
     }
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             mutableUiState.update { it.copy(isPlaying = isPlaying) }
-        }
-
-        override fun onMetadata(metadata: Metadata) {
-            AdBreakDetector.inspectMetadata(metadata)?.let(::handleAdBreakSignal)
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -335,23 +335,26 @@ class StreamPlayerController(
         exoPlayer.trackSelectionParameters = builder.build()
     }
 
-    fun refreshStats() {
+    fun refreshStats(includeFullStats: Boolean = true) {
+        val currentState = mutableUiState.value
+        val hasAdWork = isLivePlayback && detectAdBreaks &&
+            (observedAdRanges.isNotEmpty() || currentState.isAdBreakActive)
+        if (!includeFullStats && !hasAdWork) return
+
         val pdtMs = resolveProgramDateTimeMs(exoPlayer, timelineWindow)
-        val durationMs = exoPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
-        val positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-        val now = System.currentTimeMillis()
-        val adStillActive = adBreakExpireAtMs > 0L && now < adBreakExpireAtMs
-        if (!adStillActive && adBreakExpireAtMs > 0L) adBreakExpireAtMs = 0L
-        val adRemainingSec = if (adStillActive) {
-            ((adBreakExpireAtMs - now) / 1_000L).toInt().coerceAtLeast(1)
-        } else {
-            0
+        val (adStillActive, adRemainingSec) = evaluateAdBreakState(hasAdWork, observedAdRanges, pdtMs)
+        if (!includeFullStats) {
+            if (currentState.isAdBreakActive != adStillActive || currentState.adBreakRemainingSec != adRemainingSec) {
+                mutableUiState.update { it.copy(isAdBreakActive = adStillActive, adBreakRemainingSec = adRemainingSec) }
+            }
+            return
         }
+        val durationMs = exoPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
         mutableUiState.update {
             it.copy(
                 stats = buildStatsSnapshot(),
                 programDateTimeMs = pdtMs,
-                currentPositionMs = positionMs,
+                currentPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L),
                 durationMs = durationMs,
                 isSeekable = exoPlayer.isCurrentMediaItemSeekable,
                 isAdBreakActive = adStillActive,
@@ -388,12 +391,17 @@ class StreamPlayerController(
     private fun prepareCurrentSource() {
         val source = sources.getOrNull(currentSourceIndex) ?: return
         extraLiveOffsetMs = 0L
-        adBreakExpireAtMs = 0L
+        val generation = synchronized(adRangesLock) {
+            playbackGeneration += 1L
+            observedAdRanges = emptyList()
+            playbackGeneration
+        }
         mutableUiState.update {
             it.copy(
                 isBuffering = true,
                 isRewoundBehindLive = false,
                 isAdBreakActive = false,
+                adBreakRemainingSec = 0,
                 liveOffsetDeltaMs = 0L,
                 errorMessage = null,
                 activeSourceLabel = source.qualityLabel,
@@ -405,7 +413,8 @@ class StreamPlayerController(
             okHttpClient = okHttpClient,
             userAgent = PLAYER_USER_AGENT,
             isLive = isLivePlayback,
-            onAdBreakSignal = ::handleAdBreakSignal,
+            detectAdBreaks = detectAdBreaks,
+            onAdRangesObserved = { ranges, endPdtMs -> handleObservedAdRanges(generation, ranges, endPdtMs) },
         )
         exoPlayer.setMediaSource(mediaSource)
         if (initialStartPositionMs > 0L) {
@@ -506,6 +515,24 @@ fun StreamPlayerController.toggleAudioOnly() {
     setAudioOnly(!uiState.value.isAudioOnly)
 }
 
+private fun evaluateAdBreakState(
+    hasAdWork: Boolean,
+    observedAdRanges: List<AdTimeRange>,
+    pdtMs: Long?,
+): Pair<Boolean, Int> {
+    val activeAdRange = if (hasAdWork && pdtMs != null) {
+        AdBreakDetector.findActiveAdRange(observedAdRanges, pdtMs)
+    } else {
+        null
+    }
+    val remaining = if (activeAdRange != null && pdtMs != null) {
+        ((activeAdRange.endPdtMs - pdtMs) / 1_000L).toInt().coerceAtLeast(1)
+    } else {
+        0
+    }
+    return (activeAdRange != null) to remaining
+}
+
 private fun resolveProgramDateTimeMs(
     exoPlayer: ExoPlayer,
     timelineWindow: androidx.media3.common.Timeline.Window,
@@ -528,7 +555,11 @@ private fun buildPlayerStatsSnapshot(
     val audio = exoPlayer.audioFormat
     val rawFrameRate = (video?.frameRate ?: 0f).takeIf { it.isFinite() && it > 0f } ?: 0f
     val bufferedMs = (exoPlayer.bufferedPosition - exoPlayer.currentPosition).coerceAtLeast(0L)
-    val liveLatencyMs = exoPlayer.currentLiveOffset.takeIf { it != C.TIME_UNSET && it >= 0L }
+    val liveLatencyMs = if (exoPlayer.isCurrentMediaItemLive) {
+        exoPlayer.currentLiveOffset.takeIf { it != C.TIME_UNSET && it >= 0L }
+    } else {
+        null
+    }
     return PlayerStatsSnapshot(
         resolution = formatVideoResolution(video?.width ?: 0, video?.height ?: 0),
         fps = formatVideoFps(rawFrameRate),
@@ -550,7 +581,8 @@ private fun buildLiveMediaSource(
     okHttpClient: OkHttpClient?,
     userAgent: String,
     isLive: Boolean = true,
-    onAdBreakSignal: (AdBreakSignal) -> Unit = {},
+    detectAdBreaks: Boolean = true,
+    onAdRangesObserved: (List<AdTimeRange>, Long) -> Unit = { _, _ -> },
 ): MediaSource {
     val dataSourceFactory: DataSource.Factory = if (okHttpClient != null) {
         OkHttpDataSource.Factory(okHttpClient)
@@ -594,8 +626,8 @@ private fun buildLiveMediaSource(
         StreamProtocol.HLS -> HlsMediaSource.Factory(dataSourceFactory)
             .setAllowChunklessPreparation(true)
             .apply {
-                if (isLive) {
-                    setPlaylistParserFactory(AdBreakHlsPlaylistParserFactory(onAdBreakSignal))
+                if (isLive && detectAdBreaks) {
+                    setPlaylistParserFactory(AdBreakHlsPlaylistParserFactory(onAdRangesObserved))
                 }
             }
             .createMediaSource(mediaItem)

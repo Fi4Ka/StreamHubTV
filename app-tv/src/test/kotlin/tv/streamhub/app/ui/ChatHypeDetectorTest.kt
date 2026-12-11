@@ -37,6 +37,38 @@ class ChatHypeDetectorTest {
     }
 
     @Test
+    fun `ignores historical backfill messages and warmup bursts right after channel open`() {
+        var nowMs = 1_750_000_000_000L
+        val detector = ChatHypeDetector(clockMs = { nowMs })
+        detector.reset()
+
+        val staleHistory = (1..25).map { idx ->
+            ChatMessage(
+                id = "old_$idx",
+                platform = Platform.KICK,
+                channelId = "quiet_ch",
+                authorName = "u$idx",
+                text = "АХАХ POG!!!",
+                timestampEpochMs = nowMs - 120_000L,
+            )
+        }
+        assertNull(detector.ingestBatch(staleHistory))
+
+        val warmupBurst = (1..12).map { idx ->
+            ChatMessage(
+                id = "w_$idx",
+                platform = Platform.VK_VIDEO,
+                channelId = "quiet_ch",
+                authorName = "u$idx",
+                text = "АХАХ POG!!!",
+                timestampEpochMs = nowMs,
+            )
+        }
+        assertNull(detector.ingestBatch(warmupBurst))
+        assertTrue(detector.recentMoments().isEmpty())
+    }
+
+    @Test
     fun `VodHypeHeatmapBuilder normalizes buckets and finds next peak with 15s lead`() {
         val durationMs = 1_000_000L
         val messages = buildList {

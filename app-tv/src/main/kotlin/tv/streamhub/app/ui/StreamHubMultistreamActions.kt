@@ -103,6 +103,11 @@ internal fun StreamHubViewModel.handleChatHighlightMessage(message: ChatMessage)
         return
     }
     if (message.isSystemHighlight) {
+        if (uiState.value.settings.hideChatBots &&
+            tv.streamhub.core.chatui.ChatMessageFilter.isKnownBot(message.authorName)
+        ) {
+            return
+        }
         eventPillClearJob?.cancel()
         val label = "${message.authorName}: ${message.text}".take(MAX_EVENT_PILL_CHARS)
         mutableInteractiveEventPill.value = label

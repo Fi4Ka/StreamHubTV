@@ -10,8 +10,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -45,23 +51,30 @@ internal fun PlayerHudButtonsRow(
     val activeQualityLabel = playerState.qualities
         .firstOrNull { it.id == playerState.selectedQualityId }?.label ?: "Авто"
     val chatModeLabel = mapChatDisplayModeLabel(model.chatDisplayMode)
+    val listState = rememberLazyListState()
+    var prevSubBar by remember { mutableStateOf(model.activeSubBar) }
 
+    LaunchedEffect(model.activeSubBar) {
+        if (prevSubBar != PlayerSubBar.NONE && model.activeSubBar == PlayerSubBar.NONE) {
+            listState.scrollToItem(0)
+            runCatching { primaryControlFocus.requestFocus() }
+        }
+        prevSubBar = model.activeSubBar
+    }
     LazyRow(
+        state = listState,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         model.activeRaidAlert?.let { raid ->
             item(key = "hud_raid", contentType = "hud_btn") {
-                Button(onClick = callbacks.onAcceptRaidAlert) {
-                    Text(text = "🚀 В рейд: ${raid.targetDisplayName}")
-                }
+                Button(onClick = callbacks.onAcceptRaidAlert) { Text(text = "🚀 В рейд: ${raid.targetDisplayName}") }
             }
         }
         item(key = "hud_play", contentType = "hud_btn") {
-            Button(
-                onClick = controller::togglePlayPause,
-                modifier = Modifier.focusRequester(primaryControlFocus),
-            ) { Text(text = if (playerState.isPlaying) "Пауза" else "Смотреть") }
+            Button(onClick = controller::togglePlayPause, modifier = Modifier.focusRequester(primaryControlFocus)) {
+                Text(text = if (playerState.isPlaying) "Пауза" else "Смотреть")
+            }
         }
         val isArchive = model.playback.contentKind != PlaybackContentKind.LIVE
         if (isArchive) {
