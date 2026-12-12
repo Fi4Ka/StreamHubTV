@@ -434,7 +434,7 @@ private fun FavoriteManageCard(
                 Text(text = if (isLive) "Эфир" else "Открыть")
             }
             Button(onClick = onOpenProfile) {
-                Text(text = "VOD")
+                Text(text = "Канал")
             }
             Button(onClick = onRemove) {
                 Text(text = "✕")

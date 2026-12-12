@@ -109,7 +109,7 @@ internal fun PlayerHudButtonsRow(
                 Button(onClick = { onToggleSubBar(PlayerSubBar.QUICK_REACTIONS) }) { Text(text = "Реакция") }
             }
             item(key = "hud_profile", contentType = "hud_btn") {
-                Button(onClick = callbacks.onOpenChannelProfile) { Text(text = "VOD / Клипы") }
+                Button(onClick = callbacks.onOpenChannelProfile) { Text(text = "Канал") }
             }
             multistreamHudItems(
                 ms = model.multistream,

@@ -347,7 +347,7 @@ private fun SearchResultCard(
                     Text(text = if (channel.isLive) "Эфир" else "Открыть")
                 }
                 Button(onClick = onOpenProfile) {
-                    Text(text = "VOD")
+                    Text(text = "Канал")
                 }
                 Button(onClick = onToggleFavorite) {
                     Text(text = if (isFavorite) "★" else "☆")
