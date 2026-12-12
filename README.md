@@ -39,7 +39,9 @@
 
 ## Установка на телевизор / приставку
 
-1. Скачайте APK из **GitHub Releases** (или артефакт сборки в **GitHub Actions**).
+> 📖 **[Подробная инструкция по установке и настройке (Android TV, Яндекс ТВ / YaOS, Сбер Салют ТВ, QR-компаньон, «Звук в телефон», мультистрим, DNS)](docs/SETUP_GUIDE.md)**
+
+1. Скачайте APK из **[GitHub Releases](https://github.com/Fi4Ka/StreamHubTV/releases/latest)** (или из [темы на 4PDA](https://4pda.to/forum/index.php?showtopic=1131455)).
 2. Установите через флешку / *Send Files to TV* или по Wi-Fi через ADB:
    ```bash
    adb connect <IP_ТЕЛЕВИЗОРА>:5555
