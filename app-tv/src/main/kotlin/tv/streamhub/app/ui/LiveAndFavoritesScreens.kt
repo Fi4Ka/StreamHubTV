@@ -88,7 +88,15 @@ internal fun LiveHubScreen(
                     },
                 )
                 Button(onClick = callbacks.onRefresh) {
-                    Text(text = if (data.isRefreshing) "Обновление..." else "Обновить")
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (data.isRefreshing) {
+                            TvLoadingSpinner(size = 15.dp, strokeWidth = 2.dp)
+                        }
+                        Text(text = if (data.isRefreshing) "Обновление..." else "Обновить")
+                    }
                 }
             }
             Spacer(modifier = Modifier.height(12.dp))
@@ -308,6 +316,10 @@ private fun PopularStreamsRow(
     onOpenStream: (StreamInfo) -> Unit,
     onRefresh: () -> Unit,
 ) {
+    if (liveStreams.isEmpty() && isRefreshing) {
+        TvSkeletonCardRow(count = 4, cardWidth = 300.dp, thumbnailHeight = 160.dp)
+        return
+    }
     LazyRow(
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),

@@ -222,9 +222,9 @@ private fun SecondaryPaneStatusOverlay(
 ) {
     val combinedErr = secondary.errorMessage ?: playerError
     when {
-        secondary.isLoading -> PlayerStatusBadge(text = "Загрузка 2-го окна...", modifier = modifier)
+        secondary.isLoading -> TvLoadingBadge(text = "Загрузка 2-го окна...", modifier = modifier)
         combinedErr != null -> PlayerStatusBadge(text = combinedErr, modifier = modifier)
-        isBuffering -> PlayerStatusBadge(text = "Буферизация...", modifier = modifier)
+        isBuffering -> TvLoadingBadge(text = "Буферизация...", modifier = modifier)
     }
 }
 

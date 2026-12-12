@@ -264,6 +264,13 @@ private fun SearchResultsContent(
     onToggleFavorite: (Channel) -> Unit,
 ) {
     when {
+        search.isSearching && search.results.isEmpty() -> {
+            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                TvLoadingBadge(text = "Поиск по VK Видео Live, Twitch и Kick...")
+                TvSkeletonCardRow(count = 3, cardWidth = 280.dp, thumbnailHeight = 110.dp)
+            }
+        }
+
         search.errorMessage != null -> {
             EmptyStateTvCard(
                 title = "Ошибка поиска",

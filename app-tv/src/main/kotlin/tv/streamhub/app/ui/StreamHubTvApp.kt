@@ -385,7 +385,7 @@ private fun SettingsDestinationHost(
         settings = state.settings,
         companion = state.companion,
         otaState = otaState,
-        currentVersionName = viewModel.otaUpdater?.currentVersionName ?: "1.2.3",
+        currentVersionName = viewModel.otaUpdater?.currentVersionName ?: "1.2.4",
         oauthState = oauthState,
         savedTwitchUsername = configuredNicknames[tv.streamhub.core.domain.model.Platform.TWITCH],
         savedKickUsername = configuredNicknames[tv.streamhub.core.domain.model.Platform.KICK],

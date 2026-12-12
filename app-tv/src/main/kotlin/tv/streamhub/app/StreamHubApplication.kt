@@ -69,7 +69,7 @@ class AppContainer(application: Application) {
 
     private val currentVersionName: String = runCatching {
         application.packageManager.getPackageInfo(application.packageName, 0).versionName
-    }.getOrNull() ?: "1.2.3"
+    }.getOrNull() ?: "1.2.4"
 
     private val companionIndexHtml: String by lazy {
         application.assets.open("companion/index.html").bufferedReader().use { it.readText() }

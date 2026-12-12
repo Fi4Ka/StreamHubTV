@@ -869,7 +869,7 @@ private fun PlayerCenterStatusOverlay(
 ) {
     val combinedError = playback.errorMessage ?: playerState.errorMessage
     when {
-        playback.isLoading -> PlayerStatusBadge(text = "Загрузка потока...", modifier = modifier)
+        playback.isLoading -> TvLoadingBadge(text = "Загрузка потока...", modifier = modifier)
         combinedError != null -> PlayerErrorOverlay(
             message = combinedError,
             onRetry = callbacks.onRetry,
@@ -880,7 +880,7 @@ private fun PlayerCenterStatusOverlay(
             text = "Режим радио • только звук",
             modifier = modifier,
         )
-        playerState.isBuffering -> PlayerStatusBadge(text = "Буферизация...", modifier = modifier)
+        playerState.isBuffering -> TvLoadingBadge(text = "Буферизация...", modifier = modifier)
     }
 }
 

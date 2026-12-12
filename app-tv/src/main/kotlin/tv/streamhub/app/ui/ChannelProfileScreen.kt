@@ -181,9 +181,13 @@ private fun VodCardsRow(
     spoilerFree: Boolean,
     onOpenVod: (VodInfo) -> Unit,
 ) {
+    if (vods.isEmpty() && isLoading) {
+        TvSkeletonCardRow(count = 4, cardWidth = 290.dp, thumbnailHeight = 152.dp)
+        return
+    }
     LazyRow(
         horizontalArrangement = Arrangement.spacedBy(16.dp),
-        contentPadding = PaddingValues(vertical = 4.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
     ) {
         if (vods.isEmpty()) {
             item(key = "vod_empty", contentType = "empty_card") {
@@ -223,9 +227,13 @@ private fun ClipCardsRow(
     isLoading: Boolean,
     onOpenClip: (ClipInfo) -> Unit,
 ) {
+    if (clips.isEmpty() && isLoading) {
+        TvSkeletonCardRow(count = 4, cardWidth = 290.dp, thumbnailHeight = 152.dp)
+        return
+    }
     LazyRow(
         horizontalArrangement = Arrangement.spacedBy(16.dp),
-        contentPadding = PaddingValues(vertical = 4.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
     ) {
         if (clips.isEmpty()) {
             item(key = "clip_empty", contentType = "empty_card") {
