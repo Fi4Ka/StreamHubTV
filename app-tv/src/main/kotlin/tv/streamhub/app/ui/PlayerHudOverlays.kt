@@ -134,11 +134,14 @@ private fun LazyListScope.liveNavigationHudItems(
 ) {
     val playerState = model.playerState
     item(key = "hud_rewind", contentType = "hud_btn") {
-        Button(
-            onClick = {
-                if (playerState.isRewoundBehindLive) controller.returnToLiveEdge() else controller.rewindLive30s()
-            },
-        ) { Text(text = if (playerState.isRewoundBehindLive) "▶ В эфир" else "⟲ 30с") }
+        Button(onClick = { controller.rewindLive30s() }) {
+            Text(text = "⟲ −30с")
+        }
+    }
+    item(key = "hud_live_edge", contentType = "hud_btn") {
+        Button(onClick = { controller.returnToLiveEdge() }) {
+            Text(text = if (playerState.isRewoundBehindLive) "🔴 В эфир" else "● В эфир")
+        }
     }
     item(key = "hud_hype", contentType = "hud_btn") {
         val count = model.liveHypeMoments.size

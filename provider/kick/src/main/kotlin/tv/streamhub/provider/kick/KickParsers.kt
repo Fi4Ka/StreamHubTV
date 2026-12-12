@@ -70,6 +70,7 @@ internal object KickParsers {
             slug = slug,
             displayName = dto.user?.username?.trim()?.takeIf { it.isNotEmpty() } ?: dto.slug.trim(),
             avatarUrl = dto.user?.profilePic?.trim()?.takeIf { it.isNotEmpty() },
+            previewImageUrl = extractKickThumbnailUrl(dto.livestream?.thumbnail),
             isLive = live,
             externalUserId = dto.userId?.takeIf { it > 0L }?.toString(),
         )
@@ -136,12 +137,14 @@ internal object KickParsers {
         if (slug.isEmpty()) return null
 
         val displayName = channelDto?.user?.username?.trim()?.takeIf { it.isNotEmpty() } ?: slug
+        val thumbnailUrl = extractKickThumbnailUrl(item.thumbnail)
         val channel = Channel(
             id = slug,
             platform = Platform.KICK,
             slug = slug,
             displayName = displayName,
             avatarUrl = channelDto?.user?.profilePic?.trim()?.takeIf { it.isNotEmpty() },
+            previewImageUrl = thumbnailUrl,
             isLive = true,
             externalUserId = channelDto?.userId?.takeIf { it > 0L }?.toString(),
         )
@@ -150,7 +153,7 @@ internal object KickParsers {
             title = item.sessionTitle.ifBlank { displayName },
             categoryName = item.categories.firstOrNull()?.name.orEmpty(),
             viewerCount = item.viewerCount,
-            thumbnailUrl = extractKickThumbnailUrl(item.thumbnail),
+            thumbnailUrl = thumbnailUrl,
             startedAtEpochMs = parseKickTimestampMs(item.createdAt),
             language = normalizeKickLanguage(item.language, defaultLanguage),
         )

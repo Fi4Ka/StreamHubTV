@@ -35,6 +35,7 @@ data class Channel(
     val slug: String,
     val displayName: String,
     val avatarUrl: String? = null,
+    val previewImageUrl: String? = null,
     val isLive: Boolean = false,
     val externalUserId: String? = null,
 ) {

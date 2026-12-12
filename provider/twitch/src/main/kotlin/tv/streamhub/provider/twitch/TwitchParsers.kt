@@ -276,6 +276,7 @@ internal object TwitchParsers {
             slug = login,
             displayName = user.displayName.trim().ifBlank { login },
             avatarUrl = user.profileImageURL.trim().takeIf { it.isNotEmpty() },
+            previewImageUrl = user.stream?.previewImageURL?.trim()?.takeIf { it.isNotEmpty() },
             isLive = user.stream != null,
             externalUserId = user.id.trim().takeIf { it.isNotEmpty() },
         )

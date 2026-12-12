@@ -47,6 +47,7 @@ internal object VkVideoParser {
             slug = blogUrl,
             displayName = displayName,
             avatarUrl = response.user?.avatarUrl?.takeIf { it.isNotBlank() },
+            previewImageUrl = response.previewUrl.takeIf { it.isNotBlank() },
             isLive = true,
         )
 
@@ -107,12 +108,16 @@ internal object VkVideoParser {
         val displayName = entry.blog.owner?.bestName()?.ifBlank { entry.blog.title }
             ?.ifBlank { slug } ?: slug
 
+        val previewUrl = entry.stream?.previewUrl?.takeIf { it.isNotBlank() }
+            ?: entry.blog.coverUrl.takeIf { it.isNotBlank() }
+
         return Channel(
             id = slug,
             platform = Platform.VK_VIDEO,
             slug = slug,
             displayName = displayName,
             avatarUrl = entry.blog.owner?.avatarUrl?.takeIf { it.isNotBlank() },
+            previewImageUrl = previewUrl,
             isLive = entry.stream?.isOnline == true,
         )
     }

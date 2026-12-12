@@ -78,6 +78,7 @@ class StreamPlayerController(
     private var maxVideoFpsCap: Int? = null
     private var extraLiveOffsetMs: Long = 0L
     private var initialStartPositionMs: Long = 0L
+    private var pausedLiveAtMs: Long = 0L
     private var isLivePlayback: Boolean = true
     private val adRangesLock = Any()
     @Volatile
@@ -258,9 +259,14 @@ class StreamPlayerController(
             exoPlayer.setPlaybackSpeed(FAST_CATCHUP_SPEED)
             return
         }
+        pausedLiveAtMs = 0L
+        extraLiveOffsetMs = 0L
         exoPlayer.setPlaybackSpeed(1f)
-        if (exoPlayer.isCurrentMediaItemLive) {
+        if (isLivePlayback || exoPlayer.isCurrentMediaItemLive) {
             exoPlayer.seekToDefaultPosition()
+        }
+        if (!exoPlayer.playWhenReady) {
+            exoPlayer.play()
         }
         mutableUiState.update { it.copy(isRewoundBehindLive = false, liveOffsetDeltaMs = 0L) }
     }
@@ -277,8 +283,20 @@ class StreamPlayerController(
 
     fun togglePlayPause() {
         if (exoPlayer.isPlaying) {
+            if (isLivePlayback) {
+                pausedLiveAtMs = System.currentTimeMillis()
+            }
             exoPlayer.pause()
         } else {
+            val pausedForMs = if (isLivePlayback && pausedLiveAtMs > 0L) {
+                System.currentTimeMillis() - pausedLiveAtMs
+            } else {
+                0L
+            }
+            pausedLiveAtMs = 0L
+            if (pausedForMs >= PAUSE_BEHIND_LIVE_THRESHOLD_MS) {
+                mutableUiState.update { it.copy(isRewoundBehindLive = true) }
+            }
             exoPlayer.play()
         }
     }
@@ -435,6 +453,7 @@ class StreamPlayerController(
         private const val FPS_BUCKET_STANDARD = 30
         private const val HIGHLIGHT_REWIND_MS = 30_000L
         private const val MIN_REWINDABLE_POS_MS = 4_000L
+        private const val PAUSE_BEHIND_LIVE_THRESHOLD_MS = 5_000L
         private const val FAST_CATCHUP_SPEED = 1.25f
         private const val MIN_SYNC_OFFSET_MS = -15_000L
         private const val MAX_SYNC_OFFSET_MS = 15_000L
