@@ -38,6 +38,13 @@ enum class AdBreakBehavior {
 }
 
 @Serializable
+enum class VideoRenderSurfaceMode {
+    AUTO,
+    TEXTURE_VIEW,
+    SURFACE_VIEW,
+}
+
+@Serializable
 data class AppSettings(
     val emotePerformanceMode: EmotePerformanceMode = EmotePerformanceMode.ANIMATED,
     val maxEmoteFps: Int = 24,
@@ -63,4 +70,5 @@ data class AppSettings(
     val vkIdOAuthClientId: String = "",
     val spoilerFreeVodMode: Boolean = false,
     val activeProfileId: String = "default",
+    val videoRenderSurfaceMode: VideoRenderSurfaceMode = VideoRenderSurfaceMode.AUTO,
 )

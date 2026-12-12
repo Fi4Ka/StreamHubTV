@@ -1,5 +1,6 @@
 package tv.streamhub.app.ui
 
+import android.view.LayoutInflater
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -38,6 +39,7 @@ import androidx.media3.ui.PlayerView
 import androidx.tv.material3.Button
 import androidx.tv.material3.Text
 import okhttp3.OkHttpClient
+import tv.streamhub.app.R
 import tv.streamhub.core.domain.model.PlayerBufferProfile
 import tv.streamhub.core.domain.model.StreamInfo
 import tv.streamhub.core.player.StreamPlayerController
@@ -195,7 +197,7 @@ private fun SecondaryPlayerSurface(
 ) {
     AndroidView(
         factory = { ctx ->
-            PlayerView(ctx).apply {
+            (LayoutInflater.from(ctx).inflate(R.layout.player_view_texture, null, false) as PlayerView).apply {
                 player = controller.exoPlayer
                 useController = false
                 this.keepScreenOn = keepScreenOn
@@ -208,6 +210,9 @@ private fun SecondaryPlayerSurface(
             if (view.keepScreenOn != keepScreenOn) {
                 view.keepScreenOn = keepScreenOn
             }
+        },
+        onRelease = { view ->
+            view.player = null
         },
         modifier = Modifier.fillMaxSize(),
     )

@@ -50,6 +50,7 @@ enum class MultistreamLayoutMode(val label: String) {
 data class PlayerUiState(
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = true,
+    val hasRenderedFirstFrame: Boolean = false,
     val isAudioOnly: Boolean = false,
     val isRewoundBehindLive: Boolean = false,
     val liveOffsetDeltaMs: Long = 0L,

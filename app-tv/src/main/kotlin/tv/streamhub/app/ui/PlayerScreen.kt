@@ -3,6 +3,7 @@ package tv.streamhub.app.ui
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.view.LayoutInflater
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
@@ -24,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,6 +59,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import okhttp3.OkHttpClient
+import tv.streamhub.app.R
 import tv.streamhub.core.chatui.ChatOverlayPanel
 import tv.streamhub.core.chatui.ChatPanelOptions
 import tv.streamhub.core.domain.model.AdBreakBehavior
@@ -69,6 +72,7 @@ import tv.streamhub.core.player.MultistreamLayoutMode
 import tv.streamhub.core.player.PlayerUiState
 import tv.streamhub.core.player.StreamPlayerController
 import tv.streamhub.core.player.VideoResizeMode
+import tv.streamhub.core.player.VideoSurfaceResolver
 import tv.streamhub.feature.companion.CompanionPlayerAction
 
 internal enum class PlayerSubBar {
@@ -122,6 +126,7 @@ internal data class PlayerControlsModel(
     val vodHypeHeatmap: List<Float> = emptyList(),
     val spoilerFreeVodMode: Boolean = false,
     val privateListeningActive: Boolean = false,
+    val useTextureView: Boolean = true,
     val onActiveSubBarChange: (PlayerSubBar) -> Unit,
     val onCycleResizeMode: () -> Unit,
     val onCycleSleepTimer: () -> Unit,
@@ -140,6 +145,7 @@ private val RevealControlsKeys = setOf(
 )
 
 private const val HUD_AUTO_HIDE_MS = 5_000L
+private const val VIDEO_FRAME_WATCHDOG_MS = 3_500L
 
 data class PlayerRuntimeHooks(
     val httpClient: OkHttpClient? = null,
@@ -244,6 +250,12 @@ fun PlayerScreen(
     val primaryControlFocus = remember { FocusRequester() }
     val rootFocusRequester = remember { FocusRequester() }
     val hasError = (playback.errorMessage ?: playerState.errorMessage) != null
+    val useTextureView = rememberEffectiveUseTextureView(
+        controller = controller,
+        playerState = playerState,
+        mode = settings.videoRenderSurfaceMode,
+        tunneledPlaybackEnabled = settings.tunneledPlaybackEnabled,
+    )
     val controlsModel = PlayerControlsModel(
         playback, playerState, isFavorite, settings.showStatsForNerds,
         settings.chatDisplayMode, settings.autoFrameRateEnabled, appliedDisplayHz,
@@ -252,10 +264,11 @@ fun PlayerScreen(
         activeRaidAlert, interactiveEventPill, hasPreviousChannel, multistream,
         hooks.multistreamCandidates, hooks.httpClient, activeSubBar, resizeMode,
         settings.adBreakBehavior, liveHypeMoments, vodHypeHeatmap, settings.spoilerFreeVodMode,
-        privateListeningActive, { activeSubBar = it },
+        privateListeningActive, useTextureView, { activeSubBar = it },
         { resizeMode = VideoResizeMode.entries[(resizeMode.ordinal + 1) % VideoResizeMode.entries.size] },
     ) { sleepDeadlineEpochMs = cycleSleepDeadlineEpochMs(sleepDeadlineEpochMs) }
     val effectiveTunneling = settings.tunneledPlaybackEnabled &&
+        !useTextureView &&
         multistream.secondaryPlayback == null && settings.audioBoostDb == 0
     BindPlayerSideEffects(
         controller, controlsModel, effectiveTunneling, hooks, afrApplier, sleepDeadlineEpochMs,
@@ -270,7 +283,8 @@ fun PlayerScreen(
         }
     }
     val onRewindAction = { if (isVodOrClip) controller.seekByMs(10_000L) else controller.rewindLive30s() }
-    val rootModifier = modifier.fillMaxSize().background(Color.Black)
+    val rootBg = if (useTextureView) Color.Black else Color.Transparent
+    val rootModifier = modifier.fillMaxSize().background(rootBg)
         .focusRequester(rootFocusRequester).focusable()
         .onPreviewKeyEvent { keyEvent ->
             if (keyEvent.type == KeyEventType.KeyDown) lastInteractionNonce++
@@ -681,6 +695,7 @@ private fun PlayerVideoRow(
                 controller = controller,
                 keepScreenOn = controlsModel.playerState.isPlaying,
                 resizeMode = controlsModel.resizeMode,
+                useTextureView = controlsModel.useTextureView,
             )
         }
         if (secondary != null) {
@@ -824,40 +839,78 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
+@Composable
+private fun rememberEffectiveUseTextureView(
+    controller: StreamPlayerController,
+    playerState: PlayerUiState,
+    mode: tv.streamhub.core.domain.model.VideoRenderSurfaceMode,
+    tunneledPlaybackEnabled: Boolean,
+): Boolean {
+    var autoFallbackToTextureView by remember { mutableStateOf(false) }
+    val baseUseTextureView = remember(mode, tunneledPlaybackEnabled) {
+        VideoSurfaceResolver.shouldUseTextureView(
+            mode = mode,
+            tunneledPlaybackEnabled = tunneledPlaybackEnabled,
+        )
+    }
+    val useTextureView = baseUseTextureView || autoFallbackToTextureView
+    LaunchedEffect(useTextureView, playerState.isPlaying, playerState.isAudioOnly, playerState.hasRenderedFirstFrame) {
+        val awaitingFirstFrame = !useTextureView &&
+            playerState.isPlaying &&
+            !playerState.isAudioOnly &&
+            !playerState.hasRenderedFirstFrame
+        if (awaitingFirstFrame) {
+            delay(VIDEO_FRAME_WATCHDOG_MS)
+            val latest = controller.uiState.value
+            if (!latest.hasRenderedFirstFrame && latest.isPlaying && !latest.isAudioOnly) {
+                autoFallbackToTextureView = true
+            }
+        }
+    }
+    return useTextureView
+}
+
 @OptIn(UnstableApi::class)
 @Composable
 private fun PlayerVideoSurface(
     controller: StreamPlayerController,
     keepScreenOn: Boolean,
     resizeMode: VideoResizeMode,
+    useTextureView: Boolean,
 ) {
     val media3ResizeMode = when (resizeMode) {
         VideoResizeMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
         VideoResizeMode.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
         VideoResizeMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
     }
-    AndroidView(
-        factory = { ctx ->
-            PlayerView(ctx).apply {
-                player = controller.exoPlayer
-                useController = false
-                this.keepScreenOn = keepScreenOn
-                this.resizeMode = media3ResizeMode
-            }
-        },
-        update = { view ->
-            if (view.player != controller.exoPlayer) {
-                view.player = controller.exoPlayer
-            }
-            if (view.keepScreenOn != keepScreenOn) {
-                view.keepScreenOn = keepScreenOn
-            }
-            if (view.resizeMode != media3ResizeMode) {
-                view.resizeMode = media3ResizeMode
-            }
-        },
-        modifier = Modifier.fillMaxSize(),
-    )
+    val layoutRes = if (useTextureView) R.layout.player_view_texture else R.layout.player_view_surface
+    key(layoutRes) {
+        AndroidView(
+            factory = { ctx ->
+                (LayoutInflater.from(ctx).inflate(layoutRes, null, false) as PlayerView).apply {
+                    player = controller.exoPlayer
+                    useController = false
+                    this.keepScreenOn = keepScreenOn
+                    this.resizeMode = media3ResizeMode
+                }
+            },
+            update = { view ->
+                if (view.player != controller.exoPlayer) {
+                    view.player = controller.exoPlayer
+                }
+                if (view.keepScreenOn != keepScreenOn) {
+                    view.keepScreenOn = keepScreenOn
+                }
+                if (view.resizeMode != media3ResizeMode) {
+                    view.resizeMode = media3ResizeMode
+                }
+            },
+            onRelease = { view ->
+                view.player = null
+            },
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
 }
 
 @Composable

@@ -88,6 +88,10 @@ class DataStoreSettingsRepository(
         vkIdOAuthClientId = prefs[KEY_VK_ID_OAUTH_CLIENT_ID] ?: defaults.vkIdOAuthClientId,
         spoilerFreeVodMode = prefs[KEY_SPOILER_FREE_VOD] ?: defaults.spoilerFreeVodMode,
         activeProfileId = prefs[KEY_ACTIVE_PROFILE_ID]?.takeIf { it.isNotBlank() } ?: defaults.activeProfileId,
+        videoRenderSurfaceMode = prefs.readEnumOrDefault(
+            KEY_VIDEO_RENDER_SURFACE,
+            defaults.videoRenderSurfaceMode,
+        ),
     )
 
     private inline fun <reified T : Enum<T>> Preferences.readEnumOrDefault(
@@ -167,6 +171,7 @@ class DataStoreSettingsRepository(
         prefs[KEY_VK_ID_OAUTH_CLIENT_ID] = settings.vkIdOAuthClientId.trim()
         prefs[KEY_SPOILER_FREE_VOD] = settings.spoilerFreeVodMode
         prefs[KEY_ACTIVE_PROFILE_ID] = settings.activeProfileId.trim().ifEmpty { "default" }
+        prefs[KEY_VIDEO_RENDER_SURFACE] = settings.videoRenderSurfaceMode.name
     }
 
     private fun computeDefaultSettings(): AppSettings {
@@ -219,5 +224,6 @@ class DataStoreSettingsRepository(
         val KEY_VK_ID_OAUTH_CLIENT_ID = stringPreferencesKey("vk_id_oauth_client_id")
         val KEY_SPOILER_FREE_VOD = booleanPreferencesKey("spoiler_free_vod_mode")
         val KEY_ACTIVE_PROFILE_ID = stringPreferencesKey("active_profile_id")
+        val KEY_VIDEO_RENDER_SURFACE = stringPreferencesKey("video_render_surface_mode")
     }
 }

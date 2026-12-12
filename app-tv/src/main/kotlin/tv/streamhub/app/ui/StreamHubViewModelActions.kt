@@ -19,14 +19,6 @@ import tv.streamhub.core.domain.provider.CatalogFilterCapableProvider
 import tv.streamhub.feature.companion.CompanionPlayerAction
 import tv.streamhub.feature.companion.CompanionRemoteCommand
 
-fun StreamHubViewModel.toggleTunneledPlayback() {
-    viewModelScope.launch {
-        settingsRepository.updateSettings { current ->
-            current.copy(tunneledPlaybackEnabled = !current.tunneledPlaybackEnabled)
-        }
-    }
-}
-
 fun StreamHubViewModel.cycleAudioBoostDb() {
     val steps = listOf(0, 3, 6, 9, 12)
     viewModelScope.launch {

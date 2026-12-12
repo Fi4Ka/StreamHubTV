@@ -71,6 +71,7 @@ import tv.streamhub.core.domain.model.DnsOverHttpsMode
 import tv.streamhub.core.domain.model.EmotePerformanceMode
 import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.PlayerBufferProfile
+import tv.streamhub.core.domain.model.VideoRenderSurfaceMode
 import tv.streamhub.feature.companion.CompanionServerState
 
 private val QuickSearchPresets = listOf("Dota", "CS2", "Tarkov", "Танки", "GTA")
@@ -498,6 +499,7 @@ internal data class SettingsCallbacks(
     val onToggleStatsForNerds: () -> Unit,
     val onToggleAutoFrameRate: () -> Unit,
     val onToggleTunneledPlayback: () -> Unit,
+    val onCycleVideoRenderSurfaceMode: () -> Unit = {},
     val onCycleAudioBoost: () -> Unit,
     val onToggleClockOverlay: () -> Unit,
     val onToggleHideChatBots: () -> Unit,
@@ -684,6 +686,17 @@ private fun androidx.compose.foundation.lazy.LazyListScope.playerAndSystemSettin
             title = "Усиление громкости (LoudnessEnhancer)",
             value = if (settings.audioBoostDb > 0) "+${settings.audioBoostDb} дБ" else "Выключено (0 дБ)",
             onClick = callbacks.onCycleAudioBoost,
+        )
+    }
+    item(key = "set_video_surface", contentType = "setting_item") {
+        SettingActionCard(
+            title = "Режим видеовывода (если серый/чёрный экран)",
+            value = when (settings.videoRenderSurfaceMode) {
+                VideoRenderSurfaceMode.AUTO -> "Авто (SberBox / Android ≤ 9 → TextureView)"
+                VideoRenderSurfaceMode.TEXTURE_VIEW -> "TextureView (совместимый режим)"
+                VideoRenderSurfaceMode.SURFACE_VIEW -> "SurfaceView (стандартный)"
+            },
+            onClick = callbacks.onCycleVideoRenderSurfaceMode,
         )
     }
     item(key = "set_tunneled", contentType = "setting_item") {

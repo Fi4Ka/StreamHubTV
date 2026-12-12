@@ -408,6 +408,7 @@ private fun SettingsDestinationHost(
             onToggleStatsForNerds = viewModel::toggleStatsForNerds,
             onToggleAutoFrameRate = viewModel::toggleAutoFrameRate,
             onToggleTunneledPlayback = viewModel::toggleTunneledPlayback,
+            onCycleVideoRenderSurfaceMode = viewModel::cycleVideoRenderSurfaceMode,
             onCycleAudioBoost = viewModel::cycleAudioBoostDb,
             onToggleClockOverlay = viewModel::toggleClockOverlay,
             onToggleHideChatBots = viewModel::toggleHideChatBots,

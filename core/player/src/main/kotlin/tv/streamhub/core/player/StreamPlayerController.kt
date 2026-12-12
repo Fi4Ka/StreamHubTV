@@ -108,6 +108,10 @@ class StreamPlayerController(
             mutableUiState.update { it.copy(isPlaying = isPlaying) }
         }
 
+        override fun onRenderedFirstFrame() {
+            mutableUiState.update { it.copy(hasRenderedFirstFrame = true) }
+        }
+
         override fun onPlaybackStateChanged(playbackState: Int) {
             mutableUiState.update {
                 it.copy(
@@ -417,6 +421,7 @@ class StreamPlayerController(
         mutableUiState.update {
             it.copy(
                 isBuffering = true,
+                hasRenderedFirstFrame = false,
                 isRewoundBehindLive = false,
                 isAdBreakActive = false,
                 adBreakRemainingSec = 0,
