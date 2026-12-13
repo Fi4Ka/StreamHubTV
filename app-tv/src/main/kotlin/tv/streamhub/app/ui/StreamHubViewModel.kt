@@ -38,6 +38,7 @@ import tv.streamhub.core.domain.model.EmotePerformanceMode
 import tv.streamhub.core.domain.model.FamilyProfile
 import tv.streamhub.core.domain.model.FamilyProfileFilter
 import tv.streamhub.core.domain.model.FavoriteChannel
+import tv.streamhub.core.domain.model.HomeSortMode
 import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.PlaybackContentKind
 import tv.streamhub.core.domain.model.PlaybackSource
@@ -47,6 +48,7 @@ import tv.streamhub.core.domain.model.StreamInfo
 import tv.streamhub.core.domain.model.StreamLanguageFilter
 import tv.streamhub.core.domain.model.VodInfo
 import tv.streamhub.core.domain.model.WatchHistoryEntry
+import tv.streamhub.core.domain.provider.CatalogBrowseCapableProvider
 import tv.streamhub.core.domain.provider.CatalogFilterCapableProvider
 import tv.streamhub.core.domain.provider.StreamPlatformProvider
 import tv.streamhub.core.domain.repository.AuthTokenRepository
@@ -67,6 +69,7 @@ import tv.streamhub.provider.twitch.TwitchDeviceAuthClient
 
 enum class TvDestination(val title: String) {
     LIVE("В эфире"),
+    CATEGORIES("Игры"),
     FAVORITES("Избранное"),
     SEARCH("Поиск"),
     SETTINGS("Настройки"),
@@ -82,6 +85,9 @@ data class ActivePlaybackState(
     val contentKind: PlaybackContentKind = PlaybackContentKind.LIVE,
     val vodInfo: VodInfo? = null,
     val startPositionMs: Long = 0L,
+    val chatChannel: Channel = channel,
+    val crossPlatformMirror: StreamInfo? = null,
+    val hybridOriginalVideoChannel: Channel? = null,
 )
 
 data class PlayerChatModel(
@@ -116,6 +122,9 @@ data class PlayerScreenCallbacks(
     val onOpenChannelProfile: () -> Unit = {},
     val onVodPositionTick: (Long, Long) -> Unit = { _, _ -> },
     val onToggleSpoilerFreeVod: () -> Unit = {},
+    val onSwitchToMirrorVideo: (StreamInfo) -> Unit = {},
+    val onRestoreOriginalVideo: () -> Unit = {},
+    val onOpenChannelFromDrawer: (StreamInfo) -> Unit = {},
     val onRetry: () -> Unit,
     val onClose: () -> Unit,
 )
@@ -168,15 +177,22 @@ class StreamHubViewModel(
     internal val authTokenRefresher: tv.streamhub.app.AuthTokenRefresher? = null,
     internal val onActiveProfileChanged: (String) -> Unit = {},
     internal val onClearTvEmoteCache: () -> Unit = {},
+    internal val onClearAllImageCaches: () -> Unit = {},
+    internal val httpClient: okhttp3.OkHttpClient? = null,
     private val onPublishHomeChannel: (List<StreamInfo>) -> Unit = {},
 ) : ViewModel() {
 
     private var chatJob: Job? = null
+    internal var emoteLoadJob: Job? = null
+    internal var mirrorLookupJob: Job? = null
     internal var secondaryChatJob: Job? = null
     internal var resolveSourcesJob: Job? = null
     internal var secondaryResolveJob: Job? = null
     private var refreshJob: Job? = null
     internal var categoryFetchJob: Job? = null
+    internal var categoriesJob: Job? = null
+    internal var categoryStreamsJob: Job? = null
+    internal var relayTestJob: Job? = null
     private var searchJob: Job? = null
     internal var otaJob: Job? = null
     internal var oauthJob: Job? = null
@@ -186,6 +202,13 @@ class StreamHubViewModel(
     internal var vodProfileJob: Job? = null
     internal var vodChatSyncJob: Job? = null
     internal var vodReplayEngine: VodChatReplayEngine? = null
+    internal val mirrorLookupCache = MirrorLookupCache()
+    internal var returnChannelProfile: ChannelProfileUiState? = null
+    internal var homeNextCursors: Map<Platform, String> = emptyMap()
+    internal var homeCategoryNextCursors: Map<Platform, String> = emptyMap()
+    internal var categoryListNextCursors: Map<Platform, String> = emptyMap()
+    internal var categoryStreamsNextCursors: Map<Platform, String> = emptyMap()
+    internal var silentOtaTriggered: Boolean = false
     internal var lastSavedVodPosMs: Long = 0L
     internal var lastVodHeatmapBufferVersion: Long = -1L
     internal var previousPlayback: ActivePlaybackState? = null
@@ -197,6 +220,14 @@ class StreamHubViewModel(
     internal val selectedHomeCategory = MutableStateFlow<String?>(null)
     internal val categoryCatalogStreams = MutableStateFlow<List<StreamInfo>?>(null)
     internal val mutableIsCategoryLoading = MutableStateFlow(false)
+    internal val mutableCanLoadMoreHome = MutableStateFlow(false)
+    val canLoadMoreHome: StateFlow<Boolean> = mutableCanLoadMoreHome.asStateFlow()
+    internal val mutableIsLoadingMoreHome = MutableStateFlow(false)
+    val isLoadingMoreHome: StateFlow<Boolean> = mutableIsLoadingMoreHome.asStateFlow()
+    internal val mutableCategoriesState = MutableStateFlow(CategoriesCatalogUiState())
+    val categoriesState: StateFlow<CategoriesCatalogUiState> = mutableCategoriesState.asStateFlow()
+    internal val mutableRelayTestStatus = MutableStateFlow<String?>(null)
+    val relayTestStatus: StateFlow<String?> = mutableRelayTestStatus.asStateFlow()
     internal val catalogState = MutableStateFlow(CatalogState())
     private val searchState = MutableStateFlow(SearchUiState())
     internal val activePlayback = MutableStateFlow<ActivePlaybackState?>(null)
@@ -257,8 +288,10 @@ class StreamHubViewModel(
     val homeCategories: StateFlow<List<String>> = combine(
         catalogState,
         selectedHomePlatform,
-    ) { catalog, platform ->
+        activeFamilyProfile,
+    ) { catalog, platform, profile ->
         extractTopCategories(catalog.liveStreams, platform)
+            .filter { FamilyProfileFilter.isCategoryAllowed(it, profile) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(), emptyList())
 
     val activeHomeCategory: StateFlow<String?> = selectedHomeCategory.asStateFlow()
@@ -333,6 +366,7 @@ class StreamHubViewModel(
             selectedPlatform = filters.homePlatform,
             selectedCategory = if (activeCategoryStreams != null) null else filters.homeCategory,
             selectedLanguage = filters.homeLanguage,
+            sortMode = effectiveSettings.homeSortMode,
         ).filter { FamilyProfileFilter.isStreamAllowed(it, activeProfile) }
         StreamHubUiState(
             selectedDestination = state.destination,
@@ -360,10 +394,12 @@ class StreamHubViewModel(
         viewModelScope.launch {
             val initialSettings = runCatching { settingsRepository.observeSettings().first() }.getOrNull()
             if (initialSettings != null) {
+                onActiveProfileChanged(initialSettings.activeProfileId)
                 selectedHomeLanguage.value = initialSettings.preferredHomeLanguage
                 selectedHomePlatform.value = initialSettings.preferredHomePlatform
             }
             refreshCatalog()
+            maybeRunSilentOtaCheck(initialSettings)
         }
         viewModelScope.launch {
             runCatching { emoteRegistry.loadGlobalEmotes() }
@@ -423,6 +459,9 @@ class StreamHubViewModel(
 
     fun selectDestination(destination: TvDestination) {
         selectedDestination.value = destination
+        if (destination == TvDestination.CATEGORIES) {
+            loadCategoriesCatalog(forceRefresh = false)
+        }
     }
 
     fun selectHomePlatform(platform: Platform?) {
@@ -458,6 +497,7 @@ class StreamHubViewModel(
             return
         }
 
+        recordRecentSearchQuery(trimmed)
         searchJob = viewModelScope.launch {
             searchState.update { it.copy(isSearching = true, errorMessage = null) }
             val selectedPlatform = searchState.value.selectedPlatform
@@ -500,41 +540,33 @@ class StreamHubViewModel(
         refreshJob = viewModelScope.launch {
             catalogState.update { it.copy(isRefreshing = true, errorMessage = null) }
             val langIso = selectedHomeLanguage.value.isoCode
-            val topResults = supervisorScope {
-                providers.map { provider ->
-                    async {
-                        if (provider is CatalogFilterCapableProvider) {
-                            provider.getFilteredStreams(limit = 24, language = langIso, category = null)
-                        } else {
-                            provider.getTopStreams(limit = 24)
-                        }
+            supervisorScope {
+                launch {
+                    val (topStreams, nextCursors, lastError) = fetchTopCatalogPages(providers, langIso)
+                    homeNextCursors = nextCursors
+                    mutableCanLoadMoreHome.value = nextCursors.isNotEmpty() &&
+                        topStreams.size < MAX_CATALOG_STREAMS_IN_RAM
+                    catalogState.update { cur ->
+                        cur.copy(
+                            liveStreams = topStreams,
+                            isRefreshing = false,
+                            errorMessage = if (topStreams.isEmpty()) lastError else null,
+                        )
                     }
-                }.awaitAll()
-            }
-            val topStreams = mutableListOf<StreamInfo>()
-            var lastError: String? = null
-            topResults.forEach { outcome ->
-                outcome
-                    .onSuccess { topStreams += it }
-                    .onFailure { lastError = it.localizedMessage }
-            }
-
-            val favorites = runCatching { favoritesRepository.observeFavorites().first() }
-                .getOrDefault(emptyList())
-            val liveFavorites = loadLiveFavorites(providers, favorites)
-
-            val sortedLiveFavorites = liveFavorites.sortedByDescending { it.viewerCount }
-            catalogState.value = CatalogState(
-                liveStreams = topStreams,
-                favoriteLiveStreams = sortedLiveFavorites,
-                isRefreshing = false,
-                errorMessage = if (topStreams.isEmpty()) lastError else null,
-            )
-            selectedHomeCategory.value?.takeIf { it.isNotBlank() }?.let { activeCat ->
-                loadStreamsForCategory(activeCat)
-            }
-            viewModelScope.launch(Dispatchers.IO) {
-                runCatching { onPublishHomeChannel(sortedLiveFavorites) }
+                    selectedHomeCategory.value?.takeIf { it.isNotBlank() }?.let { activeCat ->
+                        loadStreamsForCategory(activeCat)
+                    }
+                }
+                launch {
+                    val favorites = runCatching { favoritesRepository.observeFavorites().first() }
+                        .getOrDefault(emptyList())
+                    val sortedLiveFavorites = loadLiveFavorites(providers, favorites)
+                        .sortedByDescending { it.viewerCount }
+                    catalogState.update { cur -> cur.copy(favoriteLiveStreams = sortedLiveFavorites) }
+                    launch(Dispatchers.IO) {
+                        runCatching { onPublishHomeChannel(sortedLiveFavorites) }
+                    }
+                }
             }
         }
     }
@@ -550,10 +582,13 @@ class StreamHubViewModel(
             mutableHasPreviousChannel.value = true
         }
         chatJob?.cancel()
+        emoteLoadJob?.cancel()
+        mirrorLookupJob?.cancel()
         resolveSourcesJob?.cancel()
         vodChatSyncJob?.cancel()
         vodChatSyncJob = null
         vodReplayEngine = null
+        returnChannelProfile = null
         lastVodHeatmapBufferVersion = -1L
         chatHypeDetector.reset()
         mutableLiveHypeMoments.value = emptyList()
@@ -568,6 +603,7 @@ class StreamHubViewModel(
             title = title,
             categoryName = categoryName,
             isLoading = true,
+            chatChannel = channel,
         )
         companionController?.setActiveChannel(CompanionActiveChannel(channel, title))
         diagnostics?.record("Open channel: ${channel.platform.shortBadge}/${channel.slug}")
@@ -585,12 +621,17 @@ class StreamHubViewModel(
         }
 
         resolveSourcesJob = launchChannelSourceResolution(provider, channel)
+        emoteLoadJob = viewModelScope.launch {
+            runCatching { emoteRegistry.loadChannelEmotes(channel) }
+        }
+        if (channel.platform == Platform.TWITCH) {
+            startCrossPlatformMirrorLookup(channel, title, categoryName)
+        }
 
         chatJob = startChatCollection(
             scope = viewModelScope,
             provider = provider,
             channel = channel,
-            emoteRegistry = emoteRegistry,
             activePlayback = activePlayback,
             activeChatMessages = mutableActiveChatMessages,
             onHighlightMessage = ::handleChatHighlightMessage,
@@ -604,6 +645,10 @@ class StreamHubViewModel(
     fun closePlayer() {
         chatJob?.cancel()
         chatJob = null
+        emoteLoadJob?.cancel()
+        emoteLoadJob = null
+        mirrorLookupJob?.cancel()
+        mirrorLookupJob = null
         secondaryChatJob?.cancel()
         secondaryChatJob = null
         resolveSourcesJob?.cancel()
@@ -627,12 +672,23 @@ class StreamHubViewModel(
         mutableActiveChatMessages.value = emptyList()
         activePlayback.value = null
         companionController?.setActiveChannel(null)
+        returnChannelProfile?.let { savedProfile ->
+            returnChannelProfile = null
+            mutableChannelProfile.value = savedProfile
+        }
     }
 
     fun toggleFavorite(channel: Channel) {
         viewModelScope.launch {
             if (favoritesRepository.isFavorite(channel.platform, channel.id)) {
                 favoritesRepository.removeFavorite(channel.platform, channel.id)
+                catalogState.update { cur ->
+                    cur.copy(
+                        favoriteLiveStreams = cur.favoriteLiveStreams.filterNot {
+                            it.channel.compositeKey == channel.compositeKey
+                        },
+                    )
+                }
             } else {
                 favoritesRepository.addFavorite(
                     FavoriteChannel(
@@ -644,6 +700,7 @@ class StreamHubViewModel(
                         externalUserId = channel.externalUserId,
                     ),
                 )
+                syncAddedFavoriteLiveStatus(channel)
             }
         }
     }
@@ -657,6 +714,12 @@ class StreamHubViewModel(
     fun removeFavorite(platform: Platform, channelId: String) {
         viewModelScope.launch {
             favoritesRepository.removeFavorite(platform, channelId)
+            val key = tv.streamhub.core.domain.model.canonicalChannelKey(platform, channelId)
+            catalogState.update { cur ->
+                cur.copy(
+                    favoriteLiveStreams = cur.favoriteLiveStreams.filterNot { it.channel.compositeKey == key },
+                )
+            }
         }
     }
 
@@ -753,15 +816,11 @@ private fun startChatCollection(
     scope: kotlinx.coroutines.CoroutineScope,
     provider: StreamPlatformProvider,
     channel: Channel,
-    emoteRegistry: EmoteRegistry,
     activePlayback: MutableStateFlow<ActivePlaybackState?>,
     activeChatMessages: MutableStateFlow<List<ChatMessage>>,
     onHighlightMessage: (ChatMessage) -> Unit = {},
     onRelayChatBatch: (List<ChatMessage>) -> Unit = {},
 ): Job = scope.launch {
-    launch {
-        runCatching { emoteRegistry.loadChannelEmotes(channel) }
-    }
     val incoming = CoroutineChannel<ChatMessage>(
         capacity = INCOMING_CHAT_BUFFER_CAPACITY,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
@@ -784,7 +843,7 @@ private fun startChatCollection(
             batch += next
         }
         val currentPlayback = activePlayback.value
-        if (currentPlayback != null && currentPlayback.channel.compositeKey == channel.compositeKey) {
+        if (currentPlayback != null && currentPlayback.chatChannel.compositeKey == channel.compositeKey) {
             onRelayChatBatch(batch)
             batch.forEach { msg ->
                 if (msg.raidTargetSlug != null || msg.isSystemHighlight) {
@@ -796,6 +855,43 @@ private fun startChatCollection(
             }
         }
     }
+}
+
+private suspend fun fetchTopCatalogPages(
+    providers: List<StreamPlatformProvider>,
+    langIso: String?,
+): Triple<List<StreamInfo>, Map<Platform, String>, String?> = supervisorScope {
+    val results = providers.map { provider ->
+        async {
+            when (provider) {
+                is CatalogBrowseCapableProvider -> provider.platform to provider.getStreamsPage(
+                    limit = CATALOG_PAGE_SIZE,
+                    language = langIso,
+                    category = null,
+                    cursor = null,
+                )
+                is CatalogFilterCapableProvider -> provider.platform to provider.getFilteredStreams(
+                    limit = CATALOG_PAGE_SIZE,
+                    language = langIso,
+                    category = null,
+                ).map { tv.streamhub.core.domain.model.StreamPage(it, null) }
+                else -> provider.platform to provider.getTopStreams(limit = CATALOG_PAGE_SIZE)
+                    .map { tv.streamhub.core.domain.model.StreamPage(it, null) }
+            }
+        }
+    }.awaitAll()
+    val streams = mutableListOf<StreamInfo>()
+    val cursors = LinkedHashMap<Platform, String>()
+    var lastError: String? = null
+    results.forEach { (platform, outcome) ->
+        outcome
+            .onSuccess { page ->
+                streams += page.streams
+                page.nextCursor?.takeIf { it.isNotBlank() }?.let { cursors[platform] = it }
+            }
+            .onFailure { lastError = it.localizedMessage }
+    }
+    Triple(streams, cursors, lastError)
 }
 
 internal fun mergeChatMessageBatch(
@@ -834,6 +930,7 @@ internal fun filterAndInterleaveStreams(
     selectedPlatform: Platform?,
     selectedCategory: String? = null,
     selectedLanguage: StreamLanguageFilter = StreamLanguageFilter.ALL,
+    sortMode: HomeSortMode = HomeSortMode.MIX,
 ): List<StreamInfo> {
     val langIso = selectedLanguage.isoCode
     val langFiltered = if (langIso == null) {
@@ -846,20 +943,32 @@ internal fun filterAndInterleaveStreams(
     } else {
         langFiltered.filter { StreamCategoryMatcher.matches(it.categoryName, selectedCategory) }
     }
-    if (selectedPlatform != null) {
-        return categoryFiltered
-            .filter { it.channel.platform == selectedPlatform }
-            .sortedByDescending { it.viewerCount }
+    val platformScoped = if (selectedPlatform != null) {
+        categoryFiltered.filter { it.channel.platform == selectedPlatform }
+    } else {
+        categoryFiltered
     }
+    return when {
+        sortMode == HomeSortMode.FRESHEST -> platformScoped.sortedWith(
+            compareByDescending<StreamInfo> { it.startedAtEpochMs ?: 0L }
+                .thenByDescending { it.viewerCount },
+        )
+        sortMode == HomeSortMode.VIEWERS_DESC || selectedPlatform != null ->
+            platformScoped.sortedByDescending { it.viewerCount }
+        else -> interleaveStreamsByPlatform(platformScoped)
+    }
+}
+
+private fun interleaveStreamsByPlatform(streams: List<StreamInfo>): List<StreamInfo> {
     val buckets = Platform.entries.mapNotNull { platform ->
-        val platformStreams = categoryFiltered
+        val platformStreams = streams
             .filter { it.channel.platform == platform }
             .sortedByDescending { it.viewerCount }
         platformStreams.takeIf { it.isNotEmpty() }
     }
     if (buckets.isEmpty()) return emptyList()
     val maxBucketSize = buckets.maxOf { it.size }
-    val interleaved = ArrayList<StreamInfo>(categoryFiltered.size)
+    val interleaved = ArrayList<StreamInfo>(streams.size)
     for (index in 0 until maxBucketSize) {
         for (bucket in buckets) {
             if (index < bucket.size) {

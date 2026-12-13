@@ -21,11 +21,22 @@ import tv.streamhub.core.domain.model.Channel
 class MainActivity : ComponentActivity() {
     private val pendingDeepLinkChannel = MutableStateFlow<Channel?>(null)
 
+    override fun onStart() {
+        super.onStart()
+        (application as? StreamHubApplication)?.container?.companionController?.cancelPendingStop()
+    }
+
     override fun onStop() {
         super.onStop()
         if (!isChangingConfigurations) {
-            (application as? StreamHubApplication)?.container?.companionController?.stopAsync()
+            (application as? StreamHubApplication)?.container?.companionController?.stopAsync(
+                delayMs = COMPANION_STOP_GRACE_MS,
+            )
         }
+    }
+
+    companion object {
+        private const val COMPANION_STOP_GRACE_MS = 60_000L
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -65,6 +76,10 @@ class MainActivity : ComponentActivity() {
                                     authTokenRefresher = container.authTokenRefresher,
                                     onActiveProfileChanged = container::setActiveProfileIdSync,
                                     onClearTvEmoteCache = container.chatEmoteImageLoaders::clearMemoryCache,
+                                    onClearAllImageCaches = {
+                                        (application as? StreamHubApplication)?.clearAllImageCaches()
+                                    },
+                                    httpClient = container.sharedHttpClient,
                                     onPublishHomeChannel = container.tvHomeChannelPublisher::publishLiveFavorites,
                                 ) as T
                             }

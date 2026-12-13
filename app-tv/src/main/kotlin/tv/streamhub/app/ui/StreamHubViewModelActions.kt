@@ -12,9 +12,11 @@ import tv.streamhub.app.system.OtaUpdateUiState
 import tv.streamhub.core.domain.model.AdBreakBehavior
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.DnsOverHttpsMode
+import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.StreamCategoryMatcher
 import tv.streamhub.core.domain.model.StreamInfo
 import tv.streamhub.core.domain.model.StreamLanguageFilter
+import tv.streamhub.core.domain.provider.CatalogBrowseCapableProvider
 import tv.streamhub.core.domain.provider.CatalogFilterCapableProvider
 import tv.streamhub.feature.companion.CompanionPlayerAction
 import tv.streamhub.feature.companion.CompanionRemoteCommand
@@ -86,30 +88,45 @@ internal fun StreamHubViewModel.loadStreamsForCategory(category: String) {
     categoryFetchJob = viewModelScope.launch {
         mutableIsCategoryLoading.value = true
         val langIso = selectedHomeLanguage.value.isoCode
+        val nextCursors = LinkedHashMap<Platform, String>()
         val remoteResults = supervisorScope {
             providers.map { provider ->
                 async {
-                    if (provider is CatalogFilterCapableProvider) {
-                        provider.getFilteredStreams(limit = 24, language = langIso, category = category)
-                            .getOrDefault(emptyList())
-                    } else {
-                        emptyList()
+                    when (provider) {
+                        is CatalogBrowseCapableProvider -> provider.platform to provider.getStreamsPage(
+                            limit = CATALOG_PAGE_SIZE,
+                            language = langIso,
+                            category = category,
+                            cursor = null,
+                        ).getOrNull()
+                        is CatalogFilterCapableProvider -> {
+                            val list = provider.getFilteredStreams(
+                                limit = CATALOG_PAGE_SIZE,
+                                language = langIso,
+                                category = category,
+                            ).getOrDefault(emptyList())
+                            provider.platform to tv.streamhub.core.domain.model.StreamPage(list, null)
+                        }
+                        else -> provider.platform to null
                     }
                 }
-            }.awaitAll().flatten()
+            }.awaitAll()
+        }
+        val fetched = mutableListOf<StreamInfo>()
+        remoteResults.forEach { (platform, page) ->
+            if (page != null) {
+                fetched += page.streams
+                page.nextCursor?.takeIf { it.isNotBlank() }?.let { nextCursors[platform] = it }
+            }
         }
         val localMatches = catalogState.value.liveStreams.filter {
             StreamCategoryMatcher.matches(it.categoryName, category)
         }
-        val merged = LinkedHashMap<String, StreamInfo>()
-        (remoteResults + localMatches).forEach { stream ->
-            val key = stream.channel.compositeKey
-            if (key !in merged) {
-                merged[key] = stream
-            }
-        }
+        val merged = mergeUniqueStreams(fetched, localMatches, MAX_CATALOG_STREAMS_IN_RAM)
         if (selectedHomeCategory.value.equals(category, ignoreCase = true)) {
-            categoryCatalogStreams.value = merged.values.toList()
+            homeCategoryNextCursors = nextCursors
+            categoryCatalogStreams.value = merged
+            mutableCanLoadMoreHome.value = nextCursors.isNotEmpty() && merged.size < MAX_CATALOG_STREAMS_IN_RAM
         }
         mutableIsCategoryLoading.value = false
     }
@@ -220,18 +237,19 @@ fun StreamHubViewModel.sendQuickChatReaction(text: String) {
         return
     }
     viewModelScope.launch {
-        val rawToken = tokenRepo.observeTokens().first()[active.channel.platform]
+        val targetChatChannel = active.chatChannel
+        val rawToken = tokenRepo.observeTokens().first()[targetChatChannel.platform]
         if (rawToken == null || rawToken.token.isBlank()) {
-            showTransientPlayerToast("Сохраните токен ${active.channel.platform.displayName} в QR-компаньоне")
+            showTransientPlayerToast("Сохраните токен ${targetChatChannel.platform.displayName} в QR-компаньоне")
             return@launch
         }
         val token = authTokenRefresher?.refreshIfNeeded(rawToken) ?: rawToken
-        val provider = providers.firstOrNull { it.platform == active.channel.platform }
+        val provider = providers.firstOrNull { it.platform == targetChatChannel.platform }
         if (provider == null) {
             showTransientPlayerToast("Провайдер недоступен")
             return@launch
         }
-        provider.sendChatMessage(active.channel, cleanText, token).fold(
+        provider.sendChatMessage(targetChatChannel, cleanText, token).fold(
             onSuccess = { showTransientPlayerToast("Отправлено: $cleanText") },
             onFailure = { err -> showTransientPlayerToast(err.message ?: "Ошибка отправки") },
         )
@@ -252,6 +270,8 @@ fun StreamHubViewModel.checkForOtaUpdate() {
     otaJob?.cancel()
     otaJob = viewModelScope.launch {
         mutableOtaState.value = OtaUpdateUiState.Checking
+        val now = System.currentTimeMillis()
+        runCatching { settingsRepository.updateSettings { it.copy(lastOtaCheckEpochMs = now) } }
         updater.checkForUpdates().fold(
             onSuccess = { release ->
                 mutableOtaState.value = if (release != null) {

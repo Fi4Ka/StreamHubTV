@@ -14,6 +14,9 @@ class InMemoryCookieJar(
 ) : CookieJar {
     private val store = LinkedHashMap<String, List<Cookie>>()
 
+    @Volatile
+    private var isEmptyFast: Boolean = true
+
     override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
         if (cookies.isEmpty()) return
         val now = System.currentTimeMillis()
@@ -38,12 +41,18 @@ class InMemoryCookieJar(
                 }
                 store[url.host] = active.values.toList()
             }
+            isEmptyFast = store.isEmpty()
         }
     }
 
     override fun loadForRequest(url: HttpUrl): List<Cookie> {
+        if (isEmptyFast) return emptyList()
         val now = System.currentTimeMillis()
         synchronized(store) {
+            if (store.isEmpty()) {
+                isEmptyFast = true
+                return emptyList()
+            }
             val matched = mutableListOf<Cookie>()
             val expiredHosts = mutableListOf<String>()
             val updated = mutableListOf<Pair<String, List<Cookie>>>()
@@ -60,6 +69,7 @@ class InMemoryCookieJar(
             }
             expiredHosts.forEach { store.remove(it) }
             updated.forEach { (host, valid) -> store[host] = valid }
+            isEmptyFast = store.isEmpty()
             return matched
         }
     }

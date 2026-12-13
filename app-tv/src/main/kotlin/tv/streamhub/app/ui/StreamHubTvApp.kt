@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -43,9 +45,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import tv.streamhub.app.system.GitHubReleaseUpdater
+import tv.streamhub.app.system.OtaUpdateUiState
 import tv.streamhub.core.chatui.ChatEmoteImageLoaders
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.FamilyProfile
+import tv.streamhub.core.network.AppVersionConstants
 
 private const val EXIT_CONFIRM_TIMEOUT_MS = 2_500L
 private const val TAB_FOCUS_DEBOUNCE_MS = 120L
@@ -70,6 +74,7 @@ fun StreamHubTvApp(
     }
     val activePlayback = state.activePlayback
     val liveHubListState = rememberLazyListState()
+    val categoriesGridState = rememberLazyGridState()
     val tabFocusRequesters = remember { List(TvDestination.entries.size) { FocusRequester() } }
 
     if (activePlayback != null) {
@@ -79,7 +84,7 @@ fun StreamHubTvApp(
             viewModel = viewModel,
             chatImageLoaders = chatImageLoaders,
             httpClient = httpClient,
-            highlightNickname = configuredNicknames[activePlayback.channel.platform]
+            highlightNickname = configuredNicknames[activePlayback.chatChannel.platform]
                 ?.takeUnless { it == StreamHubViewModel.CONNECTED_NO_USERNAME_LABEL },
             modifier = modifier,
         )
@@ -109,6 +114,7 @@ fun StreamHubTvApp(
         state = state,
         viewModel = viewModel,
         liveHubListState = liveHubListState,
+        categoriesGridState = categoriesGridState,
         tabFocusRequesters = tabFocusRequesters,
         modifier = modifier,
     )
@@ -124,6 +130,7 @@ private fun ActivePlayerHost(
     highlightNickname: String?,
     modifier: Modifier = Modifier,
 ) {
+    val watchHistory by viewModel.watchHistory.collectAsStateWithLifecycle()
     val multistreamCandidates = remember(state.favoriteLiveStreams, state.liveStreams) {
         (state.favoriteLiveStreams + state.liveStreams).distinctBy { it.channel.compositeKey }
     }
@@ -136,46 +143,8 @@ private fun ActivePlayerHost(
             highlightNickname = highlightNickname,
         )
     }
-    val callbacks = remember(
-        viewModel,
-        activePlayback.channel,
-        activePlayback.title,
-        activePlayback.categoryName,
-        activePlayback.vodInfo,
-    ) {
-        PlayerScreenCallbacks(
-            onToggleFavorite = { viewModel.toggleFavorite(activePlayback.channel) },
-            onToggleStatsForNerds = viewModel::toggleStatsForNerds,
-            onCycleChatDisplayMode = viewModel::cycleChatDisplayMode,
-            onCycleAudioBoost = viewModel::cycleAudioBoostDb,
-            onZapChannel = { delta -> viewModel.zapChannel(delta) },
-            onSwitchToLastChannel = { viewModel.switchToLastChannel() },
-            onSendQuickReaction = viewModel::sendQuickChatReaction,
-            onOpenSecondaryStream = viewModel::openSecondaryStream,
-            onCloseSecondaryStream = viewModel::closeSecondaryStream,
-            onSwapMultistreamWindows = viewModel::swapMultistreamWindows,
-            onToggleUnifiedCrossChat = viewModel::toggleUnifiedCrossChat,
-            onAcceptRaidAlert = viewModel::acceptRaidAlert,
-            onDismissRaidAlert = viewModel::dismissRaidAlert,
-            onOpenChannelProfile = { viewModel.openChannelProfile(activePlayback.channel) },
-            onVodPositionTick = viewModel::onVodPositionTick,
-            onToggleSpoilerFreeVod = viewModel::toggleSpoilerFreeVodMode,
-            onRetry = {
-                val vod = activePlayback.vodInfo
-                if (vod != null) {
-                    viewModel.openVod(vod)
-                } else {
-                    viewModel.openChannel(
-                        channel = activePlayback.channel,
-                        title = activePlayback.title,
-                        categoryName = activePlayback.categoryName,
-                    )
-                }
-            },
-            onClose = viewModel::closePlayer,
-        )
-    }
-    val hooks = remember(viewModel, httpClient, multistreamCandidates) {
+    val callbacks = rememberPlayerScreenCallbacks(viewModel = viewModel, activePlayback = activePlayback)
+    val hooks = remember(viewModel, httpClient, multistreamCandidates, state.favoriteLiveStreams, watchHistory) {
         PlayerRuntimeHooks(
             httpClient = httpClient,
             networkReconnectEvents = viewModel.networkReconnectEvents,
@@ -190,6 +159,8 @@ private fun ActivePlayerHost(
             vodHypeHeatmapFlow = viewModel.vodHypeHeatmap,
             privateListeningActiveFlow = viewModel.privateListeningActive,
             multistreamCandidates = multistreamCandidates,
+            favoriteLiveStreams = state.favoriteLiveStreams,
+            watchHistory = watchHistory,
         )
     }
     PlayerScreen(
@@ -203,67 +174,89 @@ private fun ActivePlayerHost(
 }
 
 @Composable
+private fun rememberPlayerScreenCallbacks(
+    viewModel: StreamHubViewModel,
+    activePlayback: ActivePlaybackState,
+): PlayerScreenCallbacks = remember(
+    viewModel,
+    activePlayback.channel,
+    activePlayback.title,
+    activePlayback.categoryName,
+    activePlayback.vodInfo,
+) {
+    PlayerScreenCallbacks(
+        onToggleFavorite = { viewModel.toggleFavorite(activePlayback.channel) },
+        onToggleStatsForNerds = viewModel::toggleStatsForNerds,
+        onCycleChatDisplayMode = viewModel::cycleChatDisplayMode,
+        onCycleAudioBoost = viewModel::cycleAudioBoostDb,
+        onZapChannel = { delta -> viewModel.zapChannel(delta) },
+        onSwitchToLastChannel = { viewModel.switchToLastChannel() },
+        onSendQuickReaction = viewModel::sendQuickChatReaction,
+        onOpenSecondaryStream = viewModel::openSecondaryStream,
+        onCloseSecondaryStream = viewModel::closeSecondaryStream,
+        onSwapMultistreamWindows = viewModel::swapMultistreamWindows,
+        onToggleUnifiedCrossChat = viewModel::toggleUnifiedCrossChat,
+        onAcceptRaidAlert = viewModel::acceptRaidAlert,
+        onDismissRaidAlert = viewModel::dismissRaidAlert,
+        onOpenChannelProfile = { viewModel.openChannelProfile(activePlayback.channel) },
+        onVodPositionTick = viewModel::onVodPositionTick,
+        onToggleSpoilerFreeVod = viewModel::toggleSpoilerFreeVodMode,
+        onSwitchToMirrorVideo = viewModel::switchToCrossPlatformMirrorVideo,
+        onRestoreOriginalVideo = viewModel::restoreOriginalVideoFromHybrid,
+        onOpenChannelFromDrawer = { stream -> viewModel.openStream(stream) },
+        onRetry = {
+            val vod = activePlayback.vodInfo
+            if (vod != null) {
+                viewModel.openVod(vod)
+            } else {
+                viewModel.openChannel(
+                    channel = activePlayback.channel,
+                    title = activePlayback.title,
+                    categoryName = activePlayback.categoryName,
+                )
+            }
+        },
+        onClose = viewModel::closePlayer,
+    )
+}
+
+@Composable
 private fun StreamHubBrowseShell(
     state: StreamHubUiState,
     viewModel: StreamHubViewModel,
     liveHubListState: LazyListState,
+    categoriesGridState: LazyGridState,
     tabFocusRequesters: List<FocusRequester>,
     modifier: Modifier = Modifier,
 ) {
-    val coroutineScope = rememberCoroutineScope()
+    val otaState by viewModel.otaUpdateState.collectAsStateWithLifecycle()
+    val hasOtaUpdate = otaState is OtaUpdateUiState.Available || otaState is OtaUpdateUiState.ReadyToInstall
     var exitConfirmArmed by remember { mutableStateOf(false) }
     var pendingFocusedTab by remember { mutableStateOf<TvDestination?>(null) }
 
-    LaunchedEffect(exitConfirmArmed) {
-        if (exitConfirmArmed) {
-            delay(EXIT_CONFIRM_TIMEOUT_MS)
-            exitConfirmArmed = false
-        }
-    }
-    LaunchedEffect(pendingFocusedTab) {
-        val target = pendingFocusedTab ?: return@LaunchedEffect
-        delay(TAB_FOCUS_DEBOUNCE_MS)
-        viewModel.selectDestination(target)
-    }
-    LaunchedEffect(state.selectedDestination) {
-        exitConfirmArmed = false
-    }
-    LaunchedEffect(Unit) {
-        runCatching { tabFocusRequesters[state.selectedDestination.ordinal].requestFocus() }
-    }
-
-    val interceptRootBack = state.selectedDestination != TvDestination.LIVE ||
-        liveHubListState.firstVisibleItemIndex > 0 ||
-        !exitConfirmArmed
-
-    BackHandler(enabled = interceptRootBack) {
-        when {
-            state.selectedDestination != TvDestination.LIVE -> {
-                pendingFocusedTab = null
-                viewModel.selectDestination(TvDestination.LIVE)
-                runCatching { tabFocusRequesters[TvDestination.LIVE.ordinal].requestFocus() }
-            }
-            liveHubListState.firstVisibleItemIndex > 0 -> {
-                coroutineScope.launch {
-                    liveHubListState.animateScrollToItem(0)
-                    runCatching { tabFocusRequesters[TvDestination.LIVE.ordinal].requestFocus() }
-                }
-            }
-            else -> exitConfirmArmed = true
-        }
-    }
+    BindBrowseBackAndTabEffects(
+        selectedDestination = state.selectedDestination,
+        liveHubListState = liveHubListState,
+        tabFocusRequesters = tabFocusRequesters,
+        exitConfirmArmed = exitConfirmArmed,
+        pendingFocusedTab = pendingFocusedTab,
+        onExitConfirmChange = { exitConfirmArmed = it },
+        onClearPendingTab = { pendingFocusedTab = null },
+        onSelectDestination = viewModel::selectDestination,
+    )
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
-                .padding(horizontal = 40.dp, vertical = 28.dp),
+                .padding(horizontal = 40.dp, vertical = 24.dp),
         ) {
             val activeProfile by viewModel.activeFamilyProfile.collectAsStateWithLifecycle()
             TvTopNavigationBar(
                 selected = state.selectedDestination,
                 activeProfile = activeProfile,
+                hasOtaUpdate = hasOtaUpdate,
                 tabFocusRequesters = tabFocusRequesters,
                 onCycleProfile = viewModel::cycleActiveFamilyProfile,
                 onFocusTab = { pendingFocusedTab = it },
@@ -272,16 +265,14 @@ private fun StreamHubBrowseShell(
                     viewModel.selectDestination(it)
                 },
             )
-
-            Spacer(modifier = Modifier.height(24.dp))
-
+            Spacer(modifier = Modifier.height(18.dp))
             StreamHubDestinationContent(
                 state = state,
                 viewModel = viewModel,
                 liveHubListState = liveHubListState,
+                categoriesGridState = categoriesGridState,
             )
         }
-
         if (exitConfirmArmed) {
             PlayerStatusBadge(
                 text = exitBackHint(state.companion.isRunning),
@@ -289,6 +280,54 @@ private fun StreamHubBrowseShell(
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 28.dp),
             )
+        }
+    }
+}
+
+@Composable
+@Suppress("LongParameterList")
+private fun BindBrowseBackAndTabEffects(
+    selectedDestination: TvDestination,
+    liveHubListState: LazyListState,
+    tabFocusRequesters: List<FocusRequester>,
+    exitConfirmArmed: Boolean,
+    pendingFocusedTab: TvDestination?,
+    onExitConfirmChange: (Boolean) -> Unit,
+    onClearPendingTab: () -> Unit,
+    onSelectDestination: (TvDestination) -> Unit,
+) {
+    val coroutineScope = rememberCoroutineScope()
+    LaunchedEffect(exitConfirmArmed) {
+        if (exitConfirmArmed) {
+            delay(EXIT_CONFIRM_TIMEOUT_MS)
+            onExitConfirmChange(false)
+        }
+    }
+    LaunchedEffect(pendingFocusedTab) {
+        val target = pendingFocusedTab ?: return@LaunchedEffect
+        delay(TAB_FOCUS_DEBOUNCE_MS)
+        onSelectDestination(target)
+    }
+    LaunchedEffect(selectedDestination) { onExitConfirmChange(false) }
+    LaunchedEffect(Unit) {
+        runCatching { tabFocusRequesters[selectedDestination.ordinal].requestFocus() }
+    }
+    val interceptRootBack = selectedDestination != TvDestination.LIVE ||
+        liveHubListState.firstVisibleItemIndex > 0 || !exitConfirmArmed
+    BackHandler(enabled = interceptRootBack) {
+        when {
+            selectedDestination != TvDestination.LIVE -> {
+                onClearPendingTab()
+                onSelectDestination(TvDestination.LIVE)
+                runCatching { tabFocusRequesters[TvDestination.LIVE.ordinal].requestFocus() }
+            }
+            liveHubListState.firstVisibleItemIndex > 0 -> {
+                coroutineScope.launch {
+                    liveHubListState.animateScrollToItem(0)
+                    runCatching { tabFocusRequesters[TvDestination.LIVE.ordinal].requestFocus() }
+                }
+            }
+            else -> onExitConfirmChange(true)
         }
     }
 }
@@ -304,42 +343,21 @@ private fun StreamHubDestinationContent(
     state: StreamHubUiState,
     viewModel: StreamHubViewModel,
     liveHubListState: LazyListState,
+    categoriesGridState: LazyGridState,
 ) {
+    val homeCategories by viewModel.homeCategories.collectAsStateWithLifecycle()
     when (state.selectedDestination) {
-        TvDestination.LIVE -> {
-            val watchHistory by viewModel.watchHistory.collectAsStateWithLifecycle()
-            val categories by viewModel.homeCategories.collectAsStateWithLifecycle()
-            val selectedCategory by viewModel.activeHomeCategory.collectAsStateWithLifecycle()
-            LiveHubScreen(
-                data = LiveHubData(
-                    favorites = state.favorites,
-                    favoriteLiveStreams = state.favoriteLiveStreams,
-                    liveStreams = state.liveStreams,
-                    watchHistory = watchHistory,
-                    selectedHomePlatform = state.selectedHomePlatform,
-                    selectedHomeLanguage = state.selectedHomeLanguage,
-                    categories = categories,
-                    selectedHomeCategory = selectedCategory,
-                    isRefreshing = state.isRefreshing,
-                    errorMessage = state.catalogError,
-                ),
-                callbacks = LiveHubCallbacks(
-                    onSelectHomePlatform = viewModel::selectHomePlatform,
-                    onSelectHomeLanguage = viewModel::selectHomeLanguage,
-                    onSelectHomeCategory = viewModel::selectHomeCategory,
-                    onOpenStream = { viewModel.openStream(it) },
-                    onOpenHistoryEntry = { entry ->
-                        viewModel.openChannel(
-                            channel = entry.toChannel(),
-                            title = entry.title.ifBlank { entry.displayName },
-                            categoryName = entry.categoryName,
-                        )
-                    },
-                    onRefresh = viewModel::refreshCatalog,
-                ),
-                listState = liveHubListState,
-            )
-        }
+        TvDestination.LIVE -> LiveDestinationHost(
+            state = state,
+            viewModel = viewModel,
+            homeCategories = homeCategories,
+            liveHubListState = liveHubListState,
+        )
+
+        TvDestination.CATEGORIES -> CategoriesDestinationHost(
+            viewModel = viewModel,
+            categoriesGridState = categoriesGridState,
+        )
 
         TvDestination.FAVORITES -> {
             val liveKeys = remember(state.favoriteLiveStreams) {
@@ -347,6 +365,7 @@ private fun StreamHubDestinationContent(
             }
             FavoritesScreen(
                 favorites = state.favorites,
+                favoriteLiveStreams = state.favoriteLiveStreams,
                 liveKeys = liveKeys,
                 onWatchChannel = { viewModel.openChannel(it) },
                 onOpenChannelProfile = viewModel::openChannelProfile,
@@ -357,6 +376,8 @@ private fun StreamHubDestinationContent(
         TvDestination.SEARCH -> SearchScreen(
             search = state.search,
             favoriteKeys = state.favoriteKeys,
+            recentQueries = state.settings.recentSearchQueries,
+            liveCategoryTags = homeCategories,
             callbacks = SearchCallbacks(
                 onQueryChange = viewModel::updateSearchQuery,
                 onSubmitSearch = viewModel::performSearch,
@@ -373,6 +394,87 @@ private fun StreamHubDestinationContent(
 }
 
 @Composable
+private fun LiveDestinationHost(
+    state: StreamHubUiState,
+    viewModel: StreamHubViewModel,
+    homeCategories: List<String>,
+    liveHubListState: LazyListState,
+) {
+    val watchHistory by viewModel.watchHistory.collectAsStateWithLifecycle()
+    val selectedCategory by viewModel.activeHomeCategory.collectAsStateWithLifecycle()
+    val canLoadMore by viewModel.canLoadMoreHome.collectAsStateWithLifecycle()
+    val isLoadingMore by viewModel.isLoadingMoreHome.collectAsStateWithLifecycle()
+    LaunchedEffect(
+        state.selectedHomePlatform,
+        state.selectedHomeLanguage,
+        selectedCategory,
+        state.settings.homeSortMode,
+    ) {
+        if (liveHubListState.firstVisibleItemIndex > 1) {
+            liveHubListState.scrollToItem(0)
+        }
+    }
+    LiveHubScreen(
+        data = LiveHubData(
+            favorites = state.favorites,
+            favoriteLiveStreams = state.favoriteLiveStreams,
+            liveStreams = state.liveStreams,
+            watchHistory = watchHistory,
+            selectedHomePlatform = state.selectedHomePlatform,
+            selectedHomeLanguage = state.selectedHomeLanguage,
+            homeSortMode = state.settings.homeSortMode,
+            categories = homeCategories,
+            selectedHomeCategory = selectedCategory,
+            isRefreshing = state.isRefreshing,
+            canLoadMore = canLoadMore,
+            isLoadingMore = isLoadingMore,
+            errorMessage = state.catalogError,
+        ),
+        callbacks = LiveHubCallbacks(
+            onSelectHomePlatform = viewModel::selectHomePlatform,
+            onSelectHomeLanguage = viewModel::selectHomeLanguage,
+            onSelectHomeCategory = viewModel::selectHomeCategory,
+            onCycleSortMode = viewModel::cycleHomeSortMode,
+            onResetFilters = viewModel::resetHomeFilters,
+            onOpenCategoriesTab = { viewModel.selectDestination(TvDestination.CATEGORIES) },
+            onLoadMore = viewModel::loadMoreHomeStreams,
+            onOpenStream = { viewModel.openStream(it) },
+            onOpenHistoryEntry = { entry ->
+                viewModel.openChannel(
+                    channel = entry.toChannel(),
+                    title = entry.title.ifBlank { entry.displayName },
+                    categoryName = entry.categoryName,
+                )
+            },
+            onRefresh = viewModel::refreshCatalog,
+        ),
+        listState = liveHubListState,
+    )
+}
+
+@Composable
+private fun CategoriesDestinationHost(
+    viewModel: StreamHubViewModel,
+    categoriesGridState: LazyGridState,
+) {
+    val categoriesState by viewModel.categoriesState.collectAsStateWithLifecycle()
+    CategoriesCatalogScreen(
+        state = categoriesState,
+        callbacks = CategoriesCatalogCallbacks(
+            onSelectPlatform = viewModel::selectCategoriesPlatform,
+            onSelectLanguage = viewModel::selectCategoriesLanguage,
+            onOpenCategory = viewModel::openCategoryCatalog,
+            onCloseCategory = viewModel::closeSelectedCategory,
+            onLoadMoreCategories = viewModel::loadMoreCategories,
+            onLoadMoreStreams = viewModel::loadMoreCategoryStreams,
+            onOpenStream = { viewModel.openStream(it) },
+            onRefresh = { viewModel.loadCategoriesCatalog(forceRefresh = true) },
+        ),
+        categoriesGridState = categoriesGridState,
+    )
+}
+
+@Composable
 private fun SettingsDestinationHost(
     state: StreamHubUiState,
     viewModel: StreamHubViewModel,
@@ -381,15 +483,19 @@ private fun SettingsDestinationHost(
     val otaState by viewModel.otaUpdateState.collectAsStateWithLifecycle()
     val oauthState by viewModel.twitchOAuthState.collectAsStateWithLifecycle()
     val configuredNicknames by viewModel.configuredNicknames.collectAsStateWithLifecycle()
+    val relayTestStatus by viewModel.relayTestStatus.collectAsStateWithLifecycle()
+    var otaInstallFeedback by remember { mutableStateOf<String?>(null) }
     SettingsScreen(
         settings = state.settings,
         companion = state.companion,
         otaState = otaState,
-        currentVersionName = viewModel.otaUpdater?.currentVersionName ?: "1.2.4",
+        currentVersionName = viewModel.otaUpdater?.currentVersionName ?: AppVersionConstants.APP_VERSION,
         oauthState = oauthState,
         savedTwitchUsername = configuredNicknames[tv.streamhub.core.domain.model.Platform.TWITCH],
         savedKickUsername = configuredNicknames[tv.streamhub.core.domain.model.Platform.KICK],
         savedVkUsername = configuredNicknames[tv.streamhub.core.domain.model.Platform.VK_VIDEO],
+        relayTestStatus = relayTestStatus,
+        otaInstallFeedback = otaInstallFeedback,
         oauthCallbacks = OAuthLoginCallbacks(
             onStartTwitchQrLogin = viewModel::startTwitchQrLogin,
             onCancelTwitchQrLogin = viewModel::cancelTwitchQrLogin,
@@ -403,25 +509,45 @@ private fun SettingsDestinationHost(
             onCycleEmoteMode = viewModel::cycleEmotePerformanceMode,
             onCycleBufferProfile = viewModel::cycleBufferProfile,
             onCycleChatDisplayMode = viewModel::cycleChatDisplayMode,
+            onCycleChatPosition = viewModel::cycleChatPosition,
+            onCycleChatWidthDp = viewModel::cycleChatWidthDp,
             onCycleChatOpacity = viewModel::cycleChatOpacity,
             onCycleChatFontScale = viewModel::cycleChatFontScale,
             onToggleStatsForNerds = viewModel::toggleStatsForNerds,
             onToggleAutoFrameRate = viewModel::toggleAutoFrameRate,
             onToggleTunneledPlayback = viewModel::toggleTunneledPlayback,
             onCycleVideoRenderSurfaceMode = viewModel::cycleVideoRenderSurfaceMode,
+            onCyclePreferredVideoQuality = viewModel::cyclePreferredVideoQuality,
+            onCycleVideoCodecPreference = viewModel::cycleVideoCodecPreference,
             onCycleAudioBoost = viewModel::cycleAudioBoostDb,
             onToggleClockOverlay = viewModel::toggleClockOverlay,
             onToggleHideChatBots = viewModel::toggleHideChatBots,
             onToggleHideChatCommands = viewModel::toggleHideChatCommands,
             onCycleDnsMode = viewModel::cycleDnsOverHttpsMode,
             onCycleAdBreakBehavior = viewModel::cycleAdBreakBehavior,
+            onCycleCustomHlsRelayState = viewModel::cycleCustomHlsRelayState,
+            onTestCustomHlsRelay = viewModel::testCustomHlsRelayConnection,
             onClearCustomHlsRelay = viewModel::clearCustomHlsRelayUrl,
             onToggleSpoilerFreeVod = viewModel::toggleSpoilerFreeVodMode,
             onCycleFamilyProfile = viewModel::cycleActiveFamilyProfile,
             onToggleCompanionServer = viewModel::toggleCompanionServer,
-            onCheckOtaUpdate = viewModel::checkForOtaUpdate,
-            onDownloadOtaUpdate = viewModel::downloadOtaUpdate,
-            onInstallOtaApk = { apk -> GitHubReleaseUpdater.launchApkInstaller(context, apk) },
+            onCheckOtaUpdate = {
+                otaInstallFeedback = null
+                viewModel.checkForOtaUpdate()
+            },
+            onDownloadOtaUpdate = { release ->
+                otaInstallFeedback = null
+                viewModel.downloadOtaUpdate(release)
+            },
+            onInstallOtaApk = { apk ->
+                GitHubReleaseUpdater.launchApkInstaller(context, apk).fold(
+                    onSuccess = { otaInstallFeedback = null },
+                    onFailure = { err ->
+                        otaInstallFeedback = err.localizedMessage
+                            ?: "Не удалось открыть установщик (файл: ${apk.absolutePath})"
+                    },
+                )
+            },
         ),
     )
 }
@@ -430,6 +556,7 @@ private fun SettingsDestinationHost(
 private fun TvTopNavigationBar(
     selected: TvDestination,
     activeProfile: FamilyProfile,
+    hasOtaUpdate: Boolean,
     tabFocusRequesters: List<FocusRequester>,
     onCycleProfile: () -> Unit,
     onFocusTab: (TvDestination) -> Unit,
@@ -459,15 +586,16 @@ private fun TvTopNavigationBar(
         TabRow(selectedTabIndex = selected.ordinal) {
             TvDestination.entries.forEachIndexed { index, destination ->
                 val tabModifier = Modifier.focusRequester(tabFocusRequesters[index])
+                val showUpdateDot = destination == TvDestination.SETTINGS && hasOtaUpdate
                 Tab(
                     selected = selected == destination,
                     onFocus = { onFocusTab(destination) },
                     onClick = { onClickTab(destination) },
-                    modifier = tabModifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    modifier = tabModifier.padding(horizontal = 12.dp, vertical = 8.dp),
                 ) {
                     Text(
-                        text = destination.title,
-                        fontSize = 16.sp,
+                        text = if (showUpdateDot) "${destination.title} ●" else destination.title,
+                        fontSize = 15.sp,
                         fontWeight = if (selected == destination) FontWeight.Bold else FontWeight.Medium,
                     )
                 }

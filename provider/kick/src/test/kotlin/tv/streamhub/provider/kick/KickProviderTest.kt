@@ -7,6 +7,7 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import okhttp3.Dispatcher
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -27,7 +28,9 @@ import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.PlatformAuthToken
 import tv.streamhub.core.domain.model.StreamProtocol
 import java.io.IOException
+import java.util.concurrent.AbstractExecutorService
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class KickProviderTest {
@@ -49,6 +52,66 @@ class KickProviderTest {
             assertEquals("Counter-Strike 2", streams[0].categoryName)
             assertEquals("889", streams[2].channel.externalUserId)
             assertEquals("https://images.kick.com/video_thumbnails/watchparty/720.webp", streams[2].thumbnailUrl)
+        }
+
+    @Test
+    fun `getStreamsPage supports page cursor and getTopCategories parses subcategories with catalog fallback`() =
+        runTest {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            val capturedUrls = mutableListOf<String>()
+            var subcatEnabled = true
+            val client = OkHttpClient.Builder()
+                .addInterceptor(
+                    Interceptor { chain ->
+                        val url = chain.request().url.toString()
+                        capturedUrls += url
+                        val (code, body) = when {
+                            url.contains("/api/v1/subcategories") && subcatEnabled -> 200 to """
+                                {
+                                  "current_page": 1,
+                                  "next_page_url": "https://kick.com/api/v1/subcategories?page=2",
+                                  "data": [
+                                    {
+                                      "id": 15,
+                                      "name": "Counter-Strike 2",
+                                      "viewers": 31200,
+                                      "banner": { "url": "https://files.kick.com/subcategories/15.webp" }
+                                    }
+                                  ]
+                                }
+                            """.trimIndent()
+                            url.contains("/api/v1/subcategories") -> 503 to "{}"
+                            url.contains("/stream/featured-livestreams/ru") ||
+                                url.contains("/stream/livestreams/ru") -> 200 to loadFixture("kick_featured_ru.json")
+                            url.contains("/stream/livestreams/en") -> 200 to loadFixture("kick_top_en.json")
+                            else -> 404 to "{}"
+                        }
+                        Response.Builder()
+                            .request(chain.request())
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(code)
+                            .message("OK")
+                            .body(body.toResponseBody("application/json".toMediaType()))
+                            .build()
+                    },
+                )
+                .build()
+            val provider = KickProvider(httpClient = client, ioDispatcher = dispatcher)
+
+            val directCats = provider.getTopCategories(limit = 10, cursor = null).getOrThrow()
+            assertEquals(1, directCats.categories.size)
+            assertEquals("2", directCats.nextCursor)
+            assertEquals("Counter-Strike 2", directCats.categories.single().displayName)
+            assertEquals("https://files.kick.com/subcategories/15.webp", directCats.categories.single().coverUrl)
+
+            subcatEnabled = false
+            val fallbackCats = provider.getTopCategories(limit = 10, cursor = null).getOrThrow()
+            assertTrue(fallbackCats.categories.isNotEmpty())
+
+            val page2 = provider.getStreamsPage(limit = 2, language = "en", category = null, cursor = "2").getOrThrow()
+            assertEquals(2, page2.streams.size)
+            assertEquals("3", page2.nextCursor)
+            assertTrue(capturedUrls.any { it.contains("/stream/livestreams/en?limit=2&sort=desc&page=2") })
         }
 
     @Test
@@ -198,6 +261,46 @@ class KickProviderTest {
         }
 
     @Test
+    fun `observeChat 10s handshake watchdog cancels stalled Pusher socket without connection_established`() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val wsFactory = FakeWebSocketFactory { ws, listener, request ->
+            val openResponse = Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(101)
+                .message("Switching Protocols")
+                .build()
+            listener.onOpen(ws, openResponse)
+        }
+        val client = KickPusherChatClient(
+            httpClient = buildMockKickHttpClient(),
+            webSocketFactory = wsFactory,
+            ioDispatcher = dispatcher,
+            reconnectDelaysMs = listOf(2_000L),
+            handshakeTimeoutMs = 10_000L,
+        )
+        val channel = Channel(
+            id = "ru_aimer",
+            platform = Platform.KICK,
+            slug = "ru_aimer",
+            displayName = "RuAimer",
+        )
+        val job = launch(dispatcher) {
+            client.observeChat(channel).collect {}
+        }
+        runCurrent()
+        assertEquals(1, wsFactory.createdSockets.size)
+        org.junit.Assert.assertFalse(wsFactory.createdSockets[0].closed)
+
+        advanceTimeBy(10_001L)
+        runCurrent()
+        assertTrue(wsFactory.createdSockets[0].closed)
+
+        job.cancel()
+        runCurrent()
+    }
+
+    @Test
     fun `sendChatMessage posts to official Kick API using externalUserId or channel lookup and maps 401 403 429`() =
         runTest {
             val dispatcher = UnconfinedTestDispatcher(testScheduler)
@@ -300,6 +403,18 @@ class KickProviderTest {
         }
 
     private fun buildMockKickHttpClient(): OkHttpClient = OkHttpClient.Builder()
+        .dispatcher(
+            Dispatcher(
+                object : AbstractExecutorService() {
+                    override fun shutdown() = Unit
+                    override fun shutdownNow(): MutableList<Runnable> = mutableListOf()
+                    override fun isShutdown(): Boolean = false
+                    override fun isTerminated(): Boolean = false
+                    override fun awaitTermination(timeout: Long, unit: TimeUnit): Boolean = true
+                    override fun execute(command: Runnable) = command.run()
+                },
+            ),
+        )
         .addInterceptor(
             Interceptor { chain ->
                 val url = chain.request().url.toString()

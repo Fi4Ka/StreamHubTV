@@ -1,8 +1,13 @@
 package tv.streamhub.provider.twitch
 
+import java.io.IOException
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel as CoroutineChannel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -12,6 +17,7 @@ import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -19,10 +25,7 @@ import okhttp3.WebSocketListener
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.ChatMessage
 import tv.streamhub.core.domain.model.PlatformAuthToken
-import java.io.IOException
-import java.util.Locale
-import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.random.Random
+import tv.streamhub.core.network.AppVersionConstants
 
 internal data class ValidatedIrcSendParams(
     val login: String,
@@ -161,6 +164,7 @@ internal class TwitchIrcChatClient(
     private val wsUrl: String = DEFAULT_IRC_WS_URL,
     private val reconnectDelaysMs: List<Long> = DEFAULT_RECONNECT_DELAYS_MS,
     private val minHealthySessionMs: Long = DEFAULT_MIN_HEALTHY_SESSION_MS,
+    private val handshakeTimeoutMs: Long = DEFAULT_HANDSHAKE_TIMEOUT_MS,
     private val authTimeoutMs: Long = DEFAULT_AUTH_TIMEOUT_MS,
     private val sendSettleDelayMs: Long = DEFAULT_SEND_SETTLE_DELAY_MS,
     private val nickProvider: () -> String = { "justinfan${Random.nextInt(10_000, 100_000)}" },
@@ -221,7 +225,7 @@ internal class TwitchIrcChatClient(
                 throw IOException("Не удалось отправить сообщение в чат Twitch")
             }
             if (sendSettleDelayMs > 0L) {
-                val rejection = kotlinx.coroutines.withTimeoutOrNull(sendSettleDelayMs) {
+                val rejection = withTimeoutOrNull(sendSettleDelayMs) {
                     postSendRejection.await()
                 }
                 if (rejection != null) {
@@ -229,14 +233,18 @@ internal class TwitchIrcChatClient(
                 }
             }
         } finally {
-            runCatching { webSocket.close(NORMAL_CLOSURE_CODE, "Twitch chat message sent") }
+            if (!currentCoroutineContext().isActive) {
+                runCatching { webSocket.cancel() }
+            } else {
+                runCatching { webSocket.close(NORMAL_CLOSURE_CODE, "Twitch chat message sent") }
+            }
         }
     }.onFailure { if (it is CancellationException) throw it }
 
     private fun buildIrcRequest(): Request = Request.Builder()
         .url(wsUrl)
         .header("Origin", "https://www.twitch.tv")
-        .header("User-Agent", TwitchProvider.USER_AGENT)
+        .header("User-Agent", AppVersionConstants.USER_AGENT)
         .build()
 
     private suspend fun runIrcSession(
@@ -245,7 +253,10 @@ internal class TwitchIrcChatClient(
         seenIds: BoundedMessageIdSet,
         onMessage: suspend (ChatMessage) -> Unit,
     ): Boolean = coroutineScope {
-        val incomingPrivMsgLines = CoroutineChannel<String>(capacity = LINE_BUFFER_CAPACITY)
+        val incomingPrivMsgLines = CoroutineChannel<String>(
+            capacity = LINE_BUFFER_CAPACITY,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
         val joinConfirmed = AtomicBoolean(false)
         val livedLongEnough = AtomicBoolean(minHealthySessionMs <= 0L)
         val closedSignal = CompletableDeferred<Unit>()
@@ -260,6 +271,16 @@ internal class TwitchIrcChatClient(
         )
 
         val webSocket = webSocketFactory.newWebSocket(request, listener)
+        val handshakeWatchdogJob = launch {
+            if (handshakeTimeoutMs > 0L) {
+                delay(handshakeTimeoutMs)
+                if (!joinConfirmed.get() && !closedSignal.isCompleted) {
+                    runCatching { webSocket.cancel() }
+                    incomingPrivMsgLines.close()
+                    closedSignal.complete(Unit)
+                }
+            }
+        }
         val healthJob = launch {
             if (minHealthySessionMs > 0L) {
                 delay(minHealthySessionMs)
@@ -279,9 +300,14 @@ internal class TwitchIrcChatClient(
             }
             closedSignal.await()
         } finally {
+            handshakeWatchdogJob.cancel()
             healthJob.cancel()
             incomingPrivMsgLines.close()
-            runCatching { webSocket.close(NORMAL_CLOSURE_CODE, "Twitch chat observer closed") }
+            if (!currentCoroutineContext().isActive) {
+                runCatching { webSocket.cancel() }
+            } else {
+                runCatching { webSocket.close(NORMAL_CLOSURE_CODE, "Twitch chat observer closed") }
+            }
         }
 
         joinConfirmed.get() && livedLongEnough.get()
@@ -417,6 +443,7 @@ internal class TwitchIrcChatClient(
         const val DEFAULT_IRC_WS_URL = "wss://irc-ws.chat.twitch.tv:443"
         val DEFAULT_RECONNECT_DELAYS_MS: List<Long> = listOf(2_000L, 5_000L, 10_000L)
         const val DEFAULT_MIN_HEALTHY_SESSION_MS: Long = 15_000L
+        const val DEFAULT_HANDSHAKE_TIMEOUT_MS: Long = 10_000L
         const val DEFAULT_AUTH_TIMEOUT_MS: Long = 8_000L
         const val DEFAULT_SEND_SETTLE_DELAY_MS: Long = 500L
 

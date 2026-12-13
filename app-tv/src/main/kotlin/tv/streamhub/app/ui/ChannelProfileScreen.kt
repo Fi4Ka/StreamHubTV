@@ -1,5 +1,6 @@
 package tv.streamhub.app.ui
 
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -41,12 +43,14 @@ import java.util.Locale
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.ClipInfo
 import tv.streamhub.core.domain.model.VodInfo
+import tv.streamhub.core.domain.model.VodProgressEntry
 
 data class ChannelProfileUiState(
     val channel: Channel,
     val isLoading: Boolean = true,
     val vods: List<VodInfo> = emptyList(),
     val clips: List<ClipInfo> = emptyList(),
+    val vodProgressByKey: Map<String, VodProgressEntry> = emptyMap(),
     val errorMessage: String? = null,
 )
 
@@ -103,6 +107,7 @@ internal fun ChannelProfileScreen(
             Spacer(modifier = Modifier.height(12.dp))
             VodCardsRow(
                 vods = profile.vods,
+                vodProgressByKey = profile.vodProgressByKey,
                 isLoading = profile.isLoading,
                 spoilerFree = spoilerFreeVodMode,
                 onOpenVod = callbacks.onOpenVod,
@@ -177,6 +182,7 @@ private fun ChannelProfileHeader(
 @Composable
 private fun VodCardsRow(
     vods: List<VodInfo>,
+    vodProgressByKey: Map<String, VodProgressEntry>,
     isLoading: Boolean,
     spoilerFree: Boolean,
     onOpenVod: (VodInfo) -> Unit,
@@ -201,6 +207,12 @@ private fun VodCardsRow(
             }
         } else {
             items(vods, key = { it.compositeKey }, contentType = { "vod_card" }) { vod ->
+                val progressEntry = vodProgressByKey[vod.compositeKey]
+                val progressFraction = if (!spoilerFree && progressEntry != null && progressEntry.durationMs > 0L) {
+                    (progressEntry.positionMs.toFloat() / progressEntry.durationMs.toFloat()).coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
                 MediaArchiveTvCard(
                     title = SpoilerSanitizer.sanitizeTitle(vod.title, spoilerFree),
                     subtitle = vod.categoryName.ifBlank { vod.createdAtLabel },
@@ -214,6 +226,7 @@ private fun VodCardsRow(
                         "VOD"
                     },
                     badgeColor = Color(vod.platform.accentColorHex),
+                    progressFraction = progressFraction,
                     onClick = { onOpenVod(vod) },
                 )
             }
@@ -270,6 +283,7 @@ private fun MediaArchiveTvCard(
     leftBadge: String,
     rightBadge: String,
     badgeColor: Color,
+    progressFraction: Float = 0f,
     onClick: () -> Unit,
 ) {
     Card(
@@ -283,39 +297,14 @@ private fun MediaArchiveTvCard(
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.surface),
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(136.dp)
-                    .background(Color(0xFF1F2733)),
-            ) {
-                if (!thumbnailUrl.isNullOrBlank()) {
-                    val context = LocalContext.current
-                    val req = remember(thumbnailUrl) {
-                        ImageRequest.Builder(context)
-                            .data(thumbnailUrl)
-                            .size(480, 270)
-                            .precision(Precision.INEXACT)
-                            .allowHardware(true)
-                            .build()
-                    }
-                    AsyncImage(
-                        model = req,
-                        contentDescription = title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    PlatformBadgeChip(text = leftBadge, accentColor = badgeColor)
-                    PlatformBadgeChip(text = rightBadge, accentColor = Color(0xFFB4C0CE))
-                }
-            }
+            MediaArchiveThumbnail(
+                title = title,
+                thumbnailUrl = thumbnailUrl,
+                leftBadge = leftBadge,
+                rightBadge = rightBadge,
+                badgeColor = badgeColor,
+                progressFraction = progressFraction,
+            )
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -339,6 +328,66 @@ private fun MediaArchiveTvCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MediaArchiveThumbnail(
+    title: String,
+    thumbnailUrl: String?,
+    leftBadge: String,
+    rightBadge: String,
+    badgeColor: Color,
+    progressFraction: Float,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(136.dp)
+            .background(Color(0xFF1F2733)),
+    ) {
+        if (!thumbnailUrl.isNullOrBlank()) {
+            val context = LocalContext.current
+            val req = remember(thumbnailUrl) {
+                ImageRequest.Builder(context)
+                    .data(thumbnailUrl)
+                    .size(480, 270)
+                    .precision(Precision.INEXACT)
+                    .allowHardware(Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
+                    .build()
+            }
+            AsyncImage(
+                model = req,
+                contentDescription = title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = 8.dp, end = 8.dp, bottom = if (progressFraction > 0.01f) 10.dp else 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            PlatformBadgeChip(text = leftBadge, accentColor = badgeColor)
+            PlatformBadgeChip(text = rightBadge, accentColor = Color(0xFFB4C0CE))
+        }
+        if (progressFraction > 0.01f) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .background(Color(0x66000000)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(progressFraction.coerceIn(0.02f, 1f))
+                        .fillMaxHeight()
+                        .background(Color(0xFF4C9AFF)),
+                )
             }
         }
     }

@@ -59,5 +59,29 @@ class VkVodAndClipExtractorTest {
         """.trimIndent()
         val resolved = VkVodAndClipExtractor.parseVodDetailPlaybackUrl(detailJson)
         assertEquals("https://vsd1.okcdn.ru/vod/rec_42.m3u8", resolved)
+
+        val direct2k4kDetailJson = """
+            {
+              "data": {
+                "record": {
+                  "id": "rec_4k",
+                  "data": [
+                    {
+                      "sharedPlayerUrls": [
+                        { "type": "high", "url": "https://vsd1.okcdn.ru/vod/rec_720.mp4" },
+                        { "type": "full_hd", "url": "https://vsd1.okcdn.ru/vod/rec_1080.mp4" },
+                        { "type": "quad_hd", "url": "https://vsd1.okcdn.ru/vod/rec_1440.mp4" },
+                        { "type": "ultra_hd", "url": "https://vsd1.okcdn.ru/vod/rec_2160.mp4" }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+        assertEquals(
+            "https://vsd1.okcdn.ru/vod/rec_2160.mp4",
+            VkVodAndClipExtractor.parseVodDetailPlaybackUrl(direct2k4kDetailJson),
+        )
     }
 }

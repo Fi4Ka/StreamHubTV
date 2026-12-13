@@ -19,7 +19,11 @@ import okhttp3.Request
 import tv.streamhub.core.domain.model.FavoriteChannel
 import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.PlatformAuthToken
+import tv.streamhub.core.network.AppVersionConstants
 import tv.streamhub.core.network.NetworkClientFactory
+import tv.streamhub.core.network.ensureJsonPayload
+import tv.streamhub.core.network.executeAsync
+import tv.streamhub.core.network.readBoundedUtf8
 
 data class TwitchDeviceCodeSession(
     val deviceCode: String,
@@ -71,14 +75,16 @@ class TwitchDeviceAuthClient(
                 .build()
             val req = Request.Builder()
                 .url("${oauthBaseUrl.trimEnd('/')}/oauth2/device")
+                .header("Accept", "application/json")
+                .header("User-Agent", AppVersionConstants.USER_AGENT)
                 .post(form)
                 .build()
-            httpClient.newCall(req).execute().use { res ->
-                val body = res.body?.string().orEmpty()
+            httpClient.newCall(req).executeAsync().use { res ->
+                val body = res.body?.readBoundedUtf8().orEmpty()
                 if (!res.isSuccessful) {
                     throw IOException("Twitch Device OAuth HTTP ${res.code}")
                 }
-                parseDeviceCodeResponse(json, body)
+                parseDeviceCodeResponse(json, ensureJsonPayload(body, "Twitch Device OAuth"))
                     ?: throw IOException("Некорректный ответ Twitch Device OAuth")
             }
         }
@@ -97,11 +103,13 @@ class TwitchDeviceAuthClient(
                 .build()
             val req = Request.Builder()
                 .url("${oauthBaseUrl.trimEnd('/')}/oauth2/token")
+                .header("Accept", "application/json")
+                .header("User-Agent", AppVersionConstants.USER_AGENT)
                 .post(form)
                 .build()
-            httpClient.newCall(req).execute().use { res ->
-                val body = res.body?.string().orEmpty()
-                parseDeviceTokenPollResponse(json, res.code, body)
+            httpClient.newCall(req).executeAsync().use { res ->
+                val body = res.body?.readBoundedUtf8().orEmpty()
+                parseDeviceTokenPollResponse(json, res.code, ensureJsonPayload(body, "Twitch OAuth"))
             }
         }.onFailure { if (it is CancellationException) throw it }
             .getOrElse { DeviceTokenPollResult.Error(it.message ?: "Ошибка сети OAuth") }
@@ -113,12 +121,14 @@ class TwitchDeviceAuthClient(
             val req = Request.Builder()
                 .url("${oauthBaseUrl.trimEnd('/')}/oauth2/validate")
                 .header("Authorization", "OAuth $raw")
+                .header("Accept", "application/json")
+                .header("User-Agent", AppVersionConstants.USER_AGENT)
                 .get()
                 .build()
-            httpClient.newCall(req).execute().use { res ->
-                val body = res.body?.string().orEmpty()
+            httpClient.newCall(req).executeAsync().use { res ->
+                val body = res.body?.readBoundedUtf8().orEmpty()
                 if (!res.isSuccessful) throw IOException("Токен Twitch недействителен (HTTP ${res.code})")
-                parseValidateResponse(json, body)
+                parseValidateResponse(json, ensureJsonPayload(body, "Twitch OAuth"))
                     ?: throw IOException("Не удалось проверить токен Twitch")
             }
         }
@@ -136,12 +146,14 @@ class TwitchDeviceAuthClient(
                 .build()
             val req = Request.Builder()
                 .url("${oauthBaseUrl.trimEnd('/')}/oauth2/token")
+                .header("Accept", "application/json")
+                .header("User-Agent", AppVersionConstants.USER_AGENT)
                 .post(form)
                 .build()
-            httpClient.newCall(req).execute().use { res ->
-                val body = res.body?.string().orEmpty()
+            httpClient.newCall(req).executeAsync().use { res ->
+                val body = res.body?.readBoundedUtf8().orEmpty()
                 if (!res.isSuccessful) throw IOException("Не удалось обновить токен Twitch (HTTP ${res.code})")
-                val obj = json.parseToJsonElement(body).jsonObject
+                val obj = json.parseToJsonElement(ensureJsonPayload(body, "Twitch OAuth")).jsonObject
                 val newAccess = obj.str("access_token")?.takeIf { it.isNotBlank() }
                     ?: throw IOException("Пустой access_token при обновлении")
                 val newRefresh = obj.str("refresh_token").orEmpty().ifBlank { refreshToken }
@@ -179,12 +191,14 @@ class TwitchDeviceAuthClient(
                     .url(url)
                     .header("Authorization", "Bearer $rawToken")
                     .header("Client-Id", clientId.trim())
+                    .header("Accept", "application/json")
+                    .header("User-Agent", AppVersionConstants.USER_AGENT)
                     .get()
                     .build()
-                val (items, nextCursor) = httpClient.newCall(req).execute().use { res ->
-                    val body = res.body?.string().orEmpty()
+                val (items, nextCursor) = httpClient.newCall(req).executeAsync().use { res ->
+                    val body = res.body?.readBoundedUtf8().orEmpty()
                     if (!res.isSuccessful) throw IOException("Twitch Helix HTTP ${res.code}")
-                    parseFollowedPage(json, body, now)
+                    parseFollowedPage(json, ensureJsonPayload(body, "Twitch Helix"), now)
                 }
                 collected += items
                 if (nextCursor.isNullOrBlank() || items.isEmpty()) break

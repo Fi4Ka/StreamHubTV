@@ -25,6 +25,10 @@ data class BufferParameters(
 
 object PlayerBufferConfig {
     const val LOW_RAM_TARGET_BUFFER_BYTES: Int = 12 * 1024 * 1024
+    const val BALANCED_TARGET_BUFFER_BYTES: Int = 32 * 1024 * 1024
+    const val LOW_LATENCY_TARGET_BUFFER_BYTES: Int = 12 * 1024 * 1024
+    const val INITIAL_BITRATE_STANDARD_BPS: Long = 12_000_000L
+    const val INITIAL_BITRATE_LOW_RAM_BPS: Long = 6_000_000L
 
     fun parametersFor(profile: PlayerBufferProfile): BufferParameters = when (profile) {
         PlayerBufferProfile.LOW_RAM_1_5GB -> BufferParameters(
@@ -38,11 +42,11 @@ object PlayerBufferConfig {
 
         PlayerBufferProfile.BALANCED -> BufferParameters(
             minBufferMs = 15_000,
-            maxBufferMs = 30_000,
+            maxBufferMs = 20_000,
             bufferForPlaybackMs = 2_000,
             bufferForPlaybackAfterRebufferMs = 4_000,
             backBufferMs = 0,
-            targetBufferBytes = C.LENGTH_UNSET,
+            targetBufferBytes = BALANCED_TARGET_BUFFER_BYTES,
         )
 
         PlayerBufferProfile.LOW_LATENCY -> BufferParameters(
@@ -51,8 +55,15 @@ object PlayerBufferConfig {
             bufferForPlaybackMs = 1_000,
             bufferForPlaybackAfterRebufferMs = 2_000,
             backBufferMs = 0,
-            targetBufferBytes = C.LENGTH_UNSET,
+            targetBufferBytes = LOW_LATENCY_TARGET_BUFFER_BYTES,
         )
+    }
+
+    fun initialBitrateEstimateBpsFor(profile: PlayerBufferProfile): Long = when (profile) {
+        PlayerBufferProfile.LOW_RAM_1_5GB -> INITIAL_BITRATE_LOW_RAM_BPS
+        PlayerBufferProfile.BALANCED,
+        PlayerBufferProfile.LOW_LATENCY,
+        -> INITIAL_BITRATE_STANDARD_BPS
     }
 
     @OptIn(UnstableApi::class)
@@ -103,9 +114,14 @@ object StreamPlayerFactory {
             ABR_MIN_DURATION_TO_RETAIN_AFTER_DISCARD_MS,
             ABR_BANDWIDTH_FRACTION,
         )
-        val trackSelector = DefaultTrackSelector(appContext, adaptiveFactory)
+        val trackSelector = DefaultTrackSelector(appContext, adaptiveFactory).apply {
+            parameters = buildUponParameters()
+                .clearViewportSizeConstraints()
+                .setExceedVideoConstraintsIfNecessary(true)
+                .build()
+        }
         val bandwidthMeter = DefaultBandwidthMeter.Builder(appContext)
-            .setInitialBitrateEstimate(TV_INITIAL_BITRATE_ESTIMATE_BPS)
+            .setInitialBitrateEstimate(PlayerBufferConfig.initialBitrateEstimateBpsFor(profile))
             .build()
         return ExoPlayer.Builder(appContext, renderersFactory)
             .setTrackSelector(trackSelector)
@@ -121,5 +137,4 @@ object StreamPlayerFactory {
     private const val ABR_MAX_DURATION_FOR_QUALITY_DECREASE_MS = 10_000
     private const val ABR_MIN_DURATION_TO_RETAIN_AFTER_DISCARD_MS = 10_000
     private const val ABR_BANDWIDTH_FRACTION = 0.75f
-    private const val TV_INITIAL_BITRATE_ESTIMATE_BPS = 5_000_000L
 }

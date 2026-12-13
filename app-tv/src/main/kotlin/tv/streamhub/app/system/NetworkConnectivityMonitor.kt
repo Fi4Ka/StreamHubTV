@@ -88,6 +88,5 @@ class NetworkConnectivityMonitor(context: Context) {
     }
 
     private fun isValidatedInternet(capabilities: NetworkCapabilities): Boolean =
-        capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
 }

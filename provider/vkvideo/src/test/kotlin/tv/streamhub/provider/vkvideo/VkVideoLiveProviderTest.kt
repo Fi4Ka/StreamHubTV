@@ -65,7 +65,66 @@ class VkVideoLiveProviderTest {
 
         assertEquals("https://vsd166.okcdn.ru/dash/stream.manifest", sources[2].url)
         assertEquals(StreamProtocol.DASH, sources[2].protocol)
+
+        val rawDirect2k4k = """
+            {
+              "isOnline": true,
+              "data": [
+                {
+                  "playerUrls": [
+                    { "type": "quad_hd", "url": "https://vsd166.okcdn.ru/direct/1440p.mp4" },
+                    { "type": "ultra_hd", "url": "https://vsd166.okcdn.ru/direct/2160p.m3u8" },
+                    { "type": "dash", "url": "https://vsd166.okcdn.ru/direct/live.mpd" }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+        val directSources = VkVideoParser.parsePlaybackSources("uhd_streamer", rawDirect2k4k)
+        assertEquals(listOf("Auto (DASH)", "4K (Direct)", "2K (Direct)"), directSources.map { it.qualityLabel })
+        assertEquals(
+            listOf(StreamProtocol.DASH, StreamProtocol.HLS, StreamProtocol.MP4),
+            directSources.map { it.protocol },
+        )
     }
+
+    @Test
+    fun `getStreamsPage paginates with numeric offset and getTopCategories aggregates fallback with coverUrl`() =
+        runTest {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            val capturedUrls = mutableListOf<String>()
+            val client = OkHttpClient.Builder()
+                .addInterceptor(
+                    Interceptor { chain ->
+                        val url = chain.request().url.toString()
+                        capturedUrls += url
+                        val (code, body) = when {
+                            url.contains("/catalog/public_video_streams/categories/") -> 404 to "{}"
+                            else -> 200 to loadFixture("vk_top_streams.json")
+                        }
+                        Response.Builder()
+                            .request(chain.request())
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(code)
+                            .message("OK")
+                            .body(body.toResponseBody("application/json".toMediaType()))
+                            .build()
+                    },
+                )
+                .build()
+            val provider = VkVideoLiveProvider(httpClient = client, ioDispatcher = dispatcher)
+
+            val page = provider.getStreamsPage(limit = 1, language = "ru", category = null, cursor = "10").getOrThrow()
+            assertEquals(1, page.streams.size)
+            assertEquals("11", page.nextCursor)
+            assertTrue(capturedUrls.any { it.contains("limit=1&offset=10") })
+
+            val catsPage = provider.getTopCategories(limit = 10, cursor = null).getOrThrow()
+            assertEquals(1, catsPage.categories.size)
+            assertEquals("World of Tanks", catsPage.categories.single().displayName)
+            assertEquals(82, catsPage.categories.single().viewerCount)
+            assertTrue(!catsPage.categories.single().coverUrl.isNullOrBlank())
+        }
 
     @Test
     fun `blank search query returns empty list without network call`() = runTest {

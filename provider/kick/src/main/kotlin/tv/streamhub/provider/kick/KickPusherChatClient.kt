@@ -1,9 +1,13 @@
 package tv.streamhub.provider.kick
 
+import java.io.IOException
+import java.net.URLEncoder
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel as CoroutineChannel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -20,9 +24,10 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.ChatMessage
-import java.io.IOException
-import java.net.URLEncoder
-import java.util.concurrent.atomic.AtomicBoolean
+import tv.streamhub.core.network.AppVersionConstants
+import tv.streamhub.core.network.ensureJsonPayload
+import tv.streamhub.core.network.executeAsync
+import tv.streamhub.core.network.readBoundedUtf8
 
 internal class KickPusherChatClient(
     private val httpClient: OkHttpClient,
@@ -32,6 +37,7 @@ internal class KickPusherChatClient(
     private val pusherWsUrl: String = DEFAULT_PUSHER_WS_URL,
     private val reconnectDelaysMs: List<Long> = DEFAULT_RECONNECT_DELAYS_MS,
     private val minHealthySessionMs: Long = DEFAULT_MIN_HEALTHY_SESSION_MS,
+    private val handshakeTimeoutMs: Long = DEFAULT_HANDSHAKE_TIMEOUT_MS,
 ) {
 
     fun observeChat(channel: Channel): Flow<ChatMessage> = channelFlow {
@@ -108,7 +114,10 @@ internal class KickPusherChatClient(
         seenIds: BoundedIdSet,
         onMessage: suspend (ChatMessage) -> Unit,
     ): Boolean = coroutineScope {
-        val incomingFrames = CoroutineChannel<String>(capacity = FRAME_BUFFER_CAPACITY)
+        val incomingFrames = CoroutineChannel<String>(
+            capacity = FRAME_BUFFER_CAPACITY,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
         val subscribeSent = AtomicBoolean(false)
         val livedLongEnough = AtomicBoolean(minHealthySessionMs <= 0L)
         val closedSignal = CompletableDeferred<Unit>()
@@ -116,7 +125,7 @@ internal class KickPusherChatClient(
         val request = Request.Builder()
             .url(pusherWsUrl)
             .header("Origin", "https://kick.com")
-            .header("User-Agent", KickProvider.USER_AGENT)
+            .header("User-Agent", AppVersionConstants.USER_AGENT)
             .build()
 
         val listener = createPusherListener(
@@ -127,6 +136,16 @@ internal class KickPusherChatClient(
         )
 
         val webSocket = webSocketFactory.newWebSocket(request, listener)
+        val handshakeWatchdogJob = launch {
+            if (handshakeTimeoutMs > 0L) {
+                delay(handshakeTimeoutMs)
+                if (!subscribeSent.get() && !closedSignal.isCompleted) {
+                    runCatching { webSocket.cancel() }
+                    incomingFrames.close()
+                    closedSignal.complete(Unit)
+                }
+            }
+        }
         val healthJob = launch {
             if (minHealthySessionMs > 0L) {
                 delay(minHealthySessionMs)
@@ -145,9 +164,14 @@ internal class KickPusherChatClient(
             }
             closedSignal.await()
         } finally {
+            handshakeWatchdogJob.cancel()
             healthJob.cancel()
             incomingFrames.close()
-            runCatching { webSocket.close(NORMAL_CLOSURE_CODE, "Kick chat observer closed") }
+            if (!currentCoroutineContext().isActive) {
+                runCatching { webSocket.cancel() }
+            } else {
+                runCatching { webSocket.close(NORMAL_CLOSURE_CODE, "Kick chat observer closed") }
+            }
         }
 
         subscribeSent.get() && livedLongEnough.get()
@@ -165,6 +189,7 @@ internal class KickPusherChatClient(
                     webSocket.send(KickChatParser.buildSubscribeFrame(chatroomId))
                     subscribeSent.set(true)
                 }
+                "pusher_internal:subscription_succeeded" -> subscribeSent.set(true)
                 "pusher:ping" -> webSocket.send(KickChatParser.PUSHER_PONG_FRAME)
                 "pusher:error" -> {
                     webSocket.close(NORMAL_CLOSURE_CODE, "Pusher protocol error")
@@ -201,15 +226,16 @@ internal class KickPusherChatClient(
             val request = Request.Builder()
                 .url(url)
                 .header("Accept", "application/json")
-                .header("User-Agent", KickProvider.USER_AGENT)
+                .header("User-Agent", AppVersionConstants.USER_AGENT)
                 .get()
                 .build()
 
-            httpClient.newCall(request).execute().use { response ->
+            httpClient.newCall(request).executeAsync().use { response ->
+                val body = response.body?.readBoundedUtf8().orEmpty()
                 if (!response.isSuccessful) {
                     throw IOException("Kick HTTP ${response.code}")
                 }
-                response.body?.string()
+                ensureJsonPayload(body, "Kick Chat")
             }
         }.onFailure { if (it is CancellationException) throw it }.getOrNull()
     }
@@ -241,6 +267,7 @@ internal class KickPusherChatClient(
             "wss://ws-us2.pusher.com/app/32cbd69e4b950bf97679?protocol=7&client=js&version=8.4.0-rc2&flash=false"
         val DEFAULT_RECONNECT_DELAYS_MS: List<Long> = listOf(2_000L, 5_000L, 10_000L)
         const val DEFAULT_MIN_HEALTHY_SESSION_MS: Long = 15_000L
+        const val DEFAULT_HANDSHAKE_TIMEOUT_MS: Long = 10_000L
 
         private const val UTF_8_NAME = "UTF-8"
         private const val MAX_SEEN_IDS = 500

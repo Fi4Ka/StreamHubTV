@@ -24,6 +24,11 @@ object VideoSurfaceResolver {
         "sm1",
         "sc2",
         "s905",
+        "rk322",
+        "rk3328",
+        "h616",
+        "h313",
+        "sun50iw",
     )
 
     fun currentDeviceFingerprint(): String = listOf(

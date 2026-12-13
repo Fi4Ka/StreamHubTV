@@ -26,15 +26,25 @@ class VideoSurfaceResolverTest {
     }
 
     @Test
-    fun `AUTO uses TextureView on Amlogic and Sber devices even on Android 10+`() {
-        assertTrue(
-            VideoSurfaceResolver.shouldUseTextureView(
-                mode = VideoRenderSurfaceMode.AUTO,
-                sdkInt = 30,
-                deviceFingerprint = "Sber Salyut SberBox2 meson",
-                tunneledPlaybackEnabled = false,
-            ),
+    fun `AUTO uses TextureView on Amlogic, Rockchip, Allwinner, and Sber devices even on Android 10+`() {
+        val compatibilityFingerprints = listOf(
+            "Sber Salyut SberBox2 meson",
+            "Rockchip TVBox rk322x",
+            "H96Max rk3328",
+            "Transpeed h616 sun50iw9p1",
+            "X96Q Allwinner h313",
         )
+        compatibilityFingerprints.forEach { fp ->
+            assertTrue(
+                "Expected TextureView for $fp",
+                VideoSurfaceResolver.shouldUseTextureView(
+                    mode = VideoRenderSurfaceMode.AUTO,
+                    sdkInt = 30,
+                    deviceFingerprint = fp,
+                    tunneledPlaybackEnabled = false,
+                ),
+            )
+        }
     }
 
     @Test

@@ -48,7 +48,9 @@ internal data class VkOwnerDto(
 
 @Serializable
 internal data class VkCategoryDto(
+    val id: String = "",
     val title: String = "",
+    val coverUrl: String = "",
 )
 
 @Serializable

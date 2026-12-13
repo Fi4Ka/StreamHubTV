@@ -13,6 +13,7 @@ import tv.streamhub.core.domain.model.VodChatMessage
  */
 class VodChatReplayEngine(
     private val maxVisibleMessages: Int = StreamHubViewModel.MAX_CHAT_MESSAGES,
+    private val clockMs: () -> Long = System::currentTimeMillis,
     private val fetchChunk: suspend (offsetSeconds: Long, cursor: String?) -> Result<VodChatChunk>,
 ) {
     private val mutex = Mutex()
@@ -23,6 +24,7 @@ class VodChatReplayEngine(
     private var reachedEnd: Boolean = false
     private var fetchedUpToSec: Long = -1L
     private var lastPosSec: Long = -1L
+    private var lastErrorEpochMs: Long = 0L
 
     @Volatile
     var bufferVersion: Long = 0L
@@ -30,13 +32,14 @@ class VodChatReplayEngine(
 
     suspend fun syncToPositionMs(positionMs: Long): List<ChatMessage> = mutex.withLock {
         val posSec = (positionMs / 1_000L).coerceAtLeast(0L)
-        val backwardSeek = initialized && posSec + BACKWARD_SEEK_TOLERANCE_SEC < lastPosSec
-        val largeForwardSeek = initialized && fetchedUpToSec >= 0L && posSec > fetchedUpToSec + FORWARD_JUMP_RESET_SEC
-        if (!initialized || backwardSeek || largeForwardSeek) {
-            resetInternal()
-            loadChunkLocked(offsetSeconds = posSec, cursor = null)
-            initialized = true
-        } else if (!reachedEnd && nextCursor != null && fetchedUpToSec < posSec + PREFETCH_LOOKAHEAD_SEC) {
+        val needsReset = shouldResetWindow(posSec)
+        val inErrorBackoff = isInErrorBackoff()
+        if (!initialized || needsReset) {
+            if (needsReset) resetInternal()
+            if (!inErrorBackoff && loadChunkLocked(offsetSeconds = posSec, cursor = null)) {
+                initialized = true
+            }
+        } else if (canPrefetchNext(posSec, inErrorBackoff)) {
             loadChunkLocked(offsetSeconds = posSec, cursor = nextCursor)
         }
         lastPosSec = posSec
@@ -46,6 +49,21 @@ class VodChatReplayEngine(
             .map { it.message }
             .toList()
             .takeLast(maxVisibleMessages)
+    }
+
+    private fun shouldResetWindow(posSec: Long): Boolean {
+        if (!initialized) return false
+        val backwardSeek = posSec + BACKWARD_SEEK_TOLERANCE_SEC < lastPosSec
+        val largeForwardSeek = fetchedUpToSec >= 0L && posSec > fetchedUpToSec + FORWARD_JUMP_RESET_SEC
+        return backwardSeek || largeForwardSeek
+    }
+
+    private fun isInErrorBackoff(): Boolean =
+        lastErrorEpochMs > 0L && (clockMs() - lastErrorEpochMs) < ERROR_RETRY_BACKOFF_MS
+
+    private fun canPrefetchNext(posSec: Long, inErrorBackoff: Boolean): Boolean {
+        if (inErrorBackoff || reachedEnd || nextCursor == null) return false
+        return fetchedUpToSec < posSec + PREFETCH_LOOKAHEAD_SEC
     }
 
     suspend fun reset() = mutex.withLock {
@@ -64,11 +82,16 @@ class VodChatReplayEngine(
         reachedEnd = false
         fetchedUpToSec = -1L
         lastPosSec = -1L
+        lastErrorEpochMs = 0L
         bufferVersion += 1L
     }
 
-    private suspend fun loadChunkLocked(offsetSeconds: Long, cursor: String?) {
-        val chunk = fetchChunk(offsetSeconds, cursor).getOrNull() ?: return
+    private suspend fun loadChunkLocked(offsetSeconds: Long, cursor: String?): Boolean {
+        val chunk = fetchChunk(offsetSeconds, cursor).getOrElse {
+            lastErrorEpochMs = clockMs()
+            return false
+        }
+        lastErrorEpochMs = 0L
         var addedAny = false
         chunk.messages.forEach { item ->
             if (seenIds.add(item.message.id)) {
@@ -78,6 +101,9 @@ class VodChatReplayEngine(
             if (item.offsetSeconds > fetchedUpToSec) {
                 fetchedUpToSec = item.offsetSeconds
             }
+        }
+        if (chunk.messages.isEmpty() && fetchedUpToSec < offsetSeconds) {
+            fetchedUpToSec = offsetSeconds
         }
         if (addedAny) {
             bufferVersion += 1L
@@ -90,9 +116,10 @@ class VodChatReplayEngine(
             }
         }
         nextCursor = chunk.nextCursor
-        if (chunk.nextCursor == null || chunk.messages.isEmpty()) {
+        if (chunk.nextCursor == null) {
             reachedEnd = true
         }
+        return true
     }
 
     companion object {
@@ -100,5 +127,6 @@ class VodChatReplayEngine(
         private const val FORWARD_JUMP_RESET_SEC = 45L
         private const val PREFETCH_LOOKAHEAD_SEC = 45L
         private const val MAX_BUFFERED_ITEMS = 600
+        internal const val ERROR_RETRY_BACKOFF_MS = 4_000L
     }
 }

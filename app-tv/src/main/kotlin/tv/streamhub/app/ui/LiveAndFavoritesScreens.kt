@@ -1,5 +1,6 @@
 package tv.streamhub.app.ui
 
+import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,20 +12,31 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -38,11 +50,13 @@ import androidx.tv.material3.Card
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
+import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.size.Precision
 import java.util.Locale
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.FavoriteChannel
+import tv.streamhub.core.domain.model.HomeSortMode
 import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.StreamInfo
 import tv.streamhub.core.domain.model.StreamLanguageFilter
@@ -55,10 +69,26 @@ internal data class LiveHubData(
     val watchHistory: List<WatchHistoryEntry>,
     val selectedHomePlatform: Platform?,
     val selectedHomeLanguage: StreamLanguageFilter,
+    val homeSortMode: HomeSortMode = HomeSortMode.MIX,
     val categories: List<String>,
     val selectedHomeCategory: String?,
     val isRefreshing: Boolean,
+    val canLoadMore: Boolean = false,
+    val isLoadingMore: Boolean = false,
     val errorMessage: String?,
+)
+
+internal data class LiveHubCallbacks(
+    val onSelectHomePlatform: (Platform?) -> Unit,
+    val onSelectHomeLanguage: (StreamLanguageFilter) -> Unit,
+    val onSelectHomeCategory: (String?) -> Unit,
+    val onCycleSortMode: () -> Unit = {},
+    val onResetFilters: () -> Unit = {},
+    val onOpenCategoriesTab: () -> Unit = {},
+    val onLoadMore: () -> Unit = {},
+    val onOpenStream: (StreamInfo) -> Unit,
+    val onOpenHistoryEntry: (WatchHistoryEntry) -> Unit,
+    val onRefresh: () -> Unit,
 )
 
 @Composable
@@ -67,88 +97,114 @@ internal fun LiveHubScreen(
     callbacks: LiveHubCallbacks,
     listState: LazyListState = rememberLazyListState(),
 ) {
+    val liveKeySet = remember(data.favoriteLiveStreams, data.liveStreams) {
+        buildSet {
+            data.favoriteLiveStreams.forEach { add(it.channel.compositeKey) }
+            data.liveStreams.forEach { add(it.channel.compositeKey) }
+        }
+    }
+    val streamRows = remember(data.liveStreams) { data.liveStreams.chunked(HOME_GRID_COLUMNS) }
+
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(24.dp),
-        contentPadding = PaddingValues(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
+        contentPadding = PaddingValues(top = 6.dp, bottom = 28.dp),
     ) {
         item(key = "section_favorites", contentType = "section_favorites") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                SectionHeader(
-                    title = "Мои каналы в эфире",
-                    subtitle = when {
-                        data.favoriteLiveStreams.isNotEmpty() -> "Сейчас онлайн: ${data.favoriteLiveStreams.size}"
-                        data.favorites.isNotEmpty() -> "Избранных каналов: ${data.favorites.size} (сейчас офлайн)"
-                        else -> "Добавьте стримеров в «Избранное» через «Поиск» без авторизации"
-                    },
-                )
-                Button(onClick = callbacks.onRefresh) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (data.isRefreshing) {
-                            TvLoadingSpinner(size = 15.dp, strokeWidth = 2.dp)
-                        }
-                        Text(text = if (data.isRefreshing) "Обновление..." else "Обновить")
-                    }
-                }
-            }
-            Spacer(modifier = Modifier.height(12.dp))
-            FavoritesLiveRow(
-                favorites = data.favorites,
-                favoriteLiveStreams = data.favoriteLiveStreams,
-                onOpenStream = callbacks.onOpenStream,
-                onRefresh = callbacks.onRefresh,
-            )
-        }
-
-        item(key = "section_popular", contentType = "section_popular") {
-            PopularStreamsSection(data = data, callbacks = callbacks)
+            FavoritesLiveSection(data = data, callbacks = callbacks)
         }
 
         if (data.watchHistory.isNotEmpty()) {
             item(key = "section_history", contentType = "section_history") {
                 SectionHeader(
                     title = "Недавно смотрели",
-                    subtitle = "Быстрый возврат к последним каналам (Room DB)",
+                    subtitle = "Быстрый возврат к последним каналам",
                 )
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
                 RecentlyWatchedRow(
                     entries = data.watchHistory,
+                    liveKeys = liveKeySet,
                     onOpenHistoryEntry = callbacks.onOpenHistoryEntry,
                 )
+            }
+        }
+
+        item(key = "section_popular_header", contentType = "section_popular_header") {
+            PopularStreamsHeaderAndFilters(data = data, callbacks = callbacks)
+        }
+
+        popularStreamsGridItems(
+            streamRows = streamRows,
+            data = data,
+            callbacks = callbacks,
+        )
+    }
+}
+
+@Composable
+private fun FavoritesLiveSection(
+    data: LiveHubData,
+    callbacks: LiveHubCallbacks,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SectionHeader(
+            title = "Мои каналы в эфире",
+            subtitle = when {
+                data.favoriteLiveStreams.isNotEmpty() -> "Сейчас онлайн: ${data.favoriteLiveStreams.size}"
+                data.favorites.isNotEmpty() -> "Избранных каналов: ${data.favorites.size} (сейчас офлайн)"
+                else -> "Добавьте стримеров в «Избранное» через «Поиск» или в плеере"
+            },
+        )
+        Button(onClick = callbacks.onRefresh) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (data.isRefreshing) {
+                    TvLoadingSpinner(size = 15.dp, strokeWidth = 2.dp)
+                }
+                Text(text = if (data.isRefreshing) "Обновление..." else "Обновить")
+            }
+        }
+    }
+    if (data.favoriteLiveStreams.isNotEmpty()) {
+        Spacer(modifier = Modifier.height(12.dp))
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+        ) {
+            items(
+                data.favoriteLiveStreams,
+                key = { "fav_live_${it.channel.compositeKey}" },
+                contentType = { "stream_card" },
+            ) { stream ->
+                LiveStreamTvCard(stream = stream, onClick = { callbacks.onOpenStream(stream) })
             }
         }
     }
 }
 
-internal data class LiveHubCallbacks(
-    val onSelectHomePlatform: (Platform?) -> Unit,
-    val onSelectHomeLanguage: (StreamLanguageFilter) -> Unit,
-    val onSelectHomeCategory: (String?) -> Unit,
-    val onOpenStream: (StreamInfo) -> Unit,
-    val onOpenHistoryEntry: (WatchHistoryEntry) -> Unit,
-    val onRefresh: () -> Unit,
-)
-
 @Composable
-private fun PopularStreamsSection(
+private fun PopularStreamsHeaderAndFilters(
     data: LiveHubData,
     callbacks: LiveHubCallbacks,
 ) {
+    val hasActiveFilter = data.selectedHomePlatform != null ||
+        data.selectedHomeLanguage != StreamLanguageFilter.ALL ||
+        !data.selectedHomeCategory.isNullOrBlank()
     val popularSubtitle = data.errorMessage ?: when {
         data.isRefreshing && data.liveStreams.isEmpty() -> "Загрузка каталога VK / Twitch / Kick..."
+        data.liveStreams.isEmpty() && hasActiveFilter -> "По фильтру ничего не найдено (0)"
         !data.selectedHomeCategory.isNullOrBlank() ->
-            "Игра «${data.selectedHomeCategory}» • Найдено трансляций: ${data.liveStreams.size}"
+            "Игра «${data.selectedHomeCategory}» • Трансляций: ${data.liveStreams.size}"
         data.liveStreams.isNotEmpty() ->
-            "Найдено: ${data.liveStreams.size} • Нажмите OK, чтобы открыть Media3 плеер"
-        else -> "Загрузка каталога VK / Twitch / Kick..."
+            "Трансляций: ${data.liveStreams.size} • Нажмите OK, чтобы открыть эфир"
+        else -> "Нет доступных трансляций"
     }
     SectionHeader(
         title = "Популярные трансляции • VK / Twitch / Kick",
@@ -158,25 +214,124 @@ private fun PopularStreamsSection(
     HomePlatformFilterRow(
         selectedPlatform = data.selectedHomePlatform,
         selectedLanguage = data.selectedHomeLanguage,
+        sortMode = data.homeSortMode,
         onSelectPlatform = callbacks.onSelectHomePlatform,
         onSelectLanguage = callbacks.onSelectHomeLanguage,
+        onCycleSortMode = callbacks.onCycleSortMode,
     )
-    if (data.categories.isNotEmpty()) {
-        Spacer(modifier = Modifier.height(8.dp))
-        HomeCategoryFilterRow(
-            categories = data.categories,
-            selectedCategory = data.selectedHomeCategory,
-            onSelectCategory = callbacks.onSelectHomeCategory,
-        )
+    Spacer(modifier = Modifier.height(8.dp))
+    HomeCategoryFilterRow(
+        categories = data.categories,
+        selectedCategory = data.selectedHomeCategory,
+        onSelectCategory = callbacks.onSelectHomeCategory,
+        onOpenAllCategories = callbacks.onOpenCategoriesTab,
+    )
+}
+
+private fun LazyListScope.popularStreamsGridItems(
+    streamRows: List<List<StreamInfo>>,
+    data: LiveHubData,
+    callbacks: LiveHubCallbacks,
+) {
+    if (data.liveStreams.isEmpty() && data.isRefreshing) {
+        item(key = "pop_skeleton", contentType = "skeleton_row") {
+            TvSkeletonCardRow(count = 3, cardWidth = 300.dp, thumbnailHeight = 156.dp)
+        }
+        return
     }
-    Spacer(modifier = Modifier.height(12.dp))
-    PopularStreamsRow(
-        liveStreams = data.liveStreams,
-        selectedPlatform = data.selectedHomePlatform,
-        isRefreshing = data.isRefreshing,
-        onOpenStream = callbacks.onOpenStream,
-        onRefresh = callbacks.onRefresh,
-    )
+    if (data.liveStreams.isEmpty()) {
+        item(key = "pop_empty", contentType = "empty_card") {
+            PopularStreamsEmptyItem(data = data, callbacks = callbacks)
+        }
+        return
+    }
+    items(
+        items = streamRows,
+        key = { row -> row.joinToString("|") { it.channel.compositeKey } },
+        contentType = { "stream_grid_row" },
+    ) { rowStreams ->
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            rowStreams.forEach { stream ->
+                LiveStreamTvCard(
+                    stream = stream,
+                    onClick = { callbacks.onOpenStream(stream) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(232.dp),
+                )
+            }
+            repeat(HOME_GRID_COLUMNS - rowStreams.size) {
+                Spacer(modifier = Modifier.weight(1f))
+            }
+        }
+    }
+    if (data.canLoadMore) {
+        item(key = "pop_load_more", contentType = "load_more_btn") {
+            PopularLoadMoreButton(
+                isLoadingMore = data.isLoadingMore,
+                onLoadMore = callbacks.onLoadMore,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PopularStreamsEmptyItem(
+    data: LiveHubData,
+    callbacks: LiveHubCallbacks,
+) {
+    val hasFilter = data.selectedHomePlatform != null ||
+        data.selectedHomeLanguage != StreamLanguageFilter.ALL ||
+        !data.selectedHomeCategory.isNullOrBlank()
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        EmptyStateTvCard(
+            title = if (hasFilter) "По фильтру ничего не найдено (0)" else "Эфиры не загружены",
+            description = if (hasFilter) {
+                "Нажмите «Сбросить фильтры» или выберите другую площадку / язык."
+            } else {
+                "Нажмите OK, чтобы повторить запрос к каталогу."
+            },
+            badgeText = data.selectedHomePlatform?.shortBadge ?: "ALL",
+            badgeColor = Color(data.selectedHomePlatform?.accentColorHex ?: Platform.VK_VIDEO.accentColorHex),
+            onClick = if (hasFilter) callbacks.onResetFilters else callbacks.onRefresh,
+        )
+        if (hasFilter) {
+            Button(onClick = callbacks.onResetFilters) {
+                Text(text = "Сбросить фильтры")
+            }
+        }
+    }
+}
+
+@Composable
+private fun PopularLoadMoreButton(
+    isLoadingMore: Boolean,
+    onLoadMore: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Button(onClick = onLoadMore) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (isLoadingMore) {
+                    TvLoadingSpinner(size = 15.dp, strokeWidth = 2.dp)
+                }
+                Text(text = if (isLoadingMore) "Загрузка..." else "⬇ Загрузить ещё (+30)")
+            }
+        }
+    }
 }
 
 @Composable
@@ -184,6 +339,7 @@ private fun HomeCategoryFilterRow(
     categories: List<String>,
     selectedCategory: String?,
     onSelectCategory: (String?) -> Unit,
+    onOpenAllCategories: () -> Unit,
 ) {
     LazyRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -200,25 +356,136 @@ private fun HomeCategoryFilterRow(
                 Text(text = if (selected) "• $category" else category)
             }
         }
+        item(key = "cat_browse_all", contentType = "filter_chip") {
+            Button(onClick = onOpenAllCategories) {
+                Text(text = "Все игры →")
+            }
+        }
     }
 }
 
 @Composable
 private fun RecentlyWatchedRow(
     entries: List<WatchHistoryEntry>,
+    liveKeys: Set<String>,
     onOpenHistoryEntry: (WatchHistoryEntry) -> Unit,
 ) {
     LazyRow(
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
     ) {
         items(entries, key = { "hist_${it.compositeKey}" }, contentType = { "history_card" }) { entry ->
-            EmptyStateTvCard(
-                title = entry.displayName,
-                description = entry.categoryName.ifBlank { entry.title.ifBlank { "Открыть канал" } },
-                badgeText = entry.platform.shortBadge,
-                badgeColor = Color(entry.platform.accentColorHex),
+            val isLiveNow = entry.compositeKey in liveKeys
+            RecentlyWatchedCard(
+                entry = entry,
+                isLive = isLiveNow,
                 onClick = { onOpenHistoryEntry(entry) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun RecentlyWatchedCard(
+    entry: WatchHistoryEntry,
+    isLive: Boolean,
+    onClick: () -> Unit,
+) {
+    Card(
+        onClick = onClick,
+        modifier = Modifier
+            .width(270.dp)
+            .height(92.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.surface)
+                .padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SmallAvatarCircle(url = entry.avatarUrl, name = entry.displayName)
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    PlatformBadgeChip(
+                        text = entry.platform.shortBadge,
+                        accentColor = Color(entry.platform.accentColorHex),
+                    )
+                    if (isLive) {
+                        PlatformBadgeChip(
+                            text = "LIVE",
+                            accentColor = Color(0xFFE53935),
+                            textColor = Color.White,
+                        )
+                    }
+                }
+                Text(
+                    text = entry.displayName,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = entry.categoryName.ifBlank { entry.title.ifBlank { "Открыть канал" } },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SmallAvatarCircle(
+    url: String?,
+    name: String,
+    modifier: Modifier = Modifier,
+) {
+    val cleanUrl = url?.takeIf { it.isNotBlank() }
+    if (cleanUrl != null) {
+        val context = LocalContext.current
+        val req = remember(cleanUrl) {
+            ImageRequest.Builder(context)
+                .data(cleanUrl)
+                .size(AVATAR_DECODE_PX, AVATAR_DECODE_PX)
+                .precision(Precision.INEXACT)
+                .allowRgb565(true)
+                .allowHardware(Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
+                .build()
+        }
+        AsyncImage(
+            model = req,
+            contentDescription = name,
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(Color(0xFF1F2733)),
+        )
+    } else {
+        Box(
+            modifier = modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(Color(0xFF222B3A)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = name.trim().take(1).uppercase(Locale.ROOT).ifEmpty { "?" },
+                color = Color.White,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
             )
         }
     }
@@ -228,9 +495,16 @@ private fun RecentlyWatchedRow(
 private fun HomePlatformFilterRow(
     selectedPlatform: Platform?,
     selectedLanguage: StreamLanguageFilter,
+    sortMode: HomeSortMode,
     onSelectPlatform: (Platform?) -> Unit,
     onSelectLanguage: (StreamLanguageFilter) -> Unit,
+    onCycleSortMode: () -> Unit,
 ) {
+    val sortLabel = when (sortMode) {
+        HomeSortMode.MIX -> "Сорт: Микс"
+        HomeSortMode.VIEWERS_DESC -> "Сорт: Зрители ↓"
+        HomeSortMode.FRESHEST -> "Сорт: Свежие"
+    }
     LazyRow(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         contentPadding = PaddingValues(vertical = 2.dp),
@@ -248,13 +522,7 @@ private fun HomePlatformFilterRow(
             }
         }
         item(key = "lang_divider", contentType = "filter_divider") {
-            Box(
-                modifier = Modifier
-                    .padding(horizontal = 4.dp)
-                    .width(2.dp)
-                    .height(24.dp)
-                    .background(Color(0x44FFFFFF), RoundedCornerShape(1.dp)),
-            )
+            FilterBarDivider()
         }
         items(StreamLanguageFilter.entries, key = { "lang_${it.name}" }, contentType = { "filter_chip" }) { lang ->
             val mark = if (selectedLanguage == lang) "• " else ""
@@ -262,131 +530,105 @@ private fun HomePlatformFilterRow(
                 Text(text = "$mark${lang.label}")
             }
         }
-    }
-}
-
-@Composable
-private fun FavoritesLiveRow(
-    favorites: List<FavoriteChannel>,
-    favoriteLiveStreams: List<StreamInfo>,
-    onOpenStream: (StreamInfo) -> Unit,
-    onRefresh: () -> Unit,
-) {
-    LazyRow(
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-    ) {
-        if (favoriteLiveStreams.isNotEmpty()) {
-            items(
-                favoriteLiveStreams,
-                key = { "fav_live_${it.channel.compositeKey}" },
-                contentType = { "stream_card" },
-            ) { stream ->
-                LiveStreamTvCard(stream = stream, onClick = { onOpenStream(stream) })
-            }
-        } else if (favorites.isNotEmpty()) {
-            items(favorites, key = { "fav_off_${it.compositeKey}" }, contentType = { "empty_card" }) { favorite ->
-                EmptyStateTvCard(
-                    title = favorite.displayName,
-                    description = "Офлайн • Нажмите OK, чтобы перепроверить эфир",
-                    badgeText = favorite.platform.shortBadge,
-                    badgeColor = Color(favorite.platform.accentColorHex),
-                    onClick = onRefresh,
-                )
-            }
-        } else {
-            item(key = "fav_empty", contentType = "empty_card") {
-                EmptyStateTvCard(
-                    title = "Нет избранных каналов",
-                    description = "Найдите стримеров на вкладке «Поиск» и добавьте в избранное.",
-                    badgeText = "БЕЗ ЛОГИНА",
-                    badgeColor = Color(0xFF0077FF),
-                    onClick = onRefresh,
-                )
+        item(key = "sort_divider", contentType = "filter_divider") {
+            FilterBarDivider()
+        }
+        item(key = "sort_mode", contentType = "filter_chip") {
+            Button(onClick = onCycleSortMode) {
+                Text(text = sortLabel)
             }
         }
     }
 }
 
 @Composable
-private fun PopularStreamsRow(
-    liveStreams: List<StreamInfo>,
-    selectedPlatform: Platform?,
-    isRefreshing: Boolean,
-    onOpenStream: (StreamInfo) -> Unit,
-    onRefresh: () -> Unit,
-) {
-    if (liveStreams.isEmpty() && isRefreshing) {
-        TvSkeletonCardRow(count = 4, cardWidth = 300.dp, thumbnailHeight = 160.dp)
-        return
-    }
-    LazyRow(
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-    ) {
-        if (liveStreams.isEmpty()) {
-            item(key = "pop_empty", contentType = "empty_card") {
-                val targetPlatform = selectedPlatform
-                val emptyTitle = when {
-                    isRefreshing -> "Загрузка эфиров..."
-                    targetPlatform != null -> "Нет эфиров по фильтру"
-                    else -> "Эфиры не загружены"
-                }
-                EmptyStateTvCard(
-                    title = emptyTitle,
-                    description = "Нажмите OK, чтобы повторить запрос к каталогу трансляций.",
-                    badgeText = targetPlatform?.shortBadge ?: "ALL",
-                    badgeColor = Color(targetPlatform?.accentColorHex ?: Platform.VK_VIDEO.accentColorHex),
-                    onClick = onRefresh,
-                )
-            }
-        } else {
-            items(liveStreams, key = { it.channel.compositeKey }, contentType = { "stream_card" }) { stream ->
-                LiveStreamTvCard(stream = stream, onClick = { onOpenStream(stream) })
-            }
-        }
-    }
+private fun FilterBarDivider() {
+    Box(
+        modifier = Modifier
+            .padding(horizontal = 4.dp)
+            .width(2.dp)
+            .height(24.dp)
+            .background(Color(0x44FFFFFF), RoundedCornerShape(1.dp)),
+    )
 }
 
 @Composable
 internal fun FavoritesScreen(
     favorites: List<FavoriteChannel>,
+    favoriteLiveStreams: List<StreamInfo> = emptyList(),
     liveKeys: Set<String>,
     onWatchChannel: (Channel) -> Unit,
     onOpenChannelProfile: (Channel) -> Unit = {},
     onRemoveFavorite: (Platform, String) -> Unit,
 ) {
-    Column(modifier = Modifier.fillMaxSize()) {
-        SectionHeader(
-            title = "Избранные каналы (локально в Room)",
-            subtitle = "Работает без аккаунта • Выберите канал, чтобы открыть эфир, записи или удалить",
-        )
-        Spacer(modifier = Modifier.height(20.dp))
+    var onlineOnly by remember { mutableStateOf(false) }
+    val liveByKey = remember(favoriteLiveStreams) {
+        favoriteLiveStreams.associateBy { it.channel.compositeKey }
+    }
+    val displayedFavorites = remember(favorites, liveKeys, onlineOnly) {
+        if (onlineOnly) favorites.filter { it.compositeKey in liveKeys } else favorites
+    }
+    val cardFocusRequesters = remember { mutableMapOf<Int, FocusRequester>() }
+    var pendingRestoreIndex by remember { mutableIntStateOf(-1) }
 
-        if (favorites.isEmpty()) {
+    LaunchedEffect(displayedFavorites.size, pendingRestoreIndex) {
+        if (pendingRestoreIndex >= 0 && displayedFavorites.isNotEmpty()) {
+            val targetIdx = pendingRestoreIndex.coerceAtMost(displayedFavorites.lastIndex)
+            pendingRestoreIndex = -1
+            runCatching { cardFocusRequesters[targetIdx]?.requestFocus() }
+        } else if (displayedFavorites.isEmpty()) {
+            pendingRestoreIndex = -1
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        FavoritesFilterHeader(
+            totalCount = favorites.size,
+            liveCount = favorites.count { it.compositeKey in liveKeys },
+            onlineOnly = onlineOnly,
+            onOnlineOnlyChange = { onlineOnly = it },
+        )
+        Spacer(modifier = Modifier.height(14.dp))
+
+        if (displayedFavorites.isEmpty()) {
             EmptyStateTvCard(
-                title = "Список избранного пуст",
-                description = "Откройте вкладку «Поиск» или нажмите «В избранное» прямо в плеере.",
-                badgeText = "ROOM DB",
+                title = if (onlineOnly) "Никто из избранных не в эфире" else "Список избранного пуст",
+                description = if (onlineOnly) {
+                    "Нажмите OK, чтобы показать все избранные каналы."
+                } else {
+                    "Откройте вкладку «Поиск» или нажмите «В избранное» прямо в плеере."
+                },
+                badgeText = "ИЗБРАННОЕ",
                 badgeColor = Color(0xFF4C9AFF),
-                onClick = {},
+                onClick = { if (onlineOnly) onlineOnly = false },
             )
         } else {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(3),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
+                contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
                 modifier = Modifier.fillMaxSize(),
             ) {
-                items(favorites, key = { it.compositeKey }, contentType = { "favorite_card" }) { favorite ->
+                itemsIndexed(
+                    displayedFavorites,
+                    key = { _, item -> item.compositeKey },
+                    contentType = { _, _ -> "favorite_card" },
+                ) { index, favorite ->
                     val isLive = favorite.compositeKey in liveKeys
                     val channel = favorite.toChannel(isLive = isLive)
+                    val watchFocus = cardFocusRequesters.getOrPut(index) { FocusRequester() }
                     FavoriteManageCard(
                         favorite = favorite,
+                        liveStream = liveByKey[favorite.compositeKey],
                         isLive = isLive,
+                        watchButtonFocus = watchFocus,
                         onWatch = { onWatchChannel(channel) },
                         onOpenProfile = { onOpenChannelProfile(channel) },
-                        onRemove = { onRemoveFavorite(favorite.platform, favorite.channelId) },
+                        onRemove = {
+                            pendingRestoreIndex = index
+                            onRemoveFavorite(favorite.platform, favorite.channelId)
+                        },
                     )
                 }
             }
@@ -395,42 +637,104 @@ internal fun FavoritesScreen(
 }
 
 @Composable
+private fun FavoritesFilterHeader(
+    totalCount: Int,
+    liveCount: Int,
+    onlineOnly: Boolean,
+    onOnlineOnlyChange: (Boolean) -> Unit,
+) {
+    SectionHeader(
+        title = "Избранные каналы",
+        subtitle = "Работает без аккаунта • Выберите канал, чтобы открыть эфир, записи или удалить",
+    )
+    Spacer(modifier = Modifier.height(12.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Button(onClick = { onOnlineOnlyChange(false) }) {
+            val mark = if (!onlineOnly) "• " else ""
+            Text(text = "${mark}Все ($totalCount)")
+        }
+        Button(onClick = { onOnlineOnlyChange(true) }) {
+            val mark = if (onlineOnly) "• " else ""
+            Text(text = "${mark}В эфире ($liveCount)")
+        }
+    }
+}
+
+@Composable
 private fun FavoriteManageCard(
     favorite: FavoriteChannel,
+    liveStream: StreamInfo?,
     isLive: Boolean,
+    watchButtonFocus: FocusRequester,
     onWatch: () -> Unit,
     onOpenProfile: () -> Unit,
     onRemove: () -> Unit,
 ) {
     Column(
         modifier = Modifier
-            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp))
-            .padding(16.dp),
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            PlatformBadgeChip(
-                text = favorite.platform.shortBadge,
-                accentColor = Color(favorite.platform.accentColorHex),
+            SmallAvatarCircle(
+                url = favorite.avatarUrl ?: liveStream?.channel?.avatarUrl,
+                name = favorite.displayName,
             )
-            if (isLive) {
-                PlatformBadgeChip(text = "LIVE", accentColor = Color(0xFFE53935))
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    PlatformBadgeChip(
+                        text = favorite.platform.shortBadge,
+                        accentColor = Color(favorite.platform.accentColorHex),
+                    )
+                    if (isLive) {
+                        val badgeLabel = liveStream?.viewerCount?.takeIf { it > 0 }?.let {
+                            "LIVE • ${formatViewerCount(it)}"
+                        } ?: "LIVE"
+                        PlatformBadgeChip(
+                            text = badgeLabel,
+                            accentColor = Color(0xFFE53935),
+                            textColor = Color.White,
+                        )
+                    }
+                }
+                Text(
+                    text = favorite.displayName,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
-        Text(
-            text = favorite.displayName,
-            color = MaterialTheme.colorScheme.onSurface,
-            fontSize = 17.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        val subtitle = liveStream?.categoryName?.takeIf { it.isNotBlank() }
+            ?: liveStream?.title?.takeIf { it.isNotBlank() }
+        if (subtitle != null) {
+            Text(
+                text = subtitle,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = onWatch) {
+            Button(
+                onClick = onWatch,
+                modifier = Modifier.focusRequester(watchButtonFocus),
+            ) {
                 Text(text = if (isLive) "Эфир" else "Открыть")
             }
             Button(onClick = onOpenProfile) {
@@ -447,12 +751,13 @@ private fun FavoriteManageCard(
 internal fun LiveStreamTvCard(
     stream: StreamInfo,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier
+        .width(320.dp)
+        .height(232.dp),
 ) {
     Card(
         onClick = onClick,
-        modifier = Modifier
-            .width(320.dp)
-            .height(232.dp),
+        modifier = modifier,
     ) {
         Column(
             modifier = Modifier
@@ -519,10 +824,10 @@ private fun StreamCardThumbnail(stream: StreamInfo) {
                 ImageRequest.Builder(context)
                     .data(stream.thumbnailUrl)
                     .memoryCacheKey(bucketKey)
-                    .diskCacheKey(bucketKey)
+                    .diskCachePolicy(CachePolicy.DISABLED)
                     .size(targetWidthPx, targetHeightPx)
                     .precision(Precision.INEXACT)
-                    .allowHardware(true)
+                    .allowHardware(Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
                     .build()
             }
             AsyncImage(
@@ -565,6 +870,8 @@ private fun StreamCardThumbnail(stream: StreamInfo) {
     }
 }
 
+private const val HOME_GRID_COLUMNS = 3
+private const val AVATAR_DECODE_PX = 64
 private const val THUMBNAIL_DECODE_WIDTH_PX = 640
 private const val THUMBNAIL_DECODE_HEIGHT_PX = 360
 private const val THUMBNAIL_REFRESH_BUCKET_MS = 180_000L

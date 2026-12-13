@@ -3,6 +3,7 @@ package tv.streamhub.core.network
 import java.net.URI
 import java.net.URLEncoder
 import java.util.Locale
+import tv.streamhub.core.domain.model.HlsRelayScope
 import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.PlaybackSource
 import tv.streamhub.core.domain.model.StreamProtocol
@@ -35,11 +36,24 @@ object CustomHlsRelayResolver {
     private fun hasForbiddenChars(text: String): Boolean =
         text.any { it.isWhitespace() || it == '\u0000' }
 
+    fun isPlatformInScope(
+        platform: Platform,
+        scope: HlsRelayScope = HlsRelayScope.TWITCH_ONLY,
+    ): Boolean = when (scope) {
+        HlsRelayScope.TWITCH_ONLY -> platform == Platform.TWITCH
+        HlsRelayScope.ALL_PLATFORMS -> true
+    }
+
     fun buildRelayPlaybackSource(
         rawTemplate: String?,
         platform: Platform,
         channelSlug: String,
+        scope: HlsRelayScope = HlsRelayScope.TWITCH_ONLY,
+        enabled: Boolean = true,
     ): PlaybackSource? {
+        if (!enabled || !isPlatformInScope(platform, scope)) {
+            return null
+        }
         val validTemplate = validateTemplateOrNull(rawTemplate) ?: return null
         val cleanSlug = channelSlug.trim().lowercase(Locale.ROOT)
         if (!SAFE_SLUG_REGEX.matches(cleanSlug) || cleanSlug == "." || ".." in cleanSlug) {
@@ -64,6 +78,7 @@ object CustomHlsRelayResolver {
             qualityLabel = "Custom HLS Relay",
             headers = emptyMap(),
             isLowLatency = false,
+            isUserRelay = true,
         )
     }
 

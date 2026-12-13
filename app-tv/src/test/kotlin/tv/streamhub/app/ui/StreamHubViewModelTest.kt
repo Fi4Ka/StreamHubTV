@@ -28,6 +28,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import tv.streamhub.core.domain.model.AppSettings
+import tv.streamhub.core.domain.model.CategoryInfo
+import tv.streamhub.core.domain.model.CategoryPage
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.ChatDisplayMode
 import tv.streamhub.core.domain.model.ChatMessage
@@ -35,11 +37,15 @@ import tv.streamhub.core.domain.model.DnsOverHttpsMode
 import tv.streamhub.core.domain.model.Emote
 import tv.streamhub.core.domain.model.EmotePerformanceMode
 import tv.streamhub.core.domain.model.FavoriteChannel
+import tv.streamhub.core.domain.model.HomeSortMode
 import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.PlaybackSource
 import tv.streamhub.core.domain.model.PlayerBufferProfile
 import tv.streamhub.core.domain.model.StreamInfo
+import tv.streamhub.core.domain.model.StreamPage
 import tv.streamhub.core.domain.model.StreamProtocol
+import tv.streamhub.core.domain.model.VodInfo
+import tv.streamhub.core.domain.provider.CatalogBrowseCapableProvider
 import tv.streamhub.core.domain.provider.StreamPlatformProvider
 import tv.streamhub.core.domain.repository.FavoritesRepository
 import tv.streamhub.core.domain.repository.SettingsRepository
@@ -475,7 +481,7 @@ class StreamHubViewModelTest {
     }
 
     @Test
-    fun `cycleDnsOverHttpsMode cycles SYSTEM to CLOUDFLARE to GOOGLE and persists settings`() = runTest {
+    fun `cycleDnsOverHttpsMode cycles SYSTEM to CLOUDFLARE to GOOGLE to QUAD9 and persists settings`() = runTest {
         val settingsRepo = FakeSettingsRepository()
         val viewModel = StreamHubViewModel(
             favoritesRepository = FakeFavoritesRepository(),
@@ -492,6 +498,10 @@ class StreamHubViewModelTest {
         viewModel.cycleDnsOverHttpsMode()
         advanceUntilIdle()
         assertEquals(DnsOverHttpsMode.GOOGLE, viewModel.uiState.value.settings.dnsOverHttpsMode)
+
+        viewModel.cycleDnsOverHttpsMode()
+        advanceUntilIdle()
+        assertEquals(DnsOverHttpsMode.QUAD9, viewModel.uiState.value.settings.dnsOverHttpsMode)
 
         viewModel.cycleDnsOverHttpsMode()
         advanceUntilIdle()
@@ -526,6 +536,145 @@ class StreamHubViewModelTest {
         assertNotNull(viewModel.uiState.value.activePlayback)
 
         collectorJob.cancel()
+    }
+
+    @Test
+    fun `toggleFavorite immediately updates favoriteLiveStreams and openVod restores ChannelProfile on close`() =
+        runTest {
+            val fakeProvider = FakeVkProvider()
+            val viewModel = StreamHubViewModel(
+                favoritesRepository = FakeFavoritesRepository(),
+                settingsRepository = FakeSettingsRepository(),
+                providers = listOf(fakeProvider),
+            )
+            val collectorJob = backgroundScope.launch { viewModel.uiState.collect() }
+            advanceUntilIdle()
+
+            val stream = viewModel.uiState.value.liveStreams.first()
+            viewModel.toggleFavorite(stream.channel)
+            advanceUntilIdle()
+            assertEquals(1, viewModel.uiState.value.favoriteLiveStreams.size)
+
+            viewModel.openChannelProfile(stream.channel)
+            advanceUntilIdle()
+            assertNotNull(viewModel.channelProfile.value)
+
+            val vod = VodInfo(
+                id = "vod1",
+                platform = Platform.VK_VIDEO,
+                channel = stream.channel,
+                title = "Past stream",
+                durationSec = 3600,
+            )
+            viewModel.openVod(vod)
+            advanceUntilIdle()
+            assertNull(viewModel.channelProfile.value)
+            assertNotNull(viewModel.uiState.value.activePlayback)
+
+            viewModel.closePlayer()
+            advanceUntilIdle()
+            assertNull(viewModel.uiState.value.activePlayback)
+            assertNotNull(viewModel.channelProfile.value)
+            assertEquals(stream.channel.compositeKey, viewModel.channelProfile.value!!.channel.compositeKey)
+
+            collectorJob.cancel()
+        }
+
+    @Test
+    fun `hybrid mirror switch keeps Twitch chat active while loading VK video`() = runTest {
+        val twitchChat = MutableSharedFlow<ChatMessage>()
+        val vkStream = sampleStream(Platform.VK_VIDEO, "recrent", 3_000).copy(categoryName = "Warzone")
+        val twitchStream = sampleStream(Platform.TWITCH, "recrent", 8_000).copy(categoryName = "Warzone")
+        val vkProvider = DelayedMultiStreamProvider(Platform.VK_VIDEO, 0L, listOf(vkStream))
+        val twitchProvider = FakeChatTwitchProvider(twitchStream, twitchChat)
+        val viewModel = StreamHubViewModel(
+            favoritesRepository = FakeFavoritesRepository(),
+            settingsRepository = FakeSettingsRepository(),
+            providers = listOf(vkProvider, twitchProvider),
+        )
+        val collectorJob = backgroundScope.launch { viewModel.uiState.collect() }
+        advanceUntilIdle()
+
+        viewModel.openStream(twitchStream)
+        advanceUntilIdle()
+        val mirror = viewModel.uiState.value.activePlayback?.crossPlatformMirror
+        assertNotNull(mirror)
+        assertEquals(Platform.VK_VIDEO, mirror!!.channel.platform)
+
+        viewModel.switchToCrossPlatformMirrorVideo(mirror)
+        advanceUntilIdle()
+        val hybrid = viewModel.uiState.value.activePlayback!!
+        assertEquals(Platform.VK_VIDEO, hybrid.channel.platform)
+        assertEquals(Platform.TWITCH, hybrid.chatChannel.platform)
+        assertEquals(Platform.TWITCH, hybrid.hybridOriginalVideoChannel?.platform)
+
+        twitchChat.emit(
+            ChatMessage(
+                id = "ttv-hybrid-1",
+                platform = Platform.TWITCH,
+                channelId = "recrent",
+                authorName = "viewer",
+                text = "PogChamp",
+                timestampEpochMs = 1_000L,
+            ),
+        )
+        advanceTimeBy(StreamHubViewModel.CHAT_BATCH_WINDOW_MS + 20L)
+        advanceUntilIdle()
+        assertEquals(listOf("PogChamp"), viewModel.activeChatMessages.value.map { it.text })
+
+        collectorJob.cancel()
+    }
+
+    @Test
+    fun `home sort modes, pagination, and recent search history work cleanly`() = runTest {
+        val browseProvider = FakeBrowseCapableProvider()
+        val viewModel = StreamHubViewModel(
+            favoritesRepository = FakeFavoritesRepository(),
+            settingsRepository = FakeSettingsRepository(),
+            providers = listOf(browseProvider),
+        )
+        val collectorJob = backgroundScope.launch { viewModel.uiState.collect() }
+        advanceUntilIdle()
+
+        assertEquals(2, viewModel.uiState.value.liveStreams.size)
+        assertTrue(viewModel.canLoadMoreHome.value)
+
+        viewModel.loadMoreHomeStreams()
+        advanceUntilIdle()
+        assertEquals(3, viewModel.uiState.value.liveStreams.size)
+        assertFalse(viewModel.canLoadMoreHome.value)
+
+        viewModel.cycleHomeSortMode()
+        advanceUntilIdle()
+        assertEquals(HomeSortMode.VIEWERS_DESC, viewModel.uiState.value.settings.homeSortMode)
+
+        viewModel.cycleHomeSortMode()
+        advanceUntilIdle()
+        assertEquals(HomeSortMode.FRESHEST, viewModel.uiState.value.settings.homeSortMode)
+        assertEquals("p1_fresh", viewModel.uiState.value.liveStreams.first().channel.id)
+
+        viewModel.performSearch("Dota")
+        advanceUntilIdle()
+        viewModel.performSearch("CS2")
+        advanceUntilIdle()
+        assertEquals(listOf("CS2", "Dota"), viewModel.uiState.value.settings.recentSearchQueries)
+
+        viewModel.selectDestination(TvDestination.CATEGORIES)
+        advanceUntilIdle()
+        assertEquals(1, viewModel.categoriesState.value.categories.size)
+        assertEquals("Dota 2", viewModel.categoriesState.value.categories.first().displayName)
+
+        collectorJob.cancel()
+    }
+
+    @Test
+    fun `vod speed cycling and quality HUD label formatting work cleanly`() {
+        assertEquals(1.25f, nextVodPlaybackSpeed(1.0f))
+        assertEquals(1.5f, nextVodPlaybackSpeed(1.25f))
+        assertEquals(2.0f, nextVodPlaybackSpeed(1.5f))
+        assertEquals(0.75f, nextVodPlaybackSpeed(2.0f))
+        assertEquals("1440p60", formatActiveResolutionShort("2560x1440", 60f))
+        assertEquals("1080p", formatActiveResolutionShort("1920x1080", 30f))
     }
 
     private fun sampleStream(platform: Platform, id: String, viewers: Int): StreamInfo = StreamInfo(
@@ -680,6 +829,82 @@ class StreamHubViewModelTest {
 
         override suspend fun updateSettings(transform: (AppSettings) -> AppSettings) {
             state.value = transform(state.value)
+        }
+    }
+
+    private class FakeChatTwitchProvider(
+        private val stream: StreamInfo,
+        private val chatFlow: Flow<ChatMessage>,
+    ) : StreamPlatformProvider {
+        override val platform: Platform = Platform.TWITCH
+        override suspend fun getTopStreams(limit: Int): Result<List<StreamInfo>> = Result.success(listOf(stream))
+        override suspend fun searchChannels(query: String, limit: Int): Result<List<Channel>> =
+            Result.success(listOf(stream.channel))
+        override suspend fun getLiveStreamsForChannels(channelIds: List<String>): Result<List<StreamInfo>> =
+            Result.success(listOf(stream))
+        override suspend fun resolvePlaybackSources(channel: Channel): Result<List<PlaybackSource>> =
+            Result.success(
+                listOf(PlaybackSource("https://ttv.example/live.m3u8", StreamProtocol.HLS, "Auto")),
+            )
+        override fun observeChat(channel: Channel): Flow<ChatMessage> = chatFlow
+    }
+
+    private class FakeBrowseCapableProvider : StreamPlatformProvider, CatalogBrowseCapableProvider {
+        override val platform: Platform = Platform.TWITCH
+        private val page1 = listOf(
+            StreamInfo(
+                channel = Channel("p1_old", Platform.TWITCH, "p1_old", "OldTop", isLive = true),
+                title = "Old",
+                categoryName = "Dota 2",
+                viewerCount = 9_000,
+                startedAtEpochMs = 1_000L,
+            ),
+            StreamInfo(
+                channel = Channel("p1_fresh", Platform.TWITCH, "p1_fresh", "Fresh", isLive = true),
+                title = "Fresh",
+                categoryName = "Dota 2",
+                viewerCount = 2_000,
+                startedAtEpochMs = 9_000L,
+            ),
+        )
+        private val page2 = listOf(
+            StreamInfo(
+                channel = Channel("p2_more", Platform.TWITCH, "p2_more", "More", isLive = true),
+                title = "More",
+                categoryName = "Dota 2",
+                viewerCount = 500,
+                startedAtEpochMs = 5_000L,
+            ),
+        )
+
+        override suspend fun getTopStreams(limit: Int): Result<List<StreamInfo>> = Result.success(page1)
+        override suspend fun searchChannels(query: String, limit: Int): Result<List<Channel>> =
+            Result.success(page1.map { it.channel })
+        override suspend fun getLiveStreamsForChannels(channelIds: List<String>): Result<List<StreamInfo>> =
+            Result.success(emptyList())
+        override suspend fun resolvePlaybackSources(channel: Channel): Result<List<PlaybackSource>> =
+            Result.success(emptyList())
+        override fun observeChat(channel: Channel): Flow<ChatMessage> = emptyFlow()
+
+        override suspend fun getTopCategories(limit: Int, cursor: String?): Result<CategoryPage> =
+            Result.success(
+                CategoryPage(
+                    categories = listOf(
+                        CategoryInfo("dota2", "Dota 2", "Dota 2", viewerCount = 11_500, platforms = setOf(Platform.TWITCH)),
+                    ),
+                    nextCursor = null,
+                ),
+            )
+
+        override suspend fun getStreamsPage(
+            limit: Int,
+            language: String?,
+            category: String?,
+            cursor: String?,
+        ): Result<StreamPage> = if (cursor == null) {
+            Result.success(StreamPage(page1, nextCursor = "c2"))
+        } else {
+            Result.success(StreamPage(page2, nextCursor = null))
         }
     }
 }

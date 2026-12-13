@@ -316,6 +316,41 @@ class EmoteRegistryAndParsersTest {
         assertEquals(EmoteProvider.SEVENTV, kickEmote?.provider)
     }
 
+    @Test
+    fun `DefaultEmoteRegistry sends v130 User-Agent and ignores stale zapping channel response`() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val observedUserAgents = mutableListOf<String>()
+        val client = OkHttpClient.Builder()
+            .addInterceptor(
+                Interceptor { chain ->
+                    synchronized(observedUserAgents) {
+                        observedUserAgents += chain.request().header("User-Agent").orEmpty()
+                    }
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(loadFixture("seventv_channel.json").toResponseBody("application/json".toMediaType()))
+                        .build()
+                },
+            )
+            .build()
+
+        val registry = DefaultEmoteRegistry(
+            httpClient = client,
+            cacheDir = tempFolder.newFolder("ua_cache"),
+            ioDispatcher = dispatcher,
+        )
+        registry.loadChannelEmotes(Platform.KICK, "987654")
+        assertTrue(observedUserAgents.all { it.endsWith("StreamHubTV/1.3.0") })
+        assertNotNull(registry.resolveByCode("SharedPog"))
+
+        // Zapping to VK Video clears previous channel emotes cleanly
+        registry.loadChannelEmotes(Platform.VK_VIDEO, "vk_streamer")
+        assertNull(registry.resolveByCode("SharedPog"))
+    }
+
     private fun buildMockClient(routes: Map<String, Pair<Int, String>>): OkHttpClient =
         OkHttpClient.Builder()
             .addInterceptor(

@@ -63,4 +63,33 @@ class AdBreakDetectorTest {
         )
         assertTrue(AdBreakDetector.extractAdTimeRanges(tags, segments).isEmpty())
     }
+
+    @Test
+    fun `detects stitched ads from segment URL markers even if segment title is live or blank`() {
+        val start = AdBreakDetector.parseIsoUtcEpochMs("2026-12-11T12:00:00Z")!!
+        val segments = listOf(
+            PlaylistSegmentWindow(
+                startPdtMs = start,
+                endPdtMs = start + 10_000L,
+                title = "live",
+                url = "https://video-edge.ttvnw.net/v1/segment/stitched-ad-001.ts",
+            ),
+            PlaylistSegmentWindow(
+                startPdtMs = start + 10_000L,
+                endPdtMs = start + 20_000L,
+                title = "",
+                url = "https://s.amazon-adsystem.com/v2/ad-pod/seg2.ts",
+            ),
+            PlaylistSegmentWindow(
+                startPdtMs = start + 20_000L,
+                endPdtMs = start + 24_000L,
+                title = "live",
+                url = "https://video-edge.ttvnw.net/v1/segment/gameplay.ts",
+            ),
+        )
+        val ranges = AdBreakDetector.extractAdTimeRanges(emptyList(), segments)
+        assertEquals(1, ranges.size)
+        assertEquals(start, ranges[0].startPdtMs)
+        assertEquals(start + 20_000L, ranges[0].endPdtMs)
+    }
 }

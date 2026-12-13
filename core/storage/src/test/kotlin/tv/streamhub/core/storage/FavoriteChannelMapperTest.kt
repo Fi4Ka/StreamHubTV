@@ -28,4 +28,18 @@ class FavoriteChannelMapperTest {
         assertEquals(original, restored)
         assertEquals("71092938", restored.externalUserId)
     }
+
+    @Test
+    fun `recent search queries encoding preserves order, pipes, and deduplicates case-insensitively`() {
+        val input = listOf(
+            "  stray228 ",
+            "Counter-Strike | Major",
+            "STRAY228",
+            "",
+            "recrent\ntest",
+        )
+        val encoded = DataStoreSettingsRepository.encodeRecentSearchQueries(input)
+        val decoded = DataStoreSettingsRepository.decodeRecentSearchQueries(encoded)
+        assertEquals(listOf("stray228", "Counter-Strike | Major", "recrent test"), decoded)
+    }
 }

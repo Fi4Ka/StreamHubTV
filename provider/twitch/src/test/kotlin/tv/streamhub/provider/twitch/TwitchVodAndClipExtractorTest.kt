@@ -57,11 +57,21 @@ class TwitchVodAndClipExtractorTest {
             rawJson = tokenJson,
             randomNonce = 123456,
             usherBaseUrl = TwitchProvider.DEFAULT_USHER_BASE_URL,
+            supportedCodecs = "av1,h265,h264",
         )
         assertNotNull(source)
         assertEquals(StreamProtocol.HLS, source?.protocol)
         assertTrue(source!!.url.contains("/vod/2233445566.m3u8"))
+        assertTrue(source.url.contains("allow_audio_only=true"))
+        assertTrue(source.url.contains("supported_codecs=av1,h265,h264"))
         assertTrue(source.url.contains("sig=deadbeef"))
+
+        val overflowOffsetBody = TwitchVodAndClipExtractor.buildVodChatChunkBody(
+            vodId = "2233445566",
+            offsetSeconds = Long.MAX_VALUE,
+            cursor = null,
+        )
+        assertTrue(overflowOffsetBody.contains("\"offset\":${Int.MAX_VALUE}"))
 
         val chatJson = """
             {

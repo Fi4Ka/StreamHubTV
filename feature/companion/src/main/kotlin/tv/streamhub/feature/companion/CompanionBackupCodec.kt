@@ -76,6 +76,8 @@ object CompanionBackupCodec {
                 dnsOverHttpsMode = current.dnsOverHttpsMode,
                 tunneledPlaybackEnabled = current.tunneledPlaybackEnabled,
                 customHlsRelayUrl = current.customHlsRelayUrl,
+                customHlsRelayScope = current.customHlsRelayScope,
+                customHlsRelayEnabled = current.customHlsRelayEnabled,
                 twitchOAuthClientId = current.twitchOAuthClientId,
                 kickOAuthClientId = current.kickOAuthClientId,
                 vkIdOAuthClientId = current.vkIdOAuthClientId,

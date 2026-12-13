@@ -9,7 +9,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
@@ -146,7 +145,7 @@ internal object TwitchVodAndClipExtractor {
                     query = VOD_COMMENTS_BY_OFFSET_GQL.trimIndent(),
                     variables = mapOf(
                         "vodId" to JsonPrimitive(vodId),
-                        "offset" to JsonPrimitive(offsetSeconds.coerceAtLeast(0L).toInt()),
+                        "offset" to JsonPrimitive(offsetSeconds.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()),
                     ),
                 ),
             )
@@ -180,21 +179,42 @@ internal object TwitchVodAndClipExtractor {
         }
     }
 
+    fun buildVodMasterPlaylistUrl(
+        vodId: String,
+        tokenValue: String,
+        signature: String,
+        randomNonce: Int,
+        usherBaseUrl: String = TwitchProvider.DEFAULT_USHER_BASE_URL,
+        supportedCodecs: String = TwitchParsers.DEFAULT_SUPPORTED_CODECS,
+    ): String {
+        val encodedToken = URLEncoder.encode(tokenValue, "UTF-8")
+        val encodedSig = URLEncoder.encode(signature, "UTF-8")
+        val cleanCodecs = supportedCodecs.trim().ifEmpty { TwitchParsers.DEFAULT_SUPPORTED_CODECS }
+        val encodedCodecs = URLEncoder.encode(cleanCodecs, "UTF-8").replace("%2C", ",")
+        return "${usherBaseUrl.trimEnd('/')}/vod/$vodId.m3u8" +
+            "?allow_source=true&allow_audio_only=true&supported_codecs=$encodedCodecs" +
+            "&platform=web&player=twitchweb&p=$randomNonce&sig=$encodedSig&token=$encodedToken"
+    }
+
     fun parseVodPlaybackSource(
         vodId: String,
         rawJson: String,
         randomNonce: Int,
         usherBaseUrl: String,
+        supportedCodecs: String = TwitchParsers.DEFAULT_SUPPORTED_CODECS,
     ): PlaybackSource? {
         val tokenObj = parseObjectOrNull(rawJson)?.obj("data")?.obj("videoPlaybackAccessToken")
         val value = tokenObj?.str("value")?.takeIf { it.isNotBlank() }
         val sig = tokenObj?.str("signature")?.takeIf { it.isNotBlank() }
         if (value == null || sig == null) return null
-        val encodedToken = URLEncoder.encode(value, "UTF-8")
-        val encodedSig = URLEncoder.encode(sig, "UTF-8")
-        val url = "${usherBaseUrl.trimEnd('/')}/vod/$vodId.m3u8" +
-            "?allow_source=true&allow_audio_only=false&supported_codecs=h265,h264" +
-            "&platform=web&player=twitchweb&p=$randomNonce&sig=$encodedSig&token=$encodedToken"
+        val url = buildVodMasterPlaylistUrl(
+            vodId = vodId,
+            tokenValue = value,
+            signature = sig,
+            randomNonce = randomNonce,
+            usherBaseUrl = usherBaseUrl,
+            supportedCodecs = supportedCodecs,
+        )
         return PlaybackSource(
             url = url,
             protocol = StreamProtocol.HLS,

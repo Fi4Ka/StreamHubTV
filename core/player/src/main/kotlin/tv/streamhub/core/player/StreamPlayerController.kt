@@ -6,7 +6,6 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
-import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
@@ -20,6 +19,8 @@ import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.session.MediaSession
+import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,30 +28,18 @@ import kotlinx.coroutines.flow.update
 import okhttp3.OkHttpClient
 import tv.streamhub.core.domain.model.PlaybackSource
 import tv.streamhub.core.domain.model.PlayerBufferProfile
+import tv.streamhub.core.domain.model.PreferredVideoQuality
 import tv.streamhub.core.domain.model.StreamProtocol
-import kotlin.math.roundToInt
-
-internal data class VideoTrackCandidate(
-    val groupIndex: Int,
-    val trackIndex: Int,
-    val heightPx: Int,
-    val frameRate: Float,
-    val bitrateBps: Int,
-)
-
-private data class QualityVariantKey(
-    val heightPx: Int,
-    val fpsBucket: Int?,
-)
+import tv.streamhub.core.network.AppVersionConstants
 
 @OptIn(UnstableApi::class)
 class StreamPlayerController(
     context: Context,
-    private val bufferProfile: PlayerBufferProfile = PlayerBufferProfile.BALANCED,
-    private val okHttpClient: OkHttpClient? = null,
+    internal val bufferProfile: PlayerBufferProfile = PlayerBufferProfile.BALANCED,
+    internal val okHttpClient: OkHttpClient? = null,
     handleAudioFocus: Boolean = true,
     enableMediaSession: Boolean = true,
-    private val detectAdBreaks: Boolean = true,
+    internal val detectAdBreaks: Boolean = true,
 ) {
     val exoPlayer: ExoPlayer = StreamPlayerFactory.create(
         context = context,
@@ -67,41 +56,23 @@ class StreamPlayerController(
         null
     }
     private val audioBoostController = AudioBoostController()
+    internal val adBreakTracker = LiveAdBreakTracker(detectAdBreaks)
 
-    private val mutableUiState = MutableStateFlow(PlayerUiState())
+    internal val mutableUiState = MutableStateFlow(PlayerUiState())
     val uiState: StateFlow<PlayerUiState> = mutableUiState.asStateFlow()
 
-    private var sources: List<PlaybackSource> = emptyList()
-    private var currentSourceIndex: Int = 0
+    internal var sources: List<PlaybackSource> = emptyList()
+    internal var currentSourceIndex: Int = 0
     private var totalDroppedFrames: Int = 0
     private var maxVideoHeightCap: Int? = null
     private var maxVideoFpsCap: Int? = null
-    private var extraLiveOffsetMs: Long = 0L
-    private var initialStartPositionMs: Long = 0L
+    private var preferredVideoQuality: PreferredVideoQuality = PreferredVideoQuality.AUTO
+    private var hasManualQualityOverride: Boolean = false
+    internal var extraLiveOffsetMs: Long = 0L
+    internal var initialStartPositionMs: Long = 0L
     private var pausedLiveAtMs: Long = 0L
-    private var isLivePlayback: Boolean = true
-    private val adRangesLock = Any()
-    @Volatile
-    private var playbackGeneration: Long = 0L
-    @Volatile
-    private var observedAdRanges: List<AdTimeRange> = emptyList()
+    internal var isLivePlayback: Boolean = true
     private val timelineWindow = androidx.media3.common.Timeline.Window()
-
-    private fun handleObservedAdRanges(
-        generation: Long,
-        ranges: List<AdTimeRange>,
-        playlistEndPdtMs: Long,
-    ) {
-        if (!detectAdBreaks || !isLivePlayback || generation != playbackGeneration) return
-        synchronized(adRangesLock) {
-            if (generation != playbackGeneration) return
-            observedAdRanges = AdBreakDetector.mergeRecentRanges(
-                existing = observedAdRanges,
-                incoming = ranges,
-                referencePdtMs = playlistEndPdtMs,
-            )
-        }
-    }
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -109,30 +80,54 @@ class StreamPlayerController(
         }
 
         override fun onRenderedFirstFrame() {
-            mutableUiState.update { it.copy(hasRenderedFirstFrame = true) }
+            mutableUiState.update {
+                it.copy(
+                    hasRenderedFirstFrame = true,
+                    reconnectAttempt = 0,
+                )
+            }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             mutableUiState.update {
                 it.copy(
+                    playbackState = playbackState,
                     isBuffering = playbackState == Player.STATE_BUFFERING,
-                    stats = buildStatsSnapshot(),
+                    reconnectAttempt = if (playbackState == Player.STATE_READY) 0 else it.reconnectAttempt,
+                    stats = buildPlayerStatsSnapshot(exoPlayer, totalDroppedFrames),
                 )
             }
         }
 
         override fun onTracksChanged(tracks: Tracks) {
-            val extracted = extractVideoQualityOptions(tracks)
+            val extracted = VideoQualitySelector.extractVideoQualityOptions(tracks)
+            val autoTarget = if (!hasManualQualityOverride && preferredVideoQuality != PreferredVideoQuality.AUTO) {
+                VideoQualitySelector.selectBestOption(extracted, preferredVideoQuality)
+                    .takeIf { it.id != VideoQualityOption.AUTO_ID }
+            } else {
+                null
+            }
+            if (autoTarget != null && mutableUiState.value.selectedQualityId != autoTarget.id) {
+                applyVideoTrackSelection(
+                    exoPlayer = exoPlayer,
+                    chosen = autoTarget,
+                    bufferProfile = bufferProfile,
+                    maxHeightCap = maxVideoHeightCap,
+                    maxFpsCap = maxVideoFpsCap,
+                    preferredQuality = preferredVideoQuality,
+                )
+            }
             mutableUiState.update { state ->
-                val validSelection = if (extracted.any { it.id == state.selectedQualityId }) {
-                    state.selectedQualityId
+                val targetId = autoTarget?.id ?: state.selectedQualityId
+                val validSelection = if (extracted.any { it.id == targetId }) {
+                    targetId
                 } else {
                     VideoQualityOption.AUTO_ID
                 }
                 state.copy(
                     qualities = extracted,
                     selectedQualityId = validSelection,
-                    stats = buildStatsSnapshot(),
+                    stats = buildPlayerStatsSnapshot(exoPlayer, totalDroppedFrames),
                 )
             }
         }
@@ -144,15 +139,21 @@ class StreamPlayerController(
                 exoPlayer.prepare()
                 exoPlayer.playWhenReady = true
             } else if (currentSourceIndex + 1 < sources.size) {
+                val resumePositionMs = if (!isLivePlayback) {
+                    resolveVodResumePositionMs(exoPlayer.currentPosition, initialStartPositionMs)
+                } else {
+                    0L
+                }
                 currentSourceIndex += 1
-                prepareCurrentSource()
+                prepareCurrentSource(resumePositionMs = resumePositionMs)
             } else {
                 mutableUiState.update {
                     it.copy(
                         isBuffering = false,
                         isPlaying = false,
+                        playbackState = exoPlayer.playbackState,
                         errorMessage = error.localizedMessage ?: "Ошибка воспроизведения потока",
-                        stats = buildStatsSnapshot(),
+                        stats = buildPlayerStatsSnapshot(exoPlayer, totalDroppedFrames),
                     )
                 }
             }
@@ -180,7 +181,7 @@ class StreamPlayerController(
             format: androidx.media3.common.Format,
             decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?,
         ) {
-            mutableUiState.update { it.copy(stats = buildStatsSnapshot()) }
+            mutableUiState.update { it.copy(stats = buildPlayerStatsSnapshot(exoPlayer, totalDroppedFrames)) }
         }
     }
 
@@ -198,26 +199,73 @@ class StreamPlayerController(
             mutableUiState.update {
                 it.copy(
                     isBuffering = false,
+                    availableSources = emptyList(),
+                    activeSourceIndex = 0,
                     errorMessage = "Нет доступных HLS/DASH потоков для воспроизведения",
                 )
             }
             return
         }
         isLivePlayback = isLive
-        sources = if (isLive && bufferProfile == PlayerBufferProfile.LOW_LATENCY) {
-            playbackSources.sortedByDescending { it.isLowLatency }
-        } else {
-            playbackSources
-        }
+        hasManualQualityOverride = false
+        sources = sortPlaybackSources(
+            playbackSources = playbackSources,
+            isLive = isLive,
+            bufferProfile = bufferProfile,
+        )
         currentSourceIndex = 0
         totalDroppedFrames = 0
         initialStartPositionMs = startPositionMs.coerceAtLeast(0L)
-        val resetParams = exoPlayer.trackSelectionParameters.buildUpon()
-            .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-        applyVideoCapConstraints(resetParams, maxVideoHeightCap, maxVideoFpsCap)
-        exoPlayer.trackSelectionParameters = resetParams.build()
-        mutableUiState.update { it.copy(selectedQualityId = VideoQualityOption.AUTO_ID) }
-        prepareCurrentSource()
+        exoPlayer.setPlaybackSpeed(DEFAULT_PLAYBACK_SPEED)
+        applyVideoTrackSelection(
+            exoPlayer = exoPlayer,
+            chosen = VideoQualityOption.Auto,
+            bufferProfile = bufferProfile,
+            maxHeightCap = maxVideoHeightCap,
+            maxFpsCap = maxVideoFpsCap,
+            preferredQuality = preferredVideoQuality,
+        )
+        mutableUiState.update {
+            it.copy(
+                availableSources = sources,
+                activeSourceIndex = 0,
+                selectedQualityId = VideoQualityOption.AUTO_ID,
+                playbackSpeed = DEFAULT_PLAYBACK_SPEED,
+                reconnectAttempt = 0,
+            )
+        }
+        prepareCurrentSource(resumePositionMs = initialStartPositionMs)
+    }
+
+    fun selectSourceIndex(index: Int) {
+        if (index !in sources.indices || index == currentSourceIndex) return
+        val resumePositionMs = if (!isLivePlayback) {
+            resolveVodResumePositionMs(exoPlayer.currentPosition, initialStartPositionMs)
+        } else {
+            0L
+        }
+        currentSourceIndex = index
+        prepareCurrentSource(resumePositionMs = resumePositionMs)
+    }
+
+    fun setPreferredVideoQuality(pref: PreferredVideoQuality) {
+        preferredVideoQuality = pref
+        hasManualQualityOverride = false
+        val currentOptions = mutableUiState.value.qualities
+        val target = if (currentOptions.size > 1) {
+            VideoQualitySelector.selectBestOption(currentOptions, pref)
+        } else {
+            VideoQualityOption.Auto
+        }
+        applyVideoTrackSelection(
+            exoPlayer = exoPlayer,
+            chosen = target,
+            bufferProfile = bufferProfile,
+            maxHeightCap = maxVideoHeightCap,
+            maxFpsCap = maxVideoFpsCap,
+            preferredQuality = pref,
+        )
+        mutableUiState.update { it.copy(selectedQualityId = target.id) }
     }
 
     fun seekByMs(deltaMs: Long, fromLiveEdge: Boolean = false): Boolean {
@@ -253,26 +301,38 @@ class StreamPlayerController(
         }
         val targetPos = (currentPos - HIGHLIGHT_REWIND_MS).coerceAtLeast(0L)
         exoPlayer.seekTo(targetPos)
-        exoPlayer.setPlaybackSpeed(1f)
-        mutableUiState.update { it.copy(isRewoundBehindLive = true) }
+        exoPlayer.setPlaybackSpeed(DEFAULT_PLAYBACK_SPEED)
+        mutableUiState.update {
+            it.copy(
+                isRewoundBehindLive = true,
+                playbackSpeed = DEFAULT_PLAYBACK_SPEED,
+            )
+        }
         return true
     }
 
     fun returnToLiveEdge(fastCatchup: Boolean = false) {
         if (fastCatchup && mutableUiState.value.isRewoundBehindLive) {
             exoPlayer.setPlaybackSpeed(FAST_CATCHUP_SPEED)
+            mutableUiState.update { it.copy(playbackSpeed = FAST_CATCHUP_SPEED) }
             return
         }
         pausedLiveAtMs = 0L
         extraLiveOffsetMs = 0L
-        exoPlayer.setPlaybackSpeed(1f)
+        exoPlayer.setPlaybackSpeed(DEFAULT_PLAYBACK_SPEED)
         if (isLivePlayback || exoPlayer.isCurrentMediaItemLive) {
             exoPlayer.seekToDefaultPosition()
         }
         if (!exoPlayer.playWhenReady) {
             exoPlayer.play()
         }
-        mutableUiState.update { it.copy(isRewoundBehindLive = false, liveOffsetDeltaMs = 0L) }
+        mutableUiState.update {
+            it.copy(
+                isRewoundBehindLive = false,
+                liveOffsetDeltaMs = 0L,
+                playbackSpeed = DEFAULT_PLAYBACK_SPEED,
+            )
+        }
     }
 
     fun adjustLiveOffsetMs(deltaMs: Long) {
@@ -308,27 +368,15 @@ class StreamPlayerController(
     fun selectQuality(qualityId: String) {
         val chosen = mutableUiState.value.qualities.firstOrNull { it.id == qualityId }
             ?: VideoQualityOption.Auto
-
-        val paramsBuilder = exoPlayer.trackSelectionParameters.buildUpon()
-            .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-
-        if (chosen.maxHeightPx == null) {
-            applyVideoCapConstraints(paramsBuilder, maxVideoHeightCap, maxVideoFpsCap)
-        } else {
-            val override = resolveVideoTrackOverride(exoPlayer.currentTracks, chosen)
-            if (override != null) {
-                paramsBuilder
-                    .clearVideoSizeConstraints()
-                    .setMaxVideoFrameRate(Int.MAX_VALUE)
-                    .setOverrideForType(override)
-            } else {
-                paramsBuilder.setMaxVideoSize(Int.MAX_VALUE, chosen.maxHeightPx)
-                paramsBuilder.setMinVideoSize(0, (chosen.maxHeightPx - 120).coerceAtLeast(0))
-                paramsBuilder.setMaxVideoFrameRate(chosen.fpsBucket ?: Int.MAX_VALUE)
-            }
-        }
-
-        exoPlayer.trackSelectionParameters = paramsBuilder.build()
+        hasManualQualityOverride = true
+        applyVideoTrackSelection(
+            exoPlayer = exoPlayer,
+            chosen = chosen,
+            bufferProfile = bufferProfile,
+            maxHeightCap = maxVideoHeightCap,
+            maxFpsCap = maxVideoFpsCap,
+            preferredQuality = preferredVideoQuality,
+        )
         mutableUiState.update { it.copy(selectedQualityId = chosen.id) }
     }
 
@@ -352,19 +400,30 @@ class StreamPlayerController(
     fun setMaxVideoCap(maxHeightPx: Int?, maxFps: Int? = null) {
         maxVideoHeightCap = maxHeightPx?.takeIf { it > 0 }
         maxVideoFpsCap = maxFps?.takeIf { it > 0 }
-        val builder = exoPlayer.trackSelectionParameters.buildUpon()
-        applyVideoCapConstraints(builder, maxVideoHeightCap, maxVideoFpsCap)
-        exoPlayer.trackSelectionParameters = builder.build()
+        val currentSelected = mutableUiState.value.qualities.firstOrNull {
+            it.id == mutableUiState.value.selectedQualityId
+        } ?: VideoQualityOption.Auto
+        if (currentSelected.maxHeightPx == null) {
+            applyVideoTrackSelection(
+                exoPlayer = exoPlayer,
+                chosen = VideoQualityOption.Auto,
+                bufferProfile = bufferProfile,
+                maxHeightCap = maxVideoHeightCap,
+                maxFpsCap = maxVideoFpsCap,
+                preferredQuality = preferredVideoQuality,
+            )
+        }
     }
 
     fun refreshStats(includeFullStats: Boolean = true) {
         val currentState = mutableUiState.value
+        val observedRanges = adBreakTracker.observedRanges
         val hasAdWork = isLivePlayback && detectAdBreaks &&
-            (observedAdRanges.isNotEmpty() || currentState.isAdBreakActive)
+            (observedRanges.isNotEmpty() || currentState.isAdBreakActive)
         if (!includeFullStats && !hasAdWork) return
 
         val pdtMs = resolveProgramDateTimeMs(exoPlayer, timelineWindow)
-        val (adStillActive, adRemainingSec) = evaluateAdBreakState(hasAdWork, observedAdRanges, pdtMs)
+        val (adStillActive, adRemainingSec) = evaluateAdBreakState(hasAdWork, observedRanges, pdtMs)
         if (!includeFullStats) {
             if (currentState.isAdBreakActive != adStillActive || currentState.adBreakRemainingSec != adRemainingSec) {
                 mutableUiState.update { it.copy(isAdBreakActive = adStillActive, adBreakRemainingSec = adRemainingSec) }
@@ -374,7 +433,8 @@ class StreamPlayerController(
         val durationMs = exoPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
         mutableUiState.update {
             it.copy(
-                stats = buildStatsSnapshot(),
+                playbackState = exoPlayer.playbackState,
+                stats = buildPlayerStatsSnapshot(exoPlayer, totalDroppedFrames),
                 programDateTimeMs = pdtMs,
                 currentPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L),
                 durationMs = durationMs,
@@ -391,7 +451,7 @@ class StreamPlayerController(
 
     fun resumeToLiveEdge() {
         if (sources.isEmpty()) return
-        exoPlayer.setPlaybackSpeed(1f)
+        exoPlayer.setPlaybackSpeed(DEFAULT_PLAYBACK_SPEED)
         if (exoPlayer.isCurrentMediaItemLive) {
             exoPlayer.seekToDefaultPosition()
         }
@@ -399,7 +459,12 @@ class StreamPlayerController(
         if (exoPlayer.playbackState == Player.STATE_IDLE) {
             exoPlayer.prepare()
         }
-        mutableUiState.update { it.copy(isRewoundBehindLive = false) }
+        mutableUiState.update {
+            it.copy(
+                isRewoundBehindLive = false,
+                playbackSpeed = DEFAULT_PLAYBACK_SPEED,
+            )
+        }
     }
 
     fun release() {
@@ -410,58 +475,19 @@ class StreamPlayerController(
         exoPlayer.release()
     }
 
-    private fun prepareCurrentSource() {
-        val source = sources.getOrNull(currentSourceIndex) ?: return
-        extraLiveOffsetMs = 0L
-        val generation = synchronized(adRangesLock) {
-            playbackGeneration += 1L
-            observedAdRanges = emptyList()
-            playbackGeneration
-        }
-        mutableUiState.update {
-            it.copy(
-                isBuffering = true,
-                hasRenderedFirstFrame = false,
-                isRewoundBehindLive = false,
-                isAdBreakActive = false,
-                adBreakRemainingSec = 0,
-                liveOffsetDeltaMs = 0L,
-                errorMessage = null,
-                activeSourceLabel = source.qualityLabel,
-            )
-        }
-        val mediaSource = buildLiveMediaSource(
-            source = source,
-            bufferProfile = bufferProfile,
-            okHttpClient = okHttpClient,
-            userAgent = PLAYER_USER_AGENT,
-            isLive = isLivePlayback,
-            detectAdBreaks = detectAdBreaks,
-            onAdRangesObserved = { ranges, endPdtMs -> handleObservedAdRanges(generation, ranges, endPdtMs) },
-        )
-        exoPlayer.setMediaSource(mediaSource)
-        if (initialStartPositionMs > 0L) {
-            exoPlayer.seekTo(initialStartPositionMs)
-        }
-        exoPlayer.prepare()
-        exoPlayer.playWhenReady = true
-    }
-
-    private fun buildStatsSnapshot(): PlayerStatsSnapshot =
-        buildPlayerStatsSnapshot(exoPlayer, totalDroppedFrames)
-
     companion object {
-        private const val PLAYER_USER_AGENT =
-            "Mozilla/5.0 (Linux; Android 14; Android TV) AppleWebKit/537.36 StreamHubTV/1.2.2"
-        private const val HIGH_FPS_THRESHOLD = 48f
-        private const val FPS_BUCKET_HIGH = 60
-        private const val FPS_BUCKET_STANDARD = 30
+        const val USER_RELAY_CONNECT_TIMEOUT_MS = 3_500L
+        internal const val DEFAULT_CONNECT_TIMEOUT_MS = 15_000
+        internal const val DEFAULT_PLAYBACK_SPEED = 1f
+        internal const val MIN_PLAYBACK_SPEED = 0.25f
+        internal const val MAX_PLAYBACK_SPEED = 3.0f
         private const val HIGHLIGHT_REWIND_MS = 30_000L
         private const val MIN_REWINDABLE_POS_MS = 4_000L
         private const val PAUSE_BEHIND_LIVE_THRESHOLD_MS = 5_000L
         private const val FAST_CATCHUP_SPEED = 1.25f
         private const val MIN_SYNC_OFFSET_MS = -15_000L
         private const val MAX_SYNC_OFFSET_MS = 15_000L
+        private const val SYNC_DEADBAND_MS = 400L
 
         fun computeCoStreamSyncDeltaMs(
             primaryPdtMs: Long?,
@@ -476,67 +502,78 @@ class StreamPlayerController(
             }
         }
 
-        private const val SYNC_DEADBAND_MS = 400L
-
-        internal fun normalizeFpsBucket(frameRate: Float): Int? = when {
-            frameRate <= 0f -> null
-            frameRate >= HIGH_FPS_THRESHOLD -> FPS_BUCKET_HIGH
-            else -> FPS_BUCKET_STANDARD
+        internal fun sortPlaybackSources(
+            playbackSources: List<PlaybackSource>,
+            isLive: Boolean,
+            bufferProfile: PlayerBufferProfile,
+        ): List<PlaybackSource> = if (isLive && bufferProfile == PlayerBufferProfile.LOW_LATENCY) {
+            playbackSources.sortedWith(
+                compareByDescending<PlaybackSource> { it.isUserRelay }
+                    .thenByDescending { it.isLowLatency },
+            )
+        } else {
+            playbackSources.sortedByDescending { it.isUserRelay }
         }
 
-        internal fun buildQualityOptions(candidates: List<VideoTrackCandidate>): List<VideoQualityOption> {
-            val bestByVariant = LinkedHashMap<QualityVariantKey, VideoTrackCandidate>()
-            candidates.forEach { candidate ->
-                val key = QualityVariantKey(
-                    heightPx = candidate.heightPx,
-                    fpsBucket = normalizeFpsBucket(candidate.frameRate),
-                )
-                val existing = bestByVariant[key]
-                if (existing == null || candidate.bitrateBps >= existing.bitrateBps) {
-                    bestByVariant[key] = candidate
-                }
-            }
-
-            val options = bestByVariant.entries
-                .sortedWith(
-                    compareByDescending<Map.Entry<QualityVariantKey, VideoTrackCandidate>> { it.key.heightPx }
-                        .thenByDescending { it.key.fpsBucket ?: 0 }
-                        .thenByDescending { it.value.bitrateBps },
-                )
-                .map { (key, candidate) ->
-                    val bitrateKbps = candidate.bitrateBps / 1000
-                    val fpsSuffix = key.fpsBucket ?: 0
-                    VideoQualityOption(
-                        id = "v_${key.heightPx}_${fpsSuffix}_g${candidate.groupIndex}_t${candidate.trackIndex}",
-                        label = formatQualityLabel(
-                            heightPx = key.heightPx,
-                            bitrateKbps = bitrateKbps,
-                            fpsBucket = key.fpsBucket,
-                        ),
-                        maxHeightPx = key.heightPx,
-                        fpsBucket = key.fpsBucket,
-                        bitrateKbps = bitrateKbps.takeIf { it > 0 },
-                        groupIndex = candidate.groupIndex,
-                        trackIndex = candidate.trackIndex,
-                    )
-                }
-
-            return listOf(VideoQualityOption.Auto) + options
-        }
-
-        internal fun formatQualityLabel(
-            heightPx: Int,
-            bitrateKbps: Int,
-            fpsBucket: Int? = null,
-        ): String {
-            val base = if (fpsBucket != null) "${heightPx}p${fpsBucket}" else "${heightPx}p"
-            return if (bitrateKbps > 0) "$base (${bitrateKbps} kbps)" else base
-        }
+        internal fun resolveVodResumePositionMs(
+            currentPositionMs: Long,
+            initialStartPositionMs: Long,
+        ): Long = currentPositionMs.takeIf { it > 0L } ?: initialStartPositionMs.coerceAtLeast(0L)
     }
+}
+
+fun StreamPlayerController.setPlaybackSpeed(speed: Float) {
+    val safeSpeed = speed.coerceIn(
+        StreamPlayerController.MIN_PLAYBACK_SPEED,
+        StreamPlayerController.MAX_PLAYBACK_SPEED,
+    )
+    exoPlayer.setPlaybackSpeed(safeSpeed)
+    mutableUiState.update { it.copy(playbackSpeed = safeSpeed) }
 }
 
 fun StreamPlayerController.toggleAudioOnly() {
     setAudioOnly(!uiState.value.isAudioOnly)
+}
+
+fun StreamPlayerController.setReconnectAttempt(attempt: Int) {
+    mutableUiState.update { it.copy(reconnectAttempt = attempt.coerceAtLeast(0)) }
+}
+
+private fun StreamPlayerController.prepareCurrentSource(resumePositionMs: Long = initialStartPositionMs) {
+    val source = sources.getOrNull(currentSourceIndex) ?: return
+    extraLiveOffsetMs = 0L
+    val generation = adBreakTracker.nextGeneration()
+    mutableUiState.update {
+        it.copy(
+            isBuffering = true,
+            hasRenderedFirstFrame = false,
+            isRewoundBehindLive = false,
+            isAdBreakActive = false,
+            adBreakRemainingSec = 0,
+            liveOffsetDeltaMs = 0L,
+            errorMessage = null,
+            availableSources = sources,
+            activeSourceIndex = currentSourceIndex,
+            activeSourceLabel = source.qualityLabel,
+        )
+    }
+    val mediaSource = buildLiveMediaSource(
+        source = source,
+        bufferProfile = bufferProfile,
+        okHttpClient = okHttpClient,
+        userAgent = AppVersionConstants.USER_AGENT,
+        isLive = isLivePlayback,
+        detectAdBreaks = detectAdBreaks,
+        onAdRangesObserved = { ranges, endPdtMs ->
+            adBreakTracker.onObserved(generation, isLivePlayback, ranges, endPdtMs)
+        },
+    )
+    exoPlayer.setMediaSource(mediaSource)
+    if (resumePositionMs > 0L) {
+        exoPlayer.seekTo(resumePositionMs)
+    }
+    exoPlayer.prepare()
+    exoPlayer.playWhenReady = true
 }
 
 private fun evaluateAdBreakState(
@@ -599,6 +636,45 @@ private fun buildPlayerStatsSnapshot(
 }
 
 @OptIn(UnstableApi::class)
+private fun buildHttpDataSourceFactory(
+    source: PlaybackSource,
+    okHttpClient: OkHttpClient?,
+    userAgent: String,
+): DataSource.Factory {
+    if (okHttpClient != null) {
+        val effectiveClient = if (source.isUserRelay) {
+            okHttpClient.newBuilder()
+                .connectTimeout(StreamPlayerController.USER_RELAY_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .build()
+        } else {
+            okHttpClient
+        }
+        return OkHttpDataSource.Factory(effectiveClient)
+            .setUserAgent(userAgent)
+            .apply {
+                if (source.headers.isNotEmpty()) {
+                    setDefaultRequestProperties(source.headers)
+                }
+            }
+    }
+    val connectTimeoutMs = if (source.isUserRelay) {
+        StreamPlayerController.USER_RELAY_CONNECT_TIMEOUT_MS.toInt()
+    } else {
+        StreamPlayerController.DEFAULT_CONNECT_TIMEOUT_MS
+    }
+    return DefaultHttpDataSource.Factory()
+        .setAllowCrossProtocolRedirects(true)
+        .setConnectTimeoutMs(connectTimeoutMs)
+        .setReadTimeoutMs(20_000)
+        .setUserAgent(userAgent)
+        .apply {
+            if (source.headers.isNotEmpty()) {
+                setDefaultRequestProperties(source.headers)
+            }
+        }
+}
+
+@OptIn(UnstableApi::class)
 private fun buildLiveMediaSource(
     source: PlaybackSource,
     bufferProfile: PlayerBufferProfile,
@@ -608,27 +684,7 @@ private fun buildLiveMediaSource(
     detectAdBreaks: Boolean = true,
     onAdRangesObserved: (List<AdTimeRange>, Long) -> Unit = { _, _ -> },
 ): MediaSource {
-    val dataSourceFactory: DataSource.Factory = if (okHttpClient != null) {
-        OkHttpDataSource.Factory(okHttpClient)
-            .setUserAgent(userAgent)
-            .apply {
-                if (source.headers.isNotEmpty()) {
-                    setDefaultRequestProperties(source.headers)
-                }
-            }
-    } else {
-        DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(20_000)
-            .setUserAgent(userAgent)
-            .apply {
-                if (source.headers.isNotEmpty()) {
-                    setDefaultRequestProperties(source.headers)
-                }
-            }
-    }
-
+    val dataSourceFactory = buildHttpDataSourceFactory(source, okHttpClient, userAgent)
     val mediaItemBuilder = MediaItem.Builder().setUri(source.url)
     if (isLive) {
         val baseTargetMs = PlayerBufferConfig.liveTargetOffsetMsFor(bufferProfile)
@@ -664,100 +720,8 @@ private fun buildLiveMediaSource(
     }
 }
 
-@OptIn(UnstableApi::class)
-private fun extractVideoQualityOptions(tracks: Tracks): List<VideoQualityOption> {
-    val candidates = mutableListOf<VideoTrackCandidate>()
-    tracks.groups.forEachIndexed { groupIdx, group ->
-        if (group.type == C.TRACK_TYPE_VIDEO) {
-            collectSupportedVideoCandidates(groupIdx, group, candidates)
-        }
-    }
-    return StreamPlayerController.buildQualityOptions(candidates)
-}
-
-@OptIn(UnstableApi::class)
-private fun collectSupportedVideoCandidates(
-    groupIdx: Int,
-    group: Tracks.Group,
-    target: MutableList<VideoTrackCandidate>,
-) {
-    for (trackIdx in 0 until group.length) {
-        if (!group.isTrackSupported(trackIdx)) continue
-        val format = group.getTrackFormat(trackIdx)
-        if (format.height > 0) {
-            target += VideoTrackCandidate(
-                groupIndex = groupIdx,
-                trackIndex = trackIdx,
-                heightPx = format.height,
-                frameRate = format.frameRate,
-                bitrateBps = format.bitrate.coerceAtLeast(0),
-            )
-        }
-    }
-}
-
-@OptIn(UnstableApi::class)
-private fun resolveVideoTrackOverride(
-    tracks: Tracks,
-    chosen: VideoQualityOption,
-): TrackSelectionOverride? = findDirectVideoTrackOverride(tracks, chosen)
-    ?: findFallbackVideoTrackOverride(tracks, chosen)
-
-@OptIn(UnstableApi::class)
-private fun findDirectVideoTrackOverride(
-    tracks: Tracks,
-    chosen: VideoQualityOption,
-): TrackSelectionOverride? {
-    val groupIdx = chosen.groupIndex ?: return null
-    val trackIdx = chosen.trackIndex ?: return null
-    val group = tracks.groups.getOrNull(groupIdx) ?: return null
-    val matches = group.type == C.TRACK_TYPE_VIDEO &&
-        trackIdx in 0 until group.length &&
-        group.isTrackSupported(trackIdx) &&
-        group.getTrackFormat(trackIdx).height == chosen.maxHeightPx
-    return if (matches) TrackSelectionOverride(group.mediaTrackGroup, trackIdx) else null
-}
-
-@OptIn(UnstableApi::class)
-private fun findFallbackVideoTrackOverride(
-    tracks: Tracks,
-    chosen: VideoQualityOption,
-): TrackSelectionOverride? {
-    var bestGroup: Tracks.Group? = null
-    var bestTrackIndex = -1
-    var bestBitrate = -1
-    tracks.groups.forEach { group ->
-        if (group.type != C.TRACK_TYPE_VIDEO) return@forEach
-        for (trackIdx in 0 until group.length) {
-            if (!group.isTrackSupported(trackIdx)) continue
-            val format = group.getTrackFormat(trackIdx)
-            val sameVariant = format.height == chosen.maxHeightPx &&
-                StreamPlayerController.normalizeFpsBucket(format.frameRate) == chosen.fpsBucket
-            if (sameVariant && format.bitrate >= bestBitrate) {
-                bestGroup = group
-                bestTrackIndex = trackIdx
-                bestBitrate = format.bitrate
-            }
-        }
-    }
-    return bestGroup?.let { TrackSelectionOverride(it.mediaTrackGroup, bestTrackIndex) }
-}
-
-private fun applyVideoCapConstraints(
-    builder: androidx.media3.common.TrackSelectionParameters.Builder,
-    maxHeightCap: Int?,
-    maxFpsCap: Int?,
-) {
-    if (maxHeightCap != null) {
-        builder.setMaxVideoSize(Int.MAX_VALUE, maxHeightCap)
-    } else {
-        builder.clearVideoSizeConstraints()
-    }
-    builder.setMaxVideoFrameRate(maxFpsCap ?: Int.MAX_VALUE)
-}
-
 private fun formatVideoResolution(width: Int, height: Int): String =
-    if (width > 0 && height > 0) "${width}x${height}" else "—"
+    if (width > 0 && height > 0) "${width}x$height" else "—"
 
 private fun formatVideoFps(frameRate: Float): String =
     if (frameRate > 0f) "${frameRate.roundToInt()} fps" else "—"

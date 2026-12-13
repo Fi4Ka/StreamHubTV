@@ -252,6 +252,7 @@ private fun Route.registerApiRoutes(ctx: CompanionRouteContext) {
     get("/passport") { call.handleExportPassport(ctx) }
     post("/passport") { call.handleImportPassport(ctx) }
     post("/settings/relay") { call.handleSetRelayUrl(ctx) }
+    post("/settings/relay/test") { call.handleTestRelayUrl(ctx) }
     post("/settings/twitch-client-id") { call.handleSetTwitchClientId(ctx) }
     post("/settings/oauth-clients") { call.handleSaveOAuthClients(ctx) }
     post("/oauth/{platform}/start") { call.handleStartPkceOAuth(ctx) }

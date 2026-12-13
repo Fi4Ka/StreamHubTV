@@ -13,8 +13,9 @@ android {
         applicationId = "tv.streamhub.app"
         minSdk = 23
         targetSdk = 35
-        versionCode = 23
-        versionName = "1.2.6"
+        versionCode = 24
+        versionName = "1.3.0"
+        resourceConfigurations += listOf("ru", "en")
     }
 
     val releaseKeystorePath = System.getenv("SIGNING_KEYSTORE_PATH")
@@ -76,6 +77,7 @@ android {
             excludes += setOf(
                 "META-INF/INDEX.LIST",
                 "META-INF/io.netty.versions.properties",
+                "org/fusesource/jansi/**",
             )
         }
     }

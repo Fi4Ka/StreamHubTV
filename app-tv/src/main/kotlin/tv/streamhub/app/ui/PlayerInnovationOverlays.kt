@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Button
 import androidx.tv.material3.Text
 import tv.streamhub.core.domain.model.AdBreakBehavior
+import tv.streamhub.core.domain.model.ChatPanelPosition
 import tv.streamhub.core.domain.model.StreamInfo
 import tv.streamhub.core.player.MultistreamLayoutMode
 import tv.streamhub.core.player.StreamPlayerController
@@ -41,7 +42,7 @@ internal fun computePrimaryAudioVolume(
     if (!isAdBreakActive) return 1f
     return when {
         hasSecondary && adBreakBehavior != AdBreakBehavior.OFF -> 0f
-        adBreakBehavior == AdBreakBehavior.MUTE -> 0f
+        adBreakBehavior == AdBreakBehavior.MUTE || adBreakBehavior == AdBreakBehavior.DIM_VIDEO_AND_MUTE -> 0f
         adBreakBehavior == AdBreakBehavior.DIM_10_PERCENT -> 0.10f
         else -> 1f
     }
@@ -62,10 +63,56 @@ internal fun computeSecondaryHasAudio(
 internal fun computeOverlayChatPlacement(
     controlsVisible: Boolean,
     isPipActive: Boolean,
-): Triple<Alignment, androidx.compose.ui.unit.Dp, Float> = when {
-    controlsVisible -> Triple(Alignment.TopEnd, 188.dp, 0.52f)
-    isPipActive -> Triple(Alignment.BottomEnd, 24.dp, 0.52f)
-    else -> Triple(Alignment.CenterEnd, 0.dp, 0.75f)
+    chatPosition: ChatPanelPosition = ChatPanelPosition.RIGHT,
+): Triple<Alignment, androidx.compose.ui.unit.Dp, Float> {
+    val isLeft = chatPosition == ChatPanelPosition.LEFT
+    return when {
+        controlsVisible -> Triple(if (isLeft) Alignment.TopStart else Alignment.TopEnd, 188.dp, 0.52f)
+        isPipActive -> Triple(if (isLeft) Alignment.BottomStart else Alignment.BottomEnd, 24.dp, 0.52f)
+        else -> Triple(if (isLeft) Alignment.CenterStart else Alignment.CenterEnd, 0.dp, 0.75f)
+    }
+}
+
+@Composable
+internal fun AdBreakNightCurtainOverlay(
+    platformName: String,
+    remainingSec: Int,
+    mirror: StreamInfo?,
+    onSwitchToMirror: (StreamInfo) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val timerLabel = if (remainingSec > 0) " (~${remainingSec}с)" else ""
+    Box(
+        modifier = modifier.background(Color(0xCC0D1117)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .background(Color(0xE6161B22), RoundedCornerShape(14.dp))
+                .padding(horizontal = 28.dp, vertical = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "🌙 Реклама $platformName$timerLabel",
+                color = Color.White,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                text = "Звук выключен • экран затемнён • эфир вернётся автоматически",
+                color = Color(0xFFB4C0CE),
+                fontSize = 14.sp,
+            )
+            if (mirror != null) {
+                Button(onClick = { onSwitchToMirror(mirror) }) {
+                    Text(
+                        text = "⚡ Перейти на ${mirror.channel.platform.displayName} (без рекламы / 2K) + чат Twitch",
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -74,19 +121,24 @@ internal fun PlayerTopCenterBanner(
     modifier: Modifier = Modifier,
 ) {
     val raid = controlsModel.activeRaidAlert
+    val mirror = controlsModel.playback.crossPlatformMirror
+        ?.takeIf { controlsModel.playback.hybridOriginalVideoChannel == null }
     when {
         raid != null -> RaidRadarBanner(raid = raid, modifier = modifier)
         controlsModel.playerState.isAdBreakActive && controlsModel.adBreakBehavior != AdBreakBehavior.OFF -> {
             val remSec = controlsModel.playerState.adBreakRemainingSec
             val timerSuffix = if (remSec > 0) " (~${remSec}с)" else ""
             val platformName = controlsModel.playback.channel.platform.displayName
+            val mirrorHint = mirror?.let { " • OK → ${it.channel.platform.shortBadge} без рекламы" }.orEmpty()
             val adText = when {
                 controlsModel.secondaryPlayback != null ->
                     "🔇 Рекламная пауза$timerSuffix • звук на 2-м окне"
+                controlsModel.adBreakBehavior == AdBreakBehavior.DIM_VIDEO_AND_MUTE ->
+                    "🌙 Ночная шторка: реклама $platformName$timerSuffix$mirrorHint"
                 controlsModel.adBreakBehavior == AdBreakBehavior.MUTE ->
-                    "🔇 Рекламная пауза $platformName$timerSuffix • звук выключен"
+                    "🔇 Рекламная пауза $platformName$timerSuffix • звук выключен$mirrorHint"
                 else ->
-                    "🔉 Рекламная пауза $platformName$timerSuffix • громкость 10% • эфир продолжится сам"
+                    "🔉 Рекламная пауза $platformName$timerSuffix • громкость 10%$mirrorHint"
             }
             PlayerStatusBadge(text = adText, modifier = modifier)
         }
@@ -110,6 +162,23 @@ internal fun PlayerSubBarHost(
     }
     when (model.activeSubBar) {
         PlayerSubBar.NONE -> Unit
+        PlayerSubBar.QUALITY_PICKER -> QualityPickerBar(
+            playerState = model.playerState,
+            onSelectQuality = controller::selectQuality,
+            onSelectSourceIndex = controller::selectSourceIndex,
+            onDismiss = dismiss,
+        )
+        PlayerSubBar.CHANNEL_SWITCHER -> PlayerChannelSwitcherBar(
+            favoriteLiveStreams = model.favoriteLiveStreams,
+            watchHistory = model.watchHistory,
+            liveStreams = model.multistreamCandidates,
+            activeCompositeKey = model.playback.channel.compositeKey,
+            onSelectStream = { stream ->
+                callbacks.onOpenChannelFromDrawer(stream)
+                dismiss()
+            },
+            onDismiss = dismiss,
+        )
         PlayerSubBar.QUICK_REACTIONS -> QuickReactionBar(
             emoteCodes = model.quickReactionEmoteCodes,
             onSendReaction = { reaction ->
@@ -139,36 +208,47 @@ internal fun PlayerSubBarHost(
             },
             onDismiss = dismiss,
         )
-        PlayerSubBar.TOURNAMENT_CASTS -> {
-            val matches = remember(
-                model.playback.channel.compositeKey,
-                model.playback.categoryName,
-                model.playback.title,
-                model.multistreamCandidates,
-            ) {
-                TournamentStreamMatcher.findMatchingCasts(
-                    primaryCompositeKey = model.playback.channel.compositeKey,
-                    primaryCategory = model.playback.categoryName,
-                    primaryTitle = model.playback.title,
-                    candidates = model.multistreamCandidates,
-                )
-            }
-            TournamentCastsBar(
-                matches = matches,
-                onOpenSplitOrPip = { stream ->
-                    model.multistream.onSelectLayoutMode(MultistreamLayoutMode.SPLIT_50_50)
-                    callbacks.onOpenSecondaryStream(stream)
-                    dismiss()
-                },
-                onOpenAudioMix = { stream ->
-                    model.multistream.onSelectLayoutMode(MultistreamLayoutMode.AUDIO_MIX)
-                    callbacks.onOpenSecondaryStream(stream)
-                    dismiss()
-                },
-                onDismiss = dismiss,
-            )
-        }
+        PlayerSubBar.TOURNAMENT_CASTS -> TournamentCastsSubBarHost(
+            model = model,
+            callbacks = callbacks,
+            onDismiss = dismiss,
+        )
     }
+}
+
+@Composable
+private fun TournamentCastsSubBarHost(
+    model: PlayerControlsModel,
+    callbacks: PlayerScreenCallbacks,
+    onDismiss: () -> Unit,
+) {
+    val matches = remember(
+        model.playback.channel.compositeKey,
+        model.playback.categoryName,
+        model.playback.title,
+        model.multistreamCandidates,
+    ) {
+        TournamentStreamMatcher.findMatchingCasts(
+            primaryCompositeKey = model.playback.channel.compositeKey,
+            primaryCategory = model.playback.categoryName,
+            primaryTitle = model.playback.title,
+            candidates = model.multistreamCandidates,
+        )
+    }
+    TournamentCastsBar(
+        matches = matches,
+        onOpenSplitOrPip = { stream ->
+            model.multistream.onSelectLayoutMode(MultistreamLayoutMode.SPLIT_50_50)
+            callbacks.onOpenSecondaryStream(stream)
+            onDismiss()
+        },
+        onOpenAudioMix = { stream ->
+            model.multistream.onSelectLayoutMode(MultistreamLayoutMode.AUDIO_MIX)
+            callbacks.onOpenSecondaryStream(stream)
+            onDismiss()
+        },
+        onDismiss = onDismiss,
+    )
 }
 
 @Composable

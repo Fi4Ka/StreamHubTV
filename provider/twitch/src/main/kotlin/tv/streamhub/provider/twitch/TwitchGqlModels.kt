@@ -15,6 +15,11 @@ internal data class TwitchGqlErrorDto(
 )
 
 @Serializable
+internal data class TwitchPageInfoDto(
+    val hasNextPage: Boolean = false,
+)
+
+@Serializable
 internal data class TwitchTopStreamsResponse(
     val data: TwitchTopStreamsData? = null,
     val errors: List<TwitchGqlErrorDto> = emptyList(),
@@ -35,10 +40,12 @@ internal data class TwitchGameWithStreamsDto(
 @Serializable
 internal data class TwitchStreamConnectionDto(
     val edges: List<TwitchStreamEdgeDto> = emptyList(),
+    val pageInfo: TwitchPageInfoDto? = null,
 )
 
 @Serializable
 internal data class TwitchStreamEdgeDto(
+    val cursor: String? = null,
     val node: TwitchStreamNodeDto? = null,
 )
 
@@ -57,6 +64,38 @@ internal data class TwitchStreamNodeDto(
 @Serializable
 internal data class TwitchGameDto(
     val name: String = "",
+)
+
+@Serializable
+internal data class TwitchTopCategoriesResponse(
+    val data: TwitchTopCategoriesData? = null,
+    val errors: List<TwitchGqlErrorDto> = emptyList(),
+)
+
+@Serializable
+internal data class TwitchTopCategoriesData(
+    val games: TwitchGameConnectionDto? = null,
+)
+
+@Serializable
+internal data class TwitchGameConnectionDto(
+    val edges: List<TwitchGameEdgeDto> = emptyList(),
+    val pageInfo: TwitchPageInfoDto? = null,
+)
+
+@Serializable
+internal data class TwitchGameEdgeDto(
+    val cursor: String? = null,
+    val node: TwitchGameCatalogNodeDto? = null,
+)
+
+@Serializable
+internal data class TwitchGameCatalogNodeDto(
+    val id: String = "",
+    val name: String = "",
+    val displayName: String = "",
+    val viewersCount: Int = 0,
+    val boxArtURL: String = "",
 )
 
 @Serializable
@@ -125,4 +164,9 @@ internal data class TwitchPlaybackTokenData(
 internal data class TwitchPlaybackAccessTokenDto(
     val value: String = "",
     val signature: String = "",
+)
+
+internal data class TwitchPlaybackTokenMeta(
+    val hideAds: Boolean = false,
+    val subscriber: Boolean = false,
 )

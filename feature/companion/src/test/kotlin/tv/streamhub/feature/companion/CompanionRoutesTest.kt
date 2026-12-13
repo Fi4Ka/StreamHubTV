@@ -530,65 +530,66 @@ class CompanionRoutesTest {
         }
 
     @Test
-    fun `controller setActiveChannel broadcasts state_updated over live websocket and routes chat sender`() {
-        val port = ServerSocket(0).use { it.localPort }
-        val harness = TestCompanionHarness()
-        val controller = CompanionServerController(
-            favoritesRepository = harness.favoritesRepo,
-            settingsRepository = harness.settingsRepo,
-            authTokenRepository = harness.tokenRepo,
-            loadWebAssetHtml = { "<html></html>" },
-            resolveLocalIpAddress = { "192.168.1.55" },
-            port = port,
-        )
-        var sentPayload = ""
-        controller.setChatSender { channel, text, _ ->
-            sentPayload = "${channel.slug}:$text"
-            Result.success(Unit)
-        }
-        try {
-            controller.start()
-            val pin = controller.state.value.sessionPin
-            kotlinx.coroutines.runBlocking {
-                harness.tokenRepo.saveToken(PlatformAuthToken(Platform.KICK, "kick_tok"))
-            }
-            controller.setActiveChannel(
-                CompanionActiveChannel(
-                    channel = Channel(id = "xqc", platform = Platform.KICK, slug = "xqc", displayName = "xQc"),
-                    title = "Kick Live",
-                ),
+    fun `controller setActiveChannel broadcasts state_updated over live websocket and routes chat sender`() =
+        kotlinx.coroutines.runBlocking {
+            val port = ServerSocket(0).use { it.localPort }
+            val harness = TestCompanionHarness()
+            val controller = CompanionServerController(
+                favoritesRepository = harness.favoritesRepo,
+                settingsRepository = harness.settingsRepo,
+                authTokenRepository = harness.tokenRepo,
+                loadWebAssetHtml = { "<html></html>" },
+                resolveLocalIpAddress = { "192.168.1.55" },
+                port = port,
             )
-
-            val stateConn = (URL("http://127.0.0.1:$port/api/state").openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                setRequestProperty("X-Companion-Pin", pin)
+            var sentPayload = ""
+            controller.setChatSender { channel, text, _ ->
+                sentPayload = "${channel.slug}:$text"
+                Result.success(Unit)
             }
-            assertEquals(200, stateConn.responseCode)
-            val stateJson = stateConn.inputStream.bufferedReader().use { it.readText() }
-            stateConn.disconnect()
-            val activeObj = json.parseToJsonElement(stateJson).jsonObject.getValue("activeChannel").jsonObject
-            assertEquals("KICK", activeObj.getValue("platform").jsonPrimitive.content)
-            assertEquals("xqc", activeObj.getValue("slug").jsonPrimitive.content)
+            try {
+                controller.start()
+                val pin = controller.state.value.sessionPin
+                harness.tokenRepo.saveToken(PlatformAuthToken(Platform.KICK, "kick_tok"))
+                controller.setActiveChannel(
+                    CompanionActiveChannel(
+                        channel = Channel(id = "xqc", platform = Platform.KICK, slug = "xqc", displayName = "xQc"),
+                        title = "Kick Live",
+                    ),
+                )
 
-            val conn = (URL("http://127.0.0.1:$port/api/chat/send").openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                doOutput = true
-                setRequestProperty("X-Companion-Pin", pin)
-                setRequestProperty("Content-Type", "application/json")
+                val stateConn =
+                    (URL("http://127.0.0.1:$port/api/state").openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        setRequestProperty("X-Companion-Pin", pin)
+                    }
+                assertEquals(200, stateConn.responseCode)
+                val stateJson = stateConn.inputStream.bufferedReader().use { it.readText() }
+                stateConn.disconnect()
+                val activeObj = json.parseToJsonElement(stateJson).jsonObject.getValue("activeChannel").jsonObject
+                assertEquals("KICK", activeObj.getValue("platform").jsonPrimitive.content)
+                assertEquals("xqc", activeObj.getValue("slug").jsonPrimitive.content)
+
+                val conn =
+                    (URL("http://127.0.0.1:$port/api/chat/send").openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        doOutput = true
+                        setRequestProperty("X-Companion-Pin", pin)
+                        setRequestProperty("Content-Type", "application/json")
+                    }
+                conn.outputStream.use { it.write("""{"text":"Hello from phone"}""".toByteArray(Charsets.UTF_8)) }
+                assertEquals(200, conn.responseCode)
+                conn.disconnect()
+
+                assertEquals("xqc:Hello from phone", sentPayload)
+                assertEquals("Отправлено сообщение в чат", controller.state.value.lastEventMessage)
+            } finally {
+                controller.stop()
             }
-            conn.outputStream.use { it.write("""{"text":"Hello from phone"}""".toByteArray(Charsets.UTF_8)) }
-            assertEquals(200, conn.responseCode)
-            conn.disconnect()
-
-            assertEquals("xqc:Hello from phone", sentPayload)
-            assertEquals("Отправлено сообщение в чат", controller.state.value.lastEventMessage)
-        } finally {
-            controller.stop()
         }
-    }
 
     @Test
-    fun `controller refuses loopback fallback when LAN is offline`() {
+    fun `controller refuses loopback fallback when LAN is offline`() = kotlinx.coroutines.runBlocking {
         val harness = TestCompanionHarness()
         val offlineController = CompanionServerController(
             favoritesRepository = harness.favoritesRepo,
@@ -608,35 +609,74 @@ class CompanionRoutesTest {
     }
 
     @Test
-    fun `controller starts with 6-digit pin, rotates qr after 15 bad pins, and captures port conflict`() {
-        val port = ServerSocket(0).use { it.localPort }
-        var clockNow = 50_000L
-        val harness = TestCompanionHarness()
-        val controller = CompanionServerController(
-            favoritesRepository = harness.favoritesRepo,
-            settingsRepository = harness.settingsRepo,
-            authTokenRepository = harness.tokenRepo,
-            loadWebAssetHtml = { "<html></html>" },
-            resolveLocalIpAddress = { "192.168.1.55" },
-            port = port,
-            clockMs = { clockNow },
-        )
-        try {
-            controller.start()
-            val runningState = controller.state.value
-            assertTrue(runningState.isRunning)
-            assertEquals("http://192.168.1.55:$port", runningState.localUrl)
-            assertEquals(6, runningState.sessionPin.length)
-            assertTrue(runningState.sessionPin.all(Char::isDigit))
-            val initialQr = runningState.qrMatrix
-            assertNotNull(initialQr)
+    fun `controller starts with 6-digit pin, rotates qr after 15 bad pins, and captures port conflict`() =
+        kotlinx.coroutines.runBlocking {
+            val port = ServerSocket(0).use { it.localPort }
+            val clockNow = 50_000L
+            val harness = TestCompanionHarness()
+            val controller = CompanionServerController(
+                favoritesRepository = harness.favoritesRepo,
+                settingsRepository = harness.settingsRepo,
+                authTokenRepository = harness.tokenRepo,
+                loadWebAssetHtml = { "<html></html>" },
+                resolveLocalIpAddress = { "192.168.1.55" },
+                port = port,
+                clockMs = { clockNow },
+            )
+            try {
+                controller.start()
+                val runningState = controller.state.value
+                assertTrue(runningState.isRunning)
+                assertEquals("http://192.168.1.55:$port", runningState.localUrl)
+                assertEquals(6, runningState.sessionPin.length)
+                assertTrue(runningState.sessionPin.all(Char::isDigit))
+                val initialQr = runningState.qrMatrix
+                assertNotNull(initialQr)
 
-            // Idempotent second call keeps same session PIN
-            controller.start()
-            assertEquals(runningState.sessionPin, controller.state.value.sessionPin)
+                // Idempotent second call keeps same session PIN
+                controller.start()
+                assertEquals(runningState.sessionPin, controller.state.value.sessionPin)
 
-            // Port conflict on another controller instance is caught into errorMessage without TOCTOU probe
-            val conflicting = CompanionServerController(
+                // Port conflict on another controller instance is caught into errorMessage without TOCTOU probe
+                val conflicting = CompanionServerController(
+                    favoritesRepository = harness.favoritesRepo,
+                    settingsRepository = harness.settingsRepo,
+                    authTokenRepository = harness.tokenRepo,
+                    loadWebAssetHtml = { "<html></html>" },
+                    resolveLocalIpAddress = { "192.168.1.55" },
+                    port = port,
+                )
+                conflicting.start()
+                assertFalse(conflicting.state.value.isRunning)
+                assertNotNull(conflicting.state.value.errorMessage)
+
+                // Trigger 15 wrong PIN attempts against live server -> PIN and QR matrix must regenerate
+                repeat(15) {
+                    val conn =
+                        (URL("http://127.0.0.1:$port/api/state").openConnection() as HttpURLConnection).apply {
+                            requestMethod = "GET"
+                            setRequestProperty("X-Companion-Pin", "000000")
+                        }
+                    conn.responseCode
+                    conn.disconnect()
+                }
+
+                val rotatedState = controller.state.value
+                assertEquals(6, rotatedState.sessionPin.length)
+                assertNotEquals(runningState.sessionPin, rotatedState.sessionPin)
+                assertNotEquals(initialQr, rotatedState.qrMatrix)
+            } finally {
+                controller.stop()
+                assertFalse(controller.state.value.isRunning)
+            }
+        }
+
+    @Test
+    fun `controller stopAsync with delay respects cancelPendingStop and active privateListening`() =
+        kotlinx.coroutines.runBlocking {
+            val port = ServerSocket(0).use { it.localPort }
+            val harness = TestCompanionHarness()
+            val controller = CompanionServerController(
                 favoritesRepository = harness.favoritesRepo,
                 settingsRepository = harness.settingsRepo,
                 authTokenRepository = harness.tokenRepo,
@@ -644,29 +684,151 @@ class CompanionRoutesTest {
                 resolveLocalIpAddress = { "192.168.1.55" },
                 port = port,
             )
-            conflicting.start()
-            assertFalse(conflicting.state.value.isRunning)
-            assertNotNull(conflicting.state.value.errorMessage)
+            try {
+                controller.start()
+                assertTrue(controller.state.value.isRunning)
 
-            // Trigger 15 wrong PIN attempts against live server -> PIN and QR matrix must regenerate
-            repeat(15) {
-                val conn = (URL("http://127.0.0.1:$port/api/state").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    setRequestProperty("X-Companion-Pin", "000000")
+                // 1. cancelPendingStop aborts scheduled stop
+                controller.stopAsync(delayMs = 120L)
+                controller.cancelPendingStop()
+                kotlinx.coroutines.delay(180L)
+                assertTrue(controller.state.value.isRunning)
+
+                // 2. Active privateListening prevents delayed stop
+                controller.setActiveChannel(
+                    CompanionActiveChannel(
+                        channel = Channel(id = "shroud", platform = Platform.TWITCH, slug = "shroud", displayName = "shroud"),
+                        title = "Live",
+                    ),
+                )
+                controller.setActivePlaybackSource(
+                    tv.streamhub.core.domain.model.PlaybackSource(
+                        url = "https://usher.ttvnw.net/api/channel/hls/shroud.m3u8",
+                        protocol = tv.streamhub.core.domain.model.StreamProtocol.HLS,
+                        qualityLabel = "Auto",
+                    ),
+                )
+                assertTrue(controller.togglePrivateListening())
+                controller.stopAsync(delayMs = 80L)
+                kotlinx.coroutines.delay(150L)
+                assertTrue(controller.state.value.isRunning)
+
+                // 3. Turn off privateListening -> delayed stop shuts down server when idle
+                assertFalse(controller.togglePrivateListening())
+                controller.stopAsync(delayMs = 60L)
+                kotlinx.coroutines.delay(150L)
+                assertFalse(controller.state.value.isRunning)
+            } finally {
+                controller.stop()
+            }
+        }
+
+    @Test
+    fun `relay settings support scope and enabled toggle, test route validates EXTM3U and SSRF, and backup preserves relay`() =
+        testApplication {
+            var relayResponseCode = 200
+            var relayResponseBody = "#EXTM3U\n#EXT-X-VERSION:3\nhttps://cdn.example/seg1.ts\n"
+            var capturedProbeAuthHeader: String? = null
+            val mockHttp = okhttp3.OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                    val req = chain.request()
+                    capturedProbeAuthHeader = req.header("Authorization")
+                    okhttp3.Response.Builder()
+                        .request(req)
+                        .protocol(okhttp3.Protocol.HTTP_1_1)
+                        .code(relayResponseCode)
+                        .message("Mock")
+                        .body(
+                            okhttp3.ResponseBody.Companion.run {
+                                relayResponseBody.toByteArray(Charsets.UTF_8).toResponseBody(null)
+                            },
+                        )
+                        .build()
                 }
-                conn.responseCode
-                conn.disconnect()
+                .build()
+            val harness = TestCompanionHarness(
+                allowedLanIp = "192.168.1.55",
+                serverPort = 8765,
+                httpClient = mockHttp,
+            )
+            application { harness.configure(this) }
+
+            // 1. Save Relay URL with scope = ALL_PLATFORMS and enabled = false (URL preserved!)
+            val saveRes = client.post("/api/settings/relay") {
+                header("X-Companion-Pin", harness.pin)
+                contentType(ContentType.Application.Json)
+                setBody(
+                    """{"relayUrl":"https://relay.example.com/hls/{channel}.m3u8","scope":"ALL_PLATFORMS","enabled":false}""",
+                )
+            }
+            assertEquals(HttpStatusCode.OK, saveRes.status)
+            val savedSettings = harness.settingsRepo.observeSettings().first()
+            assertEquals("https://relay.example.com/hls/{channel}.m3u8", savedSettings.customHlsRelayUrl)
+            assertEquals(tv.streamhub.core.domain.model.HlsRelayScope.ALL_PLATFORMS, savedSettings.customHlsRelayScope)
+            assertFalse(savedSettings.customHlsRelayEnabled)
+
+            // 2. Backup import preserves local customHlsRelayUrl, customHlsRelayScope, and customHlsRelayEnabled
+            val imported = CompanionBackupCodec.importJson(
+                rawJson = """
+                    {
+                      "version": 1,
+                      "exportedAtEpochMs": 1000,
+                      "favorites": [],
+                      "settings": {
+                        "customHlsRelayUrl": "https://other-device.example/{channel}.m3u8",
+                        "customHlsRelayScope": "TWITCH_ONLY",
+                        "customHlsRelayEnabled": true
+                      }
+                    }
+                """.trimIndent(),
+                favoritesRepository = harness.favoritesRepo,
+                settingsRepository = harness.settingsRepo,
+            )
+            assertEquals("https://relay.example.com/hls/{channel}.m3u8", imported.settings.customHlsRelayUrl)
+            assertEquals(tv.streamhub.core.domain.model.HlsRelayScope.ALL_PLATFORMS, imported.settings.customHlsRelayScope)
+            assertFalse(imported.settings.customHlsRelayEnabled)
+
+            // 3. POST /api/settings/relay/test rejects SSRF loopback & self companion port
+            for (forbiddenUrl in listOf(
+                "http://127.0.0.1:8080/hls/{channel}.m3u8",
+                "https://localhost/hls/{channel}.m3u8",
+                "http://192.168.1.55:8765/api/state",
+            )) {
+                val ssrfRes = client.post("/api/settings/relay/test") {
+                    header("X-Companion-Pin", harness.pin)
+                    contentType(ContentType.Application.Json)
+                    setBody("""{"relayUrl":"$forbiddenUrl"}""")
+                }
+                assertEquals(HttpStatusCode.BadRequest, ssrfRes.status)
+                val obj = json.parseToJsonElement(ssrfRes.bodyAsText()).jsonObject
+                assertFalse(obj.getValue("ok").jsonPrimitive.boolean)
             }
 
-            val rotatedState = controller.state.value
-            assertEquals(6, rotatedState.sessionPin.length)
-            assertNotEquals(runningState.sessionPin, rotatedState.sessionPin)
-            assertNotEquals(initialQr, rotatedState.qrMatrix)
-        } finally {
-            controller.stop()
-            assertFalse(controller.state.value.isRunning)
+            // 4. Valid relay returning 200 + #EXTM3U -> ok = true, zero auth tokens sent
+            harness.tokenRepo.saveToken(PlatformAuthToken(Platform.TWITCH, "secret_oauth_token"))
+            val okTestRes = client.post("/api/settings/relay/test") {
+                header("X-Companion-Pin", harness.pin)
+                contentType(ContentType.Application.Json)
+                setBody("""{"relayUrl":"https://relay.example.com/hls/{channel}.m3u8","testChannel":"shroud"}""")
+            }
+            assertEquals(HttpStatusCode.OK, okTestRes.status)
+            val okTestObj = json.parseToJsonElement(okTestRes.bodyAsText()).jsonObject
+            assertTrue(okTestObj.getValue("ok").jsonPrimitive.boolean)
+            assertEquals(200, okTestObj.getValue("statusCode").jsonPrimitive.int)
+            assertNull(capturedProbeAuthHeader)
+
+            // 5. HTTP 200 without #EXTM3U -> ok = false
+            relayResponseBody = "<html>Not a playlist</html>"
+            val htmlTestRes = client.post("/api/settings/relay/test") {
+                header("X-Companion-Pin", harness.pin)
+                contentType(ContentType.Application.Json)
+                setBody("""{"relayUrl":"https://relay.example.com/hls/{channel}.m3u8"}""")
+            }
+            assertEquals(HttpStatusCode.OK, htmlTestRes.status)
+            val htmlObj = json.parseToJsonElement(htmlTestRes.bodyAsText()).jsonObject
+            assertFalse(htmlObj.getValue("ok").jsonPrimitive.boolean)
+            assertEquals(200, htmlObj.getValue("statusCode").jsonPrimitive.int)
         }
-    }
 
     @Test
     fun `PinGuard isolates lockout per client IP and backup import preserves local DoH and tunneling`() =
@@ -787,6 +949,7 @@ private class TestCompanionHarness(
     private val serverPort: Int = CompanionServerState.DEFAULT_PORT,
     private val clockMs: () -> Long = System::currentTimeMillis,
     private val onRegeneratePin: (MutableStateFlow<String>) -> Unit = {},
+    private val httpClient: okhttp3.OkHttpClient = tv.streamhub.core.network.NetworkClientFactory.createOkHttpClient(),
 ) {
     private val pinFlow = MutableStateFlow(pin)
     val pin: String
@@ -826,6 +989,7 @@ private class TestCompanionHarness(
             serverPort = serverPort,
             activeChannelProvider = { activeChannel },
             onSendChatMessage = { ch, msg, tok -> chatSender(ch, msg, tok) },
+            httpClient = httpClient,
         )
     }
 }

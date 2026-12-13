@@ -107,11 +107,115 @@ class TwitchProviderTest {
         assertEquals(StreamProtocol.HLS, source.protocol)
         assertTrue(source.url.startsWith("https://usher.ttvnw.net/api/channel/hls/bratishkinoff.m3u8?"))
         assertTrue(source.url.contains("allow_source=true"))
-        assertTrue(source.url.contains("allow_audio_only=false"))
+        assertTrue(source.url.contains("allow_audio_only=true"))
         assertTrue(source.url.contains("supported_codecs=h265,h264"))
         assertTrue(source.url.contains("fast_bread=true"))
         assertTrue(source.url.contains("sig=abcdef1234567890signature"))
         assertTrue(source.url.contains("token=%7B%22adblock%22%3Afalse"))
+    }
+
+    @Test
+    fun `resolvePlaybackSources passes custom supportedCodecs and populates authStatusNote for Turbo and custom ClientId`() =
+        runTest {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            var hideAdsFlag = true
+            val client = OkHttpClient.Builder()
+                .addInterceptor(
+                    Interceptor { chain ->
+                        val hasOAuth = chain.request().header("Authorization")?.startsWith("OAuth ") == true
+                        val tokenVal = """{\"hide_ads\":${hasOAuth && hideAdsFlag},\"subscriber\":$hasOAuth}"""
+                        val body =
+                            """{"data":{"streamPlaybackAccessToken":{"value":"$tokenVal","signature":"sig999"}}}"""
+                        Response.Builder()
+                            .request(chain.request())
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body(body.toResponseBody("application/json".toMediaType()))
+                            .build()
+                    },
+                )
+                .build()
+            val channel = Channel(
+                id = "shroud",
+                platform = Platform.TWITCH,
+                slug = "shroud",
+                displayName = "shroud",
+            )
+
+            // 1. Authenticated with hide_ads == true + AV1 codec list
+            val turboProvider = TwitchProvider(
+                httpClient = client,
+                ioDispatcher = dispatcher,
+                authTokenProvider = {
+                    PlatformAuthToken(
+                        platform = Platform.TWITCH,
+                        token = "oauth:turbo_tok",
+                        clientId = TwitchProvider.PUBLIC_WEB_CLIENT_ID,
+                    )
+                },
+                supportedCodecsProvider = { "av1,h265,h264" },
+            )
+            val turboSrc = turboProvider.resolvePlaybackSources(channel).getOrThrow().single()
+            assertTrue(turboSrc.url.contains("supported_codecs=av1,h265,h264"))
+            assertEquals("Поток авторизован • Turbo/Подписка (без рекламы)", turboSrc.authStatusNote)
+
+            // 2. Authenticated with hide_ads == false
+            hideAdsFlag = false
+            val adsSrc = turboProvider.resolvePlaybackSources(channel).getOrThrow().single()
+            assertEquals("Поток авторизован • реклама Twitch активна", adsSrc.authStatusNote)
+
+            // 3. Incompatible custom Client-ID falls back to anonymous GQL with honest note
+            val customClientProvider = TwitchProvider(
+                httpClient = client,
+                ioDispatcher = dispatcher,
+                authTokenProvider = {
+                    PlatformAuthToken(
+                        platform = Platform.TWITCH,
+                        token = "oauth:custom_tok",
+                        clientId = "mycustomclientid12345",
+                    )
+                },
+            )
+            val customSrc = customClientProvider.resolvePlaybackSources(channel).getOrThrow().single()
+            assertEquals(
+                "Кастомный Client-ID: чат и подписки работают, видео в анонимном режиме",
+                customSrc.authStatusNote,
+            )
+        }
+
+    @Test
+    fun `observeChat 10s handshake watchdog cancels stalled socket when JOIN is never confirmed`() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val wsFactory = FakeWebSocketFactory { ws, listener, request ->
+            val openResponse = Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(101)
+                .message("Switching Protocols")
+                .build()
+            listener.onOpen(ws, openResponse)
+            // Server accepts WS upgrade but never sends JOIN confirmation or PRIVMSG
+        }
+        val client = TwitchIrcChatClient(
+            webSocketFactory = wsFactory,
+            reconnectDelaysMs = listOf(2_000L),
+            handshakeTimeoutMs = 10_000L,
+        )
+        val channel = Channel(id = "stalled", platform = Platform.TWITCH, slug = "stalled", displayName = "stalled")
+        val job = launch(dispatcher) {
+            client.observeChat(channel).collect {}
+        }
+        runCurrent()
+        assertEquals(1, wsFactory.createdSockets.size)
+        assertFalse(wsFactory.createdSockets[0].closed)
+
+        advanceTimeBy(10_001L)
+        runCurrent()
+        assertTrue(wsFactory.createdSockets[0].closed)
+
+        job.cancel()
+        runCurrent()
     }
 
     @Test

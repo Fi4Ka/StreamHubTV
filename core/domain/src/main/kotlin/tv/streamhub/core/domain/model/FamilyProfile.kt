@@ -1,5 +1,6 @@
 package tv.streamhub.core.domain.model
 
+import java.util.Locale
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -30,6 +31,17 @@ object BuiltInFamilyProfiles {
         "Gambling",
         "Казино",
         "Слоты",
+        "Grand Theft Auto",
+        "GTA",
+        "Counter-Strike",
+        "CS2",
+        "PUBG",
+        "Escape from Tarkov",
+        "Rust",
+        "Call of Duty",
+        "Just Chatting",
+        "Общение",
+        "IRL",
     )
 
     val DEFAULT = FamilyProfile(
@@ -72,24 +84,82 @@ object FamilyProfileFilter {
         "gambling",
         "алкострим",
     )
+    private val KID_BLOCKED_CATEGORY_PHRASES = listOf(
+        "grand theft auto",
+        "counter-strike",
+        "escape from tarkov",
+        "побег из таркова",
+        "тарков",
+        "call of duty",
+        "just chatting",
+        "общение",
+        "разговоры",
+        "pools, hot tubs",
+        "hot tubs",
+        "bikinis",
+        "virtual casino",
+        "casino",
+        "казино",
+        "blackjack",
+        "gambling",
+        "слоты",
+        "пабг",
+    )
+    private val KID_BLOCKED_CANONICAL_KEYS = setOf(
+        "grand theft auto v",
+        "counter-strike",
+        "pubg: battlegrounds",
+        "escape from tarkov",
+        "rust",
+        "just chatting",
+    )
+    private val KID_BLOCKED_CATEGORY_WORD_REGEX = Regex(
+        """(^|[^\p{L}\d])(gta|cs2|cs:go|кс2|pubg|rust|раст|irl|slots|poker)($|[^\p{L}\d])""",
+    )
     private val WHOLE_WORD_BLOCKED_REGEX = Regex("""(^|[^\p{L}\d])деп($|[^\p{L}\d])""")
 
     fun isStreamAllowed(stream: StreamInfo, profile: FamilyProfile): Boolean =
         isTextAllowed(title = stream.title, categoryName = stream.categoryName, profile = profile)
 
-    fun isTextAllowed(title: String, categoryName: String, profile: FamilyProfile): Boolean {
-        val categoryLower = categoryName.trim().lowercase()
-        val blockedCategoryHit = profile.blockedCategories.any { blocked ->
-            val needle = blocked.trim().lowercase()
-            needle.isNotEmpty() && (categoryLower == needle || categoryLower.contains(needle))
-        }
-        if (blockedCategoryHit) return false
-        if (!profile.isKidSafe) return true
+    fun isCategoryAllowed(categoryName: String, profile: FamilyProfile): Boolean =
+        isTextAllowed(title = "", categoryName = categoryName, profile = profile)
 
-        val titleLower = title.lowercase()
+    fun isTextAllowed(title: String, categoryName: String, profile: FamilyProfile): Boolean {
+        val categoryLower = categoryName.trim().lowercase(Locale.ROOT)
+        val blockedCategoryHit = matchesProfileBlockedCategories(categoryLower, profile.blockedCategories)
+        if (blockedCategoryHit) return false
+        if (!profile.isKidSafe && profile.id != BuiltInFamilyProfiles.KIDS_ID) return true
+
+        val kidCategoryBlocked = isKidBlockedCategory(categoryLower)
+        val titleLower = title.lowercase(Locale.ROOT)
         val keywordHit = KID_BLOCKED_TITLE_KEYWORDS.any { keyword ->
             keyword in titleLower || keyword in categoryLower
         }
-        return !keywordHit && !WHOLE_WORD_BLOCKED_REGEX.containsMatchIn(titleLower)
+        return !kidCategoryBlocked && !keywordHit && !WHOLE_WORD_BLOCKED_REGEX.containsMatchIn(titleLower)
+    }
+
+    private fun matchesProfileBlockedCategories(
+        categoryLower: String,
+        blockedCategories: List<String>,
+    ): Boolean {
+        if (categoryLower.isEmpty() || blockedCategories.isEmpty()) return false
+        return blockedCategories.any { blocked ->
+            val needle = blocked.trim().lowercase(Locale.ROOT)
+            when {
+                needle.isEmpty() -> false
+                needle.length <= 4 -> Regex(
+                    """(^|[^\p{L}\d])${Regex.escape(needle)}($|[^\p{L}\d])""",
+                ).containsMatchIn(categoryLower)
+                else -> categoryLower == needle || categoryLower.contains(needle)
+            }
+        }
+    }
+
+    private fun isKidBlockedCategory(categoryLower: String): Boolean {
+        if (categoryLower.isEmpty()) return false
+        val canonical = StreamCategoryMatcher.canonicalKey(categoryLower)
+        return canonical in KID_BLOCKED_CANONICAL_KEYS ||
+            KID_BLOCKED_CATEGORY_PHRASES.any { it in categoryLower } ||
+            KID_BLOCKED_CATEGORY_WORD_REGEX.containsMatchIn(categoryLower)
     }
 }

@@ -1,5 +1,8 @@
 package tv.streamhub.provider.kick
 
+import java.io.IOException
+import java.net.URLEncoder
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -16,6 +19,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.WebSocket
+import tv.streamhub.core.domain.model.CategoryPage
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.ChatMessage
 import tv.streamhub.core.domain.model.ClipInfo
@@ -24,13 +28,16 @@ import tv.streamhub.core.domain.model.PlatformAuthToken
 import tv.streamhub.core.domain.model.PlaybackSource
 import tv.streamhub.core.domain.model.StreamCategoryMatcher
 import tv.streamhub.core.domain.model.StreamInfo
+import tv.streamhub.core.domain.model.StreamPage
 import tv.streamhub.core.domain.model.VodInfo
+import tv.streamhub.core.domain.provider.CatalogBrowseCapableProvider
 import tv.streamhub.core.domain.provider.CatalogFilterCapableProvider
 import tv.streamhub.core.domain.provider.StreamPlatformProvider
+import tv.streamhub.core.network.AppVersionConstants
 import tv.streamhub.core.network.NetworkClientFactory
-import java.io.IOException
-import java.net.URLEncoder
-import java.util.Locale
+import tv.streamhub.core.network.ensureJsonPayload
+import tv.streamhub.core.network.executeAsync
+import tv.streamhub.core.network.readBoundedUtf8
 
 internal object KickChatSendCodec {
     const val MAX_CHAT_MESSAGE_LENGTH = 500
@@ -73,7 +80,7 @@ class KickProvider(
     private val baseUrl: String = DEFAULT_BASE_URL,
     private val officialApiBaseUrl: String = DEFAULT_OFFICIAL_API_BASE_URL,
     webSocketFactory: WebSocket.Factory = httpClient,
-) : StreamPlatformProvider, CatalogFilterCapableProvider {
+) : StreamPlatformProvider, CatalogFilterCapableProvider, CatalogBrowseCapableProvider {
 
     private data class CachedChannelPayload(
         val rawJson: String,
@@ -106,35 +113,108 @@ class KickProvider(
         limit: Int,
         language: String?,
         category: String?,
-    ): Result<List<StreamInfo>> = runCatching {
+    ): Result<List<StreamInfo>> =
+        getStreamsPage(limit = limit, language = language, category = category, cursor = null)
+            .map { it.streams }
+
+    override suspend fun getTopCategories(
+        limit: Int,
+        cursor: String?,
+    ): Result<CategoryPage> = runCatching {
         val safeLimit = limit.coerceIn(1, MAX_CATALOG_LIMIT)
+        val pageNum = cursor?.trim()?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+        val pageParam = if (pageNum > 1 || !cursor.isNullOrBlank()) "&page=$pageNum" else ""
+        val directParsed = runCatching {
+            val raw = executeGet("${baseUrl.trimEnd('/')}/api/v1/subcategories?limit=$safeLimit$pageParam")
+            KickParsers.parseSubcategories(raw)
+        }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+
+        if (directParsed != null && directParsed.categories.isNotEmpty()) {
+            val slice = directParsed.categories.take(safeLimit)
+            val hasNext = directParsed.hasNextPageHint ?: (directParsed.categories.size >= safeLimit)
+            CategoryPage(
+                categories = slice,
+                nextCursor = if (hasNext) (pageNum + 1).toString() else null,
+            )
+        } else {
+            val catalogStreams = fetchKickCatalogByLanguage(
+                normalizedLang = null,
+                fetchLimit = MAX_CATALOG_LIMIT,
+                pageNum = 1,
+                explicitPage = false,
+            )
+            val allAggregated = KickParsers.aggregateCategoriesFromStreams(catalogStreams)
+            val offset = (pageNum - 1) * safeLimit
+            val slice = allAggregated.drop(offset).take(safeLimit)
+            val hasMore = offset + slice.size < allAggregated.size
+            CategoryPage(
+                categories = slice,
+                nextCursor = if (hasMore && slice.isNotEmpty()) (pageNum + 1).toString() else null,
+            )
+        }
+    }.onFailure { if (it is CancellationException) throw it }
+
+    override suspend fun getStreamsPage(
+        limit: Int,
+        language: String?,
+        category: String?,
+        cursor: String?,
+    ): Result<StreamPage> = runCatching {
+        val safeLimit = limit.coerceIn(1, MAX_CATALOG_LIMIT)
+        val pageNum = cursor?.trim()?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+        val explicitPage = !cursor.isNullOrBlank()
         val fetchLimit = if (category.isNullOrBlank()) safeLimit else MAX_CATALOG_LIMIT
         val normalizedLang = language?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
-        val merged = fetchKickCatalogByLanguage(normalizedLang, fetchLimit)
+        val merged = fetchKickCatalogByLanguage(
+            normalizedLang = normalizedLang,
+            fetchLimit = fetchLimit,
+            pageNum = pageNum,
+            explicitPage = explicitPage,
+        )
         val filtered = if (category.isNullOrBlank()) {
             merged
         } else {
             merged.filter { StreamCategoryMatcher.matches(it.categoryName, category) }
                 .sortedByDescending { it.viewerCount }
         }
-        filtered.take(safeLimit)
+        val pageStreams = filtered.take(safeLimit)
+        val hasMore = if (category.isNullOrBlank()) {
+            pageStreams.size >= safeLimit
+        } else {
+            pageStreams.size >= safeLimit || (merged.size >= fetchLimit && pageStreams.isNotEmpty())
+        }
+        StreamPage(
+            streams = pageStreams,
+            nextCursor = if (hasMore) (pageNum + 1).toString() else null,
+        )
     }.onFailure { if (it is CancellationException) throw it }
 
     private suspend fun fetchKickCatalogByLanguage(
         normalizedLang: String?,
         fetchLimit: Int,
+        pageNum: Int = 1,
+        explicitPage: Boolean = false,
     ): List<StreamInfo> = coroutineScope {
+        val cleanBase = baseUrl.trimEnd('/')
+        val pageQuery = if (pageNum > 1 || explicitPage) "&page=$pageNum" else ""
         val primaryDeferred = async(ioDispatcher) {
-            when (normalizedLang) {
-                "en" -> fetchCatalogResult("$baseUrl/stream/livestreams/en?limit=$fetchLimit&sort=desc", "en")
-                else -> fetchCatalogResult("$baseUrl/stream/featured-livestreams/ru", "ru")
+            when {
+                normalizedLang == "en" ->
+                    fetchCatalogResult("$cleanBase/stream/livestreams/en?limit=$fetchLimit&sort=desc$pageQuery", "en")
+                pageNum > 1 ->
+                    fetchCatalogResult("$cleanBase/stream/livestreams/ru?limit=$fetchLimit&sort=desc$pageQuery", "ru")
+                else ->
+                    fetchCatalogResult("$cleanBase/stream/featured-livestreams/ru", "ru")
             }
         }
         val secondaryDeferred = async(ioDispatcher) {
-            when (normalizedLang) {
-                "ru" -> fetchCatalogResult("$baseUrl/stream/livestreams/ru?limit=$fetchLimit&sort=desc", "ru")
-                "en" -> Result.success(emptyList())
-                else -> fetchCatalogResult("$baseUrl/stream/livestreams/en?limit=$fetchLimit&sort=desc", "en")
+            when {
+                normalizedLang == "ru" && pageNum == 1 ->
+                    fetchCatalogResult("$cleanBase/stream/livestreams/ru?limit=$fetchLimit&sort=desc$pageQuery", "ru")
+                normalizedLang == "ru" || normalizedLang == "en" ->
+                    Result.success(emptyList())
+                else ->
+                    fetchCatalogResult("$cleanBase/stream/livestreams/en?limit=$fetchLimit&sort=desc$pageQuery", "en")
             }
         }
         val primary = primaryDeferred.await()
@@ -295,19 +375,15 @@ class KickProvider(
             .post(jsonBody.toRequestBody(JSON_MEDIA_TYPE))
             .build()
 
-        httpClient.newCall(request).execute().use { response ->
-            response.body?.string()
+        httpClient.newCall(request).executeAsync().use { response ->
+            val body = response.body?.readBoundedUtf8().orEmpty()
             if (!response.isSuccessful) {
                 throw IOException(mapKickChatHttpError(response.code))
             }
+            if (body.isNotBlank()) {
+                ensureJsonPayload(body, "Kick Chat API")
+            }
         }
-    }
-
-    private fun mapKickChatHttpError(code: Int): String = when (code) {
-        401 -> "Ошибка авторизации Kick API (401): проверьте OAuth-токен"
-        403 -> "Доступ к отправке сообщений в чат Kick запрещён (403): проверьте права chat:write"
-        429 -> "Слишком частая отправка сообщений в чат Kick (429)"
-        else -> "Не удалось отправить сообщение в чат Kick (HTTP $code)"
     }
 
     private suspend fun fetchCatalogResult(
@@ -354,20 +430,19 @@ class KickProvider(
             .get()
             .build()
 
-        httpClient.newCall(request).execute().use { response ->
-            val body = response.body?.string().orEmpty()
+        httpClient.newCall(request).executeAsync().use { response ->
+            val body = response.body?.readBoundedUtf8().orEmpty()
             if (!response.isSuccessful) {
                 throw IOException("Kick API HTTP ${response.code} for $url")
             }
-            body
+            ensureJsonPayload(body, "Kick API")
         }
     }
 
     companion object {
         const val DEFAULT_BASE_URL = "https://kick.com"
         const val DEFAULT_OFFICIAL_API_BASE_URL = "https://api.kick.com"
-        internal const val USER_AGENT =
-            "Mozilla/5.0 (Linux; Android 14; Android TV) StreamHubTV/1.2.2"
+        internal const val USER_AGENT = AppVersionConstants.USER_AGENT
 
         private const val UTF_8_NAME = "UTF-8"
         private const val MAX_CATALOG_LIMIT = 50
@@ -378,4 +453,11 @@ class KickProvider(
         private val VALID_SLUG_REGEX = Regex("^[a-z0-9_-]{2,50}$")
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     }
+}
+
+private fun mapKickChatHttpError(code: Int): String = when (code) {
+    401 -> "Ошибка авторизации Kick API (401): проверьте OAuth-токен"
+    403 -> "Доступ к отправке сообщений в чат Kick запрещён (403): проверьте права chat:write"
+    429 -> "Слишком частая отправка сообщений в чат Kick (429)"
+    else -> "Не удалось отправить сообщение в чат Kick (HTTP $code)"
 }

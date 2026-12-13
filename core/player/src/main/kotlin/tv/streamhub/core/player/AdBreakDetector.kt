@@ -42,6 +42,7 @@ private val AD_DATERANGE_CLASSES = listOf("twitch-stitched-ad", "stitched-ad", "
 private val IGNORED_DATERANGE_CLASSES = listOf("twitch-ad-quartile", "twitch-trigger")
 private val AD_END_MARKERS = listOf("scte35-in", "twitch-ad-end", "commercial-break-end", "ad-break-end")
 private val AD_SEGMENT_TITLE_MARKERS = listOf("amazon|", "stitched-ad", "commercial", "ad-pod")
+private val AD_SEGMENT_URL_MARKERS = listOf("stitched-ad", "amazon-adsystem", "doubleclick")
 private val DURATION_REGEX = Regex(
     """(?:^|,)[^,]*?(?:PLANNED-)?DURATION=([0-9]+(?:\.[0-9]+)?)""",
     RegexOption.IGNORE_CASE,
@@ -72,7 +73,9 @@ object AdBreakDetector {
         segments: List<PlaylistSegmentWindow>,
     ): List<AdTimeRange> {
         val segmentAdRanges = extractSegmentAdRanges(segments)
-        val liveSegments = segments.filter { it.title.trim().equals("live", ignoreCase = true) }
+        val liveSegments = segments.filter { seg ->
+            seg.title.trim().equals("live", ignoreCase = true) && !hasAdUrlMarker(seg.url)
+        }
         val liveSourceCutoffs = tags.mapNotNull { tag ->
             if (LIVE_SOURCE_REGEX.containsMatchIn(tag)) parseIsoStartDateMs(tag) else null
         }
@@ -125,12 +128,16 @@ object AdBreakDetector {
     }
 }
 
+private fun hasAdUrlMarker(rawUrl: String): Boolean {
+    val lowerUrl = rawUrl.trim().lowercase()
+    return lowerUrl.isNotEmpty() && AD_SEGMENT_URL_MARKERS.any { it in lowerUrl }
+}
+
 private fun extractSegmentAdRanges(segments: List<PlaylistSegmentWindow>): List<AdTimeRange> =
     segments.mapNotNull { seg ->
         val lowerTitle = seg.title.trim().lowercase()
-        val isAd = seg.endPdtMs > seg.startPdtMs &&
-            lowerTitle.isNotEmpty() &&
-            AD_SEGMENT_TITLE_MARKERS.any { it in lowerTitle }
+        val hasTitleMarker = lowerTitle.isNotEmpty() && AD_SEGMENT_TITLE_MARKERS.any { it in lowerTitle }
+        val isAd = seg.endPdtMs > seg.startPdtMs && (hasTitleMarker || hasAdUrlMarker(seg.url))
         if (isAd) AdTimeRange(seg.startPdtMs, seg.endPdtMs) else null
     }
 
@@ -238,5 +245,41 @@ internal class AdBreakHlsPlaylistParserFactory(
             onAdRangesObserved(ranges, endPdtMs)
         }
         playlist
+    }
+}
+
+internal class LiveAdBreakTracker(
+    private val enabled: Boolean,
+) {
+    private val lock = Any()
+
+    @Volatile
+    private var generation: Long = 0L
+
+    @Volatile
+    var observedRanges: List<AdTimeRange> = emptyList()
+        private set
+
+    fun nextGeneration(): Long = synchronized(lock) {
+        generation += 1L
+        observedRanges = emptyList()
+        generation
+    }
+
+    fun onObserved(
+        expectedGeneration: Long,
+        isLivePlayback: Boolean,
+        ranges: List<AdTimeRange>,
+        playlistEndPdtMs: Long,
+    ) {
+        if (!enabled || !isLivePlayback || expectedGeneration != generation) return
+        synchronized(lock) {
+            if (expectedGeneration != generation) return
+            observedRanges = AdBreakDetector.mergeRecentRanges(
+                existing = observedRanges,
+                incoming = ranges,
+                referencePdtMs = playlistEndPdtMs,
+            )
+        }
     }
 }

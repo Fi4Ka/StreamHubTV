@@ -110,30 +110,41 @@ internal object VkVodAndClipExtractor {
     }
 }
 
+private val DIRECT_VOD_TIER_PRIORITY = listOf(
+    "ultra_hd",
+    "quad_hd",
+    "full_hd",
+    "high",
+)
+
 private fun extractPreferredVkMediaUrl(obj: JsonObject): String? {
-    val dataArr = obj.arr("data")
-    val playerUrls = dataArr?.firstNotNullOfOrNull { item ->
-        val itemObj = item as? JsonObject ?: return@firstNotNullOfOrNull null
-        itemObj.arr("sharedPlayerUrls") ?: itemObj.arr("playerUrls")
+    val playerUrls = extractVkPlayerUrlsArray(obj)
+    val chosenFromArray = playerUrls?.let(::pickPreferredVkUrl)
+    return chosenFromArray ?: obj.str("url")?.takeIf { it.startsWith("https://") }
+}
+
+private fun extractVkPlayerUrlsArray(obj: JsonObject): JsonArray? =
+    obj.arr("data")?.firstNotNullOfOrNull { item ->
+        val itemObj = item as? JsonObject
+        itemObj?.arr("sharedPlayerUrls") ?: itemObj?.arr("playerUrls")
     } ?: obj.arr("sharedPlayerUrls") ?: obj.arr("playerUrls")
-    if (playerUrls != null) {
-        val urls = playerUrls.mapNotNull { entry ->
-            val e = entry as? JsonObject ?: return@mapNotNull null
-            val type = e.str("type").orEmpty()
-            val url = e.str("url")?.takeIf { it.startsWith("https://") } ?: return@mapNotNull null
-            type to url
-        }
-        val hls = urls.firstOrNull { (t, u) -> t.contains("hls", ignoreCase = true) || u.contains(".m3u8") }
-        if (hls != null) return hls.second
-        val mp4 = urls.firstOrNull { (t, u) ->
-            t.contains("full_hd", ignoreCase = true) ||
-                t.contains("high", ignoreCase = true) ||
-                u.contains(".mp4")
-        }
-        if (mp4 != null) return mp4.second
-        urls.firstOrNull()?.let { return it.second }
+
+private fun pickPreferredVkUrl(playerUrls: JsonArray): String? {
+    val urls = playerUrls.mapNotNull { entry ->
+        val e = entry as? JsonObject
+        val url = e?.str("url")?.takeIf { it.startsWith("https://") }
+        if (e != null && url != null) e.str("type").orEmpty() to url else null
     }
-    return obj.str("url")?.takeIf { it.startsWith("https://") }
+    val adaptive = urls.firstOrNull { (t, u) ->
+        t.contains("hls", ignoreCase = true) || u.contains(".m3u8", ignoreCase = true)
+    } ?: urls.firstOrNull { (t, u) ->
+        t.contains("dash", ignoreCase = true) || u.contains(".mpd", ignoreCase = true)
+    }
+    val tiered = DIRECT_VOD_TIER_PRIORITY.firstNotNullOfOrNull { tier ->
+        urls.firstOrNull { (t, _) -> t.contains(tier, ignoreCase = true) }
+    }
+    val fallbackMp4 = urls.firstOrNull { (_, u) -> u.contains(".mp4", ignoreCase = true) }
+    return (adaptive ?: tiered ?: fallbackMp4 ?: urls.firstOrNull())?.second
 }
 
 private fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject

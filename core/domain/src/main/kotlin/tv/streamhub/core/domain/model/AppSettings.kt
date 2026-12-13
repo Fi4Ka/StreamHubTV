@@ -28,6 +28,7 @@ enum class DnsOverHttpsMode {
     SYSTEM,
     CLOUDFLARE,
     GOOGLE,
+    QUAD9,
 }
 
 @Serializable
@@ -35,6 +36,7 @@ enum class AdBreakBehavior {
     OFF,
     DIM_10_PERCENT,
     MUTE,
+    DIM_VIDEO_AND_MUTE,
 }
 
 @Serializable
@@ -42,6 +44,42 @@ enum class VideoRenderSurfaceMode {
     AUTO,
     TEXTURE_VIEW,
     SURFACE_VIEW,
+}
+
+@Serializable
+enum class PreferredVideoQuality {
+    AUTO,
+    MAX_AVAILABLE,
+    CAP_2160P,
+    CAP_1440P,
+    CAP_1080P,
+    CAP_720P,
+}
+
+@Serializable
+enum class VideoCodecPreference {
+    AUTO,
+    PREFER_HEVC_AV1,
+    H264_ONLY,
+}
+
+@Serializable
+enum class HlsRelayScope {
+    TWITCH_ONLY,
+    ALL_PLATFORMS,
+}
+
+@Serializable
+enum class ChatPanelPosition {
+    RIGHT,
+    LEFT,
+}
+
+@Serializable
+enum class HomeSortMode {
+    MIX,
+    VIEWERS_DESC,
+    FRESHEST,
 }
 
 @Serializable
@@ -71,4 +109,13 @@ data class AppSettings(
     val spoilerFreeVodMode: Boolean = false,
     val activeProfileId: String = "default",
     val videoRenderSurfaceMode: VideoRenderSurfaceMode = VideoRenderSurfaceMode.AUTO,
+    val preferredVideoQuality: PreferredVideoQuality = PreferredVideoQuality.AUTO,
+    val videoCodecPreference: VideoCodecPreference = VideoCodecPreference.AUTO,
+    val customHlsRelayScope: HlsRelayScope = HlsRelayScope.TWITCH_ONLY,
+    val customHlsRelayEnabled: Boolean = true,
+    val chatPosition: ChatPanelPosition = ChatPanelPosition.RIGHT,
+    val chatWidthDp: Int = 380,
+    val homeSortMode: HomeSortMode = HomeSortMode.MIX,
+    val lastOtaCheckEpochMs: Long = 0L,
+    val recentSearchQueries: List<String> = emptyList(),
 )

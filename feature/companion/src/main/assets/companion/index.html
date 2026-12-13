@@ -548,10 +548,24 @@
 
     <section class="card">
       <h2>Пользовательский HLS Relay / Proxy (BYO)</h2>
-      <p class="hint">Опционально: укажите свой self-hosted HLS-релей (https://.../{channel}.m3u8). Токены авторизации на релей не передаются; при ошибке ТВ автоматически вернётся на прямой поток.</p>
-      <form id="relayForm" class="row">
+      <p class="hint">Опционально: укажите свой self-hosted HLS-релей (https://.../{channel}.m3u8 или LAN http://192.168.x.x/.../{channel}.m3u8). Токены авторизации на релей не передаются; при ошибке ТВ автоматически вернётся на прямой поток.</p>
+      <form id="relayForm" class="col">
         <input id="relayUrlInput" type="text" placeholder="https://my-relay.example/hls/{channel}.m3u8 (пусто = выкл)">
-        <button type="submit" class="secondary">Сохранить</button>
+        <div class="row">
+          <label class="row" style="gap:6px;cursor:pointer;white-space:nowrap;">
+            <input id="relayEnabledCheckbox" type="checkbox" checked>
+            <span>Вкл/Выкл</span>
+          </label>
+          <select id="relayScopeSelect" aria-label="Область действия HLS Relay">
+            <option value="TWITCH_ONLY">Только Twitch</option>
+            <option value="ALL_PLATFORMS">Все площадки</option>
+          </select>
+        </div>
+        <div class="row">
+          <button type="submit" class="secondary">Сохранить</button>
+          <button id="testRelayBtn" type="button" class="secondary">Проверить Relay</button>
+        </div>
+        <p id="relayTestStatus" class="hint" style="display:none;"></p>
       </form>
     </section>
 
@@ -624,6 +638,10 @@
       const importBackupBtn = document.getElementById("importBackupBtn");
       const relayForm = document.getElementById("relayForm");
       const relayUrlInput = document.getElementById("relayUrlInput");
+      const relayEnabledCheckbox = document.getElementById("relayEnabledCheckbox");
+      const relayScopeSelect = document.getElementById("relayScopeSelect");
+      const testRelayBtn = document.getElementById("testRelayBtn");
+      const relayTestStatus = document.getElementById("relayTestStatus");
       const oauthClientsForm = document.getElementById("oauthClientsForm");
       const twitchClientIdInput = document.getElementById("twitchClientIdInput");
       const kickClientIdInput = document.getElementById("kickClientIdInput");
@@ -727,6 +745,12 @@
       function hydrateSettingsInputs(settings) {
         if (!settings) return;
         hydrateInputValue(relayUrlInput, settings.customHlsRelayUrl);
+        if (relayScopeSelect && document.activeElement !== relayScopeSelect) {
+          relayScopeSelect.value = settings.customHlsRelayScope === "ALL_PLATFORMS" ? "ALL_PLATFORMS" : "TWITCH_ONLY";
+        }
+        if (relayEnabledCheckbox && document.activeElement !== relayEnabledCheckbox) {
+          relayEnabledCheckbox.checked = settings.customHlsRelayEnabled !== false;
+        }
         hydrateInputValue(twitchClientIdInput, settings.twitchOAuthClientId);
         hydrateInputValue(kickClientIdInput, settings.kickOAuthClientId);
         hydrateInputValue(vkClientIdInput, settings.vkIdOAuthClientId);
@@ -1477,20 +1501,61 @@
       relayForm.addEventListener("submit", async function (e) {
         e.preventDefault();
         const relayUrl = relayUrlInput.value.trim();
+        const relayScope = relayScopeSelect ? relayScopeSelect.value : "TWITCH_ONLY";
+        const relayEnabled = relayEnabledCheckbox ? Boolean(relayEnabledCheckbox.checked) : true;
         try {
           const res = await apiFetch("/api/settings/relay", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ relayUrl: relayUrl })
+            body: JSON.stringify({
+              relayUrl: relayUrl,
+              scope: relayScope,
+              enabled: relayEnabled
+            })
           });
           const data = await res.json().catch(function () { return {}; });
           if (!res.ok) throw new Error(data.error || "Ошибка сохранения Relay (" + res.status + ")");
-          showToast(data.enabled ? "HLS Relay сохранён" : "HLS Relay отключён", false);
+          showToast(data.enabled ? "HLS Relay сохранён и активен" : "Настройки HLS Relay сохранены (выкл)", false);
           refreshStateAfterMutation();
         } catch (err) {
           showToast(err.message, true);
         }
       });
+
+      if (testRelayBtn) {
+        testRelayBtn.addEventListener("click", async function () {
+          const relayUrl = relayUrlInput.value.trim();
+          if (!relayUrl) {
+            showToast("Введите URL шаблона HLS Relay для проверки", true);
+            return;
+          }
+          testRelayBtn.disabled = true;
+          if (relayTestStatus) {
+            relayTestStatus.style.display = "block";
+            relayTestStatus.textContent = "Проверка соединения с HLS Relay…";
+          }
+          try {
+            const res = await apiFetch("/api/settings/relay/test", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ relayUrl: relayUrl })
+            });
+            const data = await res.json().catch(function () { return {}; });
+            const msg = data.message || data.error || ("HTTP " + res.status);
+            if (relayTestStatus) {
+              relayTestStatus.textContent = (data.ok ? "✓ " : "✖ ") + msg;
+            }
+            showToast(msg, !res.ok || !data.ok);
+          } catch (err) {
+            if (relayTestStatus) {
+              relayTestStatus.textContent = "✖ " + (err.message || "Ошибка проверки Relay");
+            }
+            showToast(err.message || "Ошибка проверки Relay", true);
+          } finally {
+            testRelayBtn.disabled = false;
+          }
+        });
+      }
 
       downloadDiagBtn.addEventListener("click", async function () {
         if (!currentPin) {

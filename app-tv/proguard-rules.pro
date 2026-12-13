@@ -22,11 +22,17 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 
-# Ktor CIO, EmbeddedServer reflection (KTOR-7298) & Coroutines
--keep class io.ktor.** { *; }
+# Ktor CIO, WebSockets, EmbeddedServer (targeted keep rules without full kotlin.reflect)
+-keep class io.ktor.server.cio.** { *; }
+-keep class io.ktor.server.engine.** { *; }
+-keep class io.ktor.server.application.** { *; }
+-keep class io.ktor.server.routing.** { *; }
+-keep class io.ktor.server.websocket.** { *; }
+-keep class io.ktor.websocket.** { *; }
+-keep class io.ktor.util.reflect.** { *; }
 -keep class tv.streamhub.feature.companion.** { *; }
--keep class kotlin.reflect.** { *; }
 -dontwarn io.ktor.**
+-dontwarn com.typesafe.config.**
 -dontwarn kotlinx.coroutines.**
 -keepnames class kotlinx.coroutines.internal.MainDispatcherFactory {}
 -keepnames class kotlinx.coroutines.CoroutineExceptionHandler {}
@@ -49,7 +55,7 @@
 
 # Room
 -keep class * extends androidx.room.RoomDatabase
--keep @androidx.room.Entity class *
+-keep @androidx.room.Entity class * { *; }
 -dontwarn androidx.room.paging.**
 
 # ZXing (QR generation only)

@@ -55,6 +55,7 @@ internal fun OAuthLoginCard(
     savedTwitchUsername: String?,
     savedKickUsername: String? = null,
     savedVkUsername: String? = null,
+    customTwitchClientIdConfigured: Boolean = false,
     callbacks: OAuthLoginCallbacks,
 ) {
     Column(
@@ -94,6 +95,15 @@ internal fun OAuthLoginCard(
             savedTwitchUsername = savedTwitchUsername,
             callbacks = callbacks,
         )
+
+        if (customTwitchClientIdConfigured && !savedTwitchUsername.isNullOrBlank()) {
+            Text(
+                text = "⚠ Используется кастомный Twitch Client-ID: чат и подписки работают, " +
+                    "но видеопоток GQL может открываться анонимно (без статуса Turbo).",
+                color = Color(0xFFFFB74D),
+                fontSize = 12.sp,
+            )
+        }
 
         KickAndVkOAuthStatusRow(
             savedKickUsername = savedKickUsername,

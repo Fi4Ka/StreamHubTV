@@ -1,5 +1,7 @@
 package tv.streamhub.provider.twitch
 
+import java.io.IOException
+import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -15,6 +17,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.WebSocket
+import tv.streamhub.core.domain.model.CategoryPage
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.ChatMessage
 import tv.streamhub.core.domain.model.ClipInfo
@@ -22,13 +25,17 @@ import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.PlatformAuthToken
 import tv.streamhub.core.domain.model.PlaybackSource
 import tv.streamhub.core.domain.model.StreamInfo
+import tv.streamhub.core.domain.model.StreamPage
 import tv.streamhub.core.domain.model.VodChatChunk
 import tv.streamhub.core.domain.model.VodInfo
+import tv.streamhub.core.domain.provider.CatalogBrowseCapableProvider
 import tv.streamhub.core.domain.provider.CatalogFilterCapableProvider
 import tv.streamhub.core.domain.provider.StreamPlatformProvider
+import tv.streamhub.core.network.AppVersionConstants
 import tv.streamhub.core.network.NetworkClientFactory
-import java.io.IOException
-import kotlin.random.Random
+import tv.streamhub.core.network.ensureJsonPayload
+import tv.streamhub.core.network.executeAsync
+import tv.streamhub.core.network.readBoundedUtf8
 
 class TwitchProvider(
     private val httpClient: OkHttpClient = NetworkClientFactory.createOkHttpClient(),
@@ -37,7 +44,13 @@ class TwitchProvider(
     private val usherBaseUrl: String = DEFAULT_USHER_BASE_URL,
     webSocketFactory: WebSocket.Factory = httpClient,
     private val authTokenProvider: suspend () -> PlatformAuthToken? = { null },
-) : StreamPlatformProvider, CatalogFilterCapableProvider {
+    private val supportedCodecsProvider: () -> String = { "h265,h264" },
+) : StreamPlatformProvider, CatalogFilterCapableProvider, CatalogBrowseCapableProvider {
+
+    private data class GqlOAuthResolution(
+        val oauthToken: String?,
+        val hasIncompatibleCustomClientId: Boolean,
+    )
 
     private val chatClient = TwitchIrcChatClient(webSocketFactory = webSocketFactory)
 
@@ -50,12 +63,37 @@ class TwitchProvider(
         limit: Int,
         language: String?,
         category: String?,
-    ): Result<List<StreamInfo>> = runCatching {
+    ): Result<List<StreamInfo>> =
+        getStreamsPage(limit = limit, language = language, category = category, cursor = null)
+            .map { it.streams }
+
+    override suspend fun getTopCategories(
+        limit: Int,
+        cursor: String?,
+    ): Result<CategoryPage> = runCatching {
         val safeLimit = limit.coerceIn(1, MAX_GQL_LIMIT)
         val rawResponse = executeGqlPost(
-            TwitchQueries.buildTopStreamsBody(limit = safeLimit, language = language, category = category),
+            TwitchQueries.buildTopCategoriesBody(limit = safeLimit, cursor = cursor),
         )
-        TwitchParsers.parseTopStreams(rawResponse, defaultLanguage = language.orEmpty())
+        TwitchParsers.parseTopCategories(rawResponse)
+    }.onFailure { if (it is CancellationException) throw it }
+
+    override suspend fun getStreamsPage(
+        limit: Int,
+        language: String?,
+        category: String?,
+        cursor: String?,
+    ): Result<StreamPage> = runCatching {
+        val safeLimit = limit.coerceIn(1, MAX_GQL_LIMIT)
+        val rawResponse = executeGqlPost(
+            TwitchQueries.buildTopStreamsBody(
+                limit = safeLimit,
+                language = language,
+                category = category,
+                cursor = cursor,
+            ),
+        )
+        TwitchParsers.parseStreamsPage(rawResponse, defaultLanguage = language.orEmpty())
     }.onFailure { if (it is CancellationException) throw it }
 
     override suspend fun searchChannels(query: String, limit: Int): Result<List<Channel>> = runCatching {
@@ -92,23 +130,30 @@ class TwitchProvider(
             throw IOException("Не указан логин канала Twitch")
         }
         val requestBody = TwitchQueries.buildPlaybackTokenBody(login)
-        val savedOAuth = resolveGqlCompatibleOAuthToken()
-        val authedToken = savedOAuth?.let { oauth ->
+        val oauthState = resolveGqlOAuthState()
+        val authedToken = oauthState.oauthToken?.let { oauth ->
             runCatching {
                 TwitchParsers.parsePlaybackAccessToken(executeGqlPost(requestBody, oauthToken = oauth))
-            }.getOrNull()
+            }.onFailure { if (it is CancellationException) throw it }.getOrNull()
         }
         val token = authedToken
             ?: TwitchParsers.parsePlaybackAccessToken(executeGqlPost(requestBody))
             ?: throw IOException("Канал ${channel.displayName} сейчас не в эфире или токен потока недоступен")
 
+        val tokenMeta = TwitchParsers.parsePlaybackTokenMeta(token.value)
+        val authStatusNote = TwitchParsers.resolvePlaybackAuthStatusNote(
+            isAuthenticatedToken = authedToken != null,
+            tokenMeta = tokenMeta,
+            hasIncompatibleCustomClientId = oauthState.hasIncompatibleCustomClientId,
+        )
         val masterUrl = TwitchParsers.buildUsherMasterPlaylistUrl(
             login = login,
             token = token,
             randomNonce = Random.nextInt(100_000, 1_000_000),
             usherBaseUrl = usherBaseUrl,
+            supportedCodecs = resolveSupportedCodecs(),
         )
-        listOf(TwitchParsers.buildPlaybackSource(masterUrl))
+        listOf(TwitchParsers.buildPlaybackSource(masterUrl, authStatusNote = authStatusNote))
     }.onFailure { if (it is CancellationException) throw it }
 
     override fun observeChat(channel: Channel): Flow<ChatMessage> =
@@ -135,36 +180,53 @@ class TwitchProvider(
         val vodId = vod.id.trim()
         if (vodId.isEmpty()) throw IOException("Не указан ID записи Twitch")
         val body = TwitchVodAndClipExtractor.buildVodPlaybackTokenBody(vodId)
-        val savedOAuth = resolveGqlCompatibleOAuthToken()
-        val authedSource = savedOAuth?.let { oauth ->
+        val codecs = resolveSupportedCodecs()
+        val oauthState = resolveGqlOAuthState()
+        val authedSource = oauthState.oauthToken?.let { oauth ->
             runCatching {
                 TwitchVodAndClipExtractor.parseVodPlaybackSource(
                     vodId = vodId,
                     rawJson = executeGqlPost(body, oauthToken = oauth),
                     randomNonce = Random.nextInt(100_000, 1_000_000),
                     usherBaseUrl = usherBaseUrl,
+                    supportedCodecs = codecs,
                 )
-            }.getOrNull()
+            }.onFailure { if (it is CancellationException) throw it }.getOrNull()
         }
         val source = authedSource ?: TwitchVodAndClipExtractor.parseVodPlaybackSource(
             vodId = vodId,
             rawJson = executeGqlPost(body),
             randomNonce = Random.nextInt(100_000, 1_000_000),
             usherBaseUrl = usherBaseUrl,
+            supportedCodecs = codecs,
         ) ?: throw IOException("Не удалось получить HLS-поток для записи Twitch #$vodId")
         listOf(source)
     }.onFailure { if (it is CancellationException) throw it }
 
-    private suspend fun resolveGqlCompatibleOAuthToken(): String? {
-        val stored = runCatching { authTokenProvider() }.getOrNull() ?: return null
-        val clientId = stored.clientId.trim()
-        val compatible = clientId.isEmpty() || clientId.equals(PUBLIC_WEB_CLIENT_ID, ignoreCase = true)
-        if (!compatible) return null
-        return stored.token.trim()
+    private fun resolveSupportedCodecs(): String =
+        runCatching { supportedCodecsProvider() }
+            .getOrDefault(TwitchParsers.DEFAULT_SUPPORTED_CODECS)
+            .trim()
+            .ifEmpty { TwitchParsers.DEFAULT_SUPPORTED_CODECS }
+
+    private suspend fun resolveGqlOAuthState(): GqlOAuthResolution {
+        val stored = runCatching { authTokenProvider() }
+            .onFailure { if (it is CancellationException) throw it }
+            .getOrNull()
+            ?: return GqlOAuthResolution(oauthToken = null, hasIncompatibleCustomClientId = false)
+        val cleanToken = stored.token.trim()
             .removePrefix("oauth:")
             .removePrefix("Bearer ")
             .trim()
             .takeIf { it.isNotEmpty() }
+            ?: return GqlOAuthResolution(oauthToken = null, hasIncompatibleCustomClientId = false)
+        val clientId = stored.clientId.trim()
+        val compatible = clientId.isEmpty() || clientId.equals(PUBLIC_WEB_CLIENT_ID, ignoreCase = true)
+        return if (compatible) {
+            GqlOAuthResolution(oauthToken = cleanToken, hasIncompatibleCustomClientId = false)
+        } else {
+            GqlOAuthResolution(oauthToken = null, hasIncompatibleCustomClientId = true)
+        }
     }
 
     override suspend fun fetchVodChatChunk(
@@ -209,12 +271,12 @@ class TwitchProvider(
         }
         val request = requestBuilder.build()
 
-        httpClient.newCall(request).execute().use { response ->
-            val body = response.body?.string().orEmpty()
+        httpClient.newCall(request).executeAsync().use { response ->
+            val body = response.body?.readBoundedUtf8().orEmpty()
             if (!response.isSuccessful) {
                 throw IOException("Twitch GQL HTTP ${response.code}")
             }
-            body
+            ensureJsonPayload(body, "Twitch GQL")
         }
     }
 
@@ -222,8 +284,7 @@ class TwitchProvider(
         const val DEFAULT_GQL_URL = "https://gql.twitch.tv/gql"
         const val DEFAULT_USHER_BASE_URL = "https://usher.ttvnw.net"
         const val PUBLIC_WEB_CLIENT_ID = "kimne78kx3ncx6brgo4mv6wki5h1ko"
-        internal const val USER_AGENT =
-            "Mozilla/5.0 (Linux; Android 14; Android TV) AppleWebKit/537.36 StreamHubTV/1.2.2"
+        internal const val USER_AGENT = AppVersionConstants.USER_AGENT
 
         private const val MAX_GQL_LIMIT = 100
         private const val GQL_BATCH_CHUNK_SIZE = 25

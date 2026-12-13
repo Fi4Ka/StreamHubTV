@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -28,6 +29,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -37,6 +39,8 @@ import androidx.tv.material3.Text
 private const val SPINNER_DURATION_MS = 900
 private const val SHIMMER_DURATION_MS = 1_100
 private const val SPINNER_SWEEP_DEGREES = 105f
+private val SkeletonCardBg = Color(0xFF161B22)
+private val SkeletonPlaceholderColor = Color(0xFF2B3442)
 
 /**
  * Lightweight, low-RAM Canvas loading spinner tuned for 1.5-2 GB Android TV devices.
@@ -104,21 +108,20 @@ internal fun TvLoadingBadge(
 internal fun TvStreamSkeletonCard(
     width: Dp = 300.dp,
     thumbnailHeight: Dp = 156.dp,
-    pulseAlpha: Float,
+    pulseAlphaState: State<Float>,
 ) {
-    val cardBg = Color(0xFF161B22)
-    val shimmerColor = Color(0xFF2B3442).copy(alpha = pulseAlpha)
     Column(
         modifier = Modifier
             .width(width)
             .clip(RoundedCornerShape(12.dp))
-            .background(cardBg),
+            .background(SkeletonCardBg),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(thumbnailHeight)
-                .background(shimmerColor),
+                .graphicsLayer { alpha = pulseAlphaState.value }
+                .background(SkeletonPlaceholderColor),
         )
         Column(
             modifier = Modifier.padding(12.dp),
@@ -129,23 +132,25 @@ internal fun TvStreamSkeletonCard(
                     .fillMaxWidth(0.78f)
                     .height(14.dp)
                     .clip(RoundedCornerShape(4.dp))
-                    .background(shimmerColor),
+                    .graphicsLayer { alpha = pulseAlphaState.value }
+                    .background(SkeletonPlaceholderColor),
             )
             Box(
                 modifier = Modifier
                     .fillMaxWidth(0.45f)
                     .height(11.dp)
                     .clip(RoundedCornerShape(4.dp))
-                    .background(shimmerColor),
+                    .graphicsLayer { alpha = pulseAlphaState.value }
+                    .background(SkeletonPlaceholderColor),
             )
         }
     }
 }
 
 @Composable
-internal fun rememberTvSkeletonPulseAlpha(): Float {
+internal fun rememberTvSkeletonPulseAlphaState(): State<Float> {
     val transition = rememberInfiniteTransition(label = "tv_skeleton_pulse")
-    val alpha by transition.animateFloat(
+    return transition.animateFloat(
         initialValue = 0.35f,
         targetValue = 0.85f,
         animationSpec = infiniteRepeatable(
@@ -154,7 +159,6 @@ internal fun rememberTvSkeletonPulseAlpha(): Float {
         ),
         label = "tv_skeleton_alpha",
     )
-    return alpha
 }
 
 @Composable
@@ -163,7 +167,7 @@ internal fun TvSkeletonCardRow(
     cardWidth: Dp = 300.dp,
     thumbnailHeight: Dp = 156.dp,
 ) {
-    val pulseAlpha = rememberTvSkeletonPulseAlpha()
+    val pulseAlphaState = rememberTvSkeletonPulseAlphaState()
     LazyRow(
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
@@ -172,7 +176,7 @@ internal fun TvSkeletonCardRow(
             TvStreamSkeletonCard(
                 width = cardWidth,
                 thumbnailHeight = thumbnailHeight,
-                pulseAlpha = pulseAlpha,
+                pulseAlphaState = pulseAlphaState,
             )
         }
     }

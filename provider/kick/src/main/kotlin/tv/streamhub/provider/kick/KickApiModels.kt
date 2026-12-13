@@ -36,6 +36,8 @@ internal data class KickCatalogChannelDto(
 internal data class KickCategoryDto(
     val id: Long = 0L,
     val name: String = "",
+    val slug: String = "",
+    val banner: JsonElement? = null,
 )
 
 @Serializable

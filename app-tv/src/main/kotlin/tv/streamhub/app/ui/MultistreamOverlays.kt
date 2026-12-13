@@ -56,6 +56,7 @@ internal fun SecondaryPlayerPane(
     modifier: Modifier = Modifier,
     maxVideoHeightPx: Int = SECONDARY_MAX_VIDEO_HEIGHT_PX,
     audioOnly: Boolean = false,
+    headerAlignEnd: Boolean = false,
     syncDeltaStepNonce: Int = 0,
     pendingSyncDeltaMs: Long = 0L,
     onProgramDateTimeUpdate: (Long?) -> Unit = {},
@@ -119,7 +120,7 @@ internal fun SecondaryPlayerPane(
             secondary = secondary,
             isAudioFocused = isAudioFocused,
             modifier = Modifier
-                .align(Alignment.TopStart)
+                .align(if (headerAlignEnd) Alignment.TopEnd else Alignment.TopStart)
                 .padding(12.dp),
         )
         SecondaryPaneStatusOverlay(

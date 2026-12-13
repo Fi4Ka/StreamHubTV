@@ -174,6 +174,7 @@ internal fun StatsForNerdsOverlay(
     sourceLabel: String,
     autoFrameRateEnabled: Boolean,
     appliedDisplayHz: Float?,
+    authStatusNote: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val afrText = when {
@@ -189,7 +190,7 @@ internal fun StatsForNerdsOverlay(
                 translationX = shift.x.toFloat()
                 translationY = shift.y.toFloat()
             }
-            .width(300.dp)
+            .width(320.dp)
             .background(Color(0xCC0D1117), RoundedCornerShape(10.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -213,6 +214,9 @@ internal fun StatsForNerdsOverlay(
             String.format(Locale.US, "%.1f s", it / 1_000f)
         } ?: "—"
         StatLine("Latency", latencyLabel)
+        if (!authStatusNote.isNullOrBlank()) {
+            StatLine("Auth", authStatusNote.take(36))
+        }
     }
 }
 

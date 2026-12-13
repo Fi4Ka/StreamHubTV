@@ -1,5 +1,12 @@
 package tv.streamhub.core.emotes
 
+import java.io.File
+import java.io.IOException
+import java.net.URLEncoder
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -14,12 +21,10 @@ import okhttp3.Request
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.Emote
 import tv.streamhub.core.domain.model.Platform
+import tv.streamhub.core.network.AppVersionConstants
 import tv.streamhub.core.network.NetworkClientFactory
-import java.io.File
-import java.io.IOException
-import java.net.URLEncoder
-import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
+import tv.streamhub.core.network.executeAsync
+import tv.streamhub.core.network.readBoundedUtf8
 
 /**
  * Production [EmoteRegistry] resolving 7TV v3, BetterTTV v3, and FrankerFaceZ v1 emotes
@@ -38,8 +43,10 @@ class DefaultEmoteRegistry(
 ) : EmoteRegistry {
 
     private val globalEmotes = ConcurrentHashMap<String, Emote>()
+
     @Volatile
     private var channelEmotes: Map<String, Emote> = emptyMap()
+    private val channelLoadGeneration = AtomicLong(0L)
     private val mutableRevision = MutableStateFlow(0)
 
     override val revision: StateFlow<Int> = mutableRevision.asStateFlow()
@@ -107,12 +114,14 @@ class DefaultEmoteRegistry(
         externalUserId: String?,
         slug: String,
     ) {
-        val hadPrevious = channelEmotes.isNotEmpty()
+        val generation = channelLoadGeneration.incrementAndGet()
         val merged = when (platform) {
             Platform.TWITCH -> fetchTwitchChannelEmotes(externalUserId, slug)
             Platform.KICK -> fetchKickChannelEmotes(externalUserId)
             Platform.VK_VIDEO -> emptyMap()
         }
+        if (channelLoadGeneration.get() != generation) return
+        val hadPrevious = channelEmotes.isNotEmpty()
         channelEmotes = merged
         if (hadPrevious || merged.isNotEmpty()) {
             mutableRevision.update { it + 1 }
@@ -214,25 +223,27 @@ class DefaultEmoteRegistry(
     ): List<Emote> = withContext(ioDispatcher) {
         val cacheFile = resolveCacheFile(cacheFileName)
         val freshCachedJson = readFreshCache(cacheFile)
-        if (freshCachedJson != null) {
-            val cachedParsed = runCatching { parser(freshCachedJson) }.getOrNull()
-            if (!cachedParsed.isNullOrEmpty()) {
-                return@withContext cachedParsed
-            }
+        val cachedParsed = freshCachedJson?.let { raw ->
+            runCatching { parser(raw) }.rethrowCancellation().getOrNull()
+        }
+        if (!cachedParsed.isNullOrEmpty()) {
+            return@withContext cachedParsed
         }
 
-        val networkJson = runCatching { executeGet(url) }.getOrNull()
-        if (!networkJson.isNullOrBlank()) {
-            val parsed = runCatching { parser(networkJson) }.getOrNull()
-            if (parsed != null) {
-                writeCacheSafe(cacheFile, networkJson)
-                return@withContext parsed
-            }
+        val networkJson = runCatching { executeGet(url) }.rethrowCancellation().getOrNull()
+        val parsedNetwork = networkJson?.takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { parser(raw) }.rethrowCancellation().getOrNull()
+        }
+        if (parsedNetwork != null) {
+            writeCacheSafe(cacheFile, networkJson)
+            return@withContext parsedNetwork
         }
 
         val staleJson = readStaleCache(cacheFile)
         if (staleJson != null) {
-            return@withContext runCatching { parser(staleJson) }.getOrDefault(emptyList())
+            return@withContext runCatching { parser(staleJson) }
+                .rethrowCancellation()
+                .getOrDefault(emptyList())
         }
         emptyList()
     }
@@ -244,7 +255,7 @@ class DefaultEmoteRegistry(
         runCatching {
             val raw = executeGet(url)
             parser(raw)
-        }.getOrDefault(emptyList())
+        }.rethrowCancellation().getOrDefault(emptyList())
     }
 
     private fun resolveCacheFile(fileName: String): File? =
@@ -254,12 +265,18 @@ class DefaultEmoteRegistry(
         if (file == null || !file.isFile) return null
         val ageMs = clockMs() - file.lastModified()
         if (ageMs < 0L || ageMs > CACHE_TTL_MS) return null
-        return runCatching { file.readText() }.getOrNull()?.takeIf { it.isNotBlank() }
+        return runCatching { file.readText() }
+            .rethrowCancellation()
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
     }
 
     private fun readStaleCache(file: File?): String? {
         if (file == null || !file.isFile) return null
-        return runCatching { file.readText() }.getOrNull()?.takeIf { it.isNotBlank() }
+        return runCatching { file.readText() }
+            .rethrowCancellation()
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
     }
 
     private fun writeCacheSafe(file: File?, content: String) {
@@ -268,33 +285,34 @@ class DefaultEmoteRegistry(
             file.parentFile?.mkdirs()
             file.writeText(content)
             file.setLastModified(clockMs())
-        }
+        }.rethrowCancellation()
     }
 
-    private fun executeGet(url: String): String {
+    private suspend fun executeGet(url: String): String {
         val request = Request.Builder()
             .url(url)
             .header("Accept", "application/json")
-            .header("User-Agent", USER_AGENT)
+            .header("User-Agent", AppVersionConstants.USER_AGENT)
             .get()
             .build()
 
-        httpClient.newCall(request).execute().use { response ->
-            val body = response.body?.string().orEmpty()
+        return httpClient.newCall(request).executeAsync().use { response ->
             if (!response.isSuccessful) {
                 throw IOException("Emote API HTTP ${response.code} for $url")
             }
-            return body
+            response.body?.readBoundedUtf8(MAX_EMOTE_PAYLOAD_BYTES).orEmpty()
         }
     }
 
     companion object {
         const val CACHE_TTL_MS: Long = 6L * 60L * 60L * 1000L
+        const val MAX_EMOTE_PAYLOAD_BYTES: Int = 2 * 1024 * 1024
         private const val CACHE_SUBDIR = "emotes"
         const val DEFAULT_SEVENTV_BASE_URL = "https://7tv.io/v3"
         const val DEFAULT_BTTV_BASE_URL = "https://api.betterttv.net/3"
         const val DEFAULT_FFZ_BASE_URL = "https://api.frankerfacez.com/v1"
-        private const val USER_AGENT =
-            "Mozilla/5.0 (Linux; Android 14; Android TV) AppleWebKit/537.36 StreamHubTV/1.2.3"
     }
 }
+
+private fun <T> Result<T>.rethrowCancellation(): Result<T> =
+    onFailure { if (it is CancellationException) throw it }

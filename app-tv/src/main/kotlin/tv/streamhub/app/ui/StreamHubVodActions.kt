@@ -40,6 +40,7 @@ fun StreamHubViewModel.openChannelProfile(channel: Channel) {
         }
         val vods = vodsRes.getOrDefault(emptyList())
         val clips = clipsRes.getOrDefault(emptyList())
+        val progressMap = loadVodProgressMap(vods)
         val err = if (vods.isEmpty() && clips.isEmpty()) {
             vodsRes.exceptionOrNull()?.localizedMessage ?: clipsRes.exceptionOrNull()?.localizedMessage
         } else {
@@ -50,20 +51,44 @@ fun StreamHubViewModel.openChannelProfile(channel: Channel) {
             isLoading = false,
             vods = vods,
             clips = clips,
+            vodProgressByKey = progressMap,
             errorMessage = err,
         )
+    }
+}
+
+private suspend fun StreamHubViewModel.loadVodProgressMap(
+    vods: List<VodInfo>,
+): Map<String, VodProgressEntry> {
+    val repo = vodProgressRepository ?: return emptyMap()
+    if (vods.isEmpty()) return emptyMap()
+    return withContext(Dispatchers.IO) {
+        val map = LinkedHashMap<String, VodProgressEntry>(vods.size)
+        vods.forEach { vod ->
+            runCatching { repo.getProgress(vod.compositeKey) }.getOrNull()?.let { entry ->
+                if (entry.positionMs > 0L && entry.durationMs > 0L) {
+                    map[vod.compositeKey] = entry
+                }
+            }
+        }
+        map
     }
 }
 
 fun StreamHubViewModel.closeChannelProfile() {
     vodProfileJob?.cancel()
     vodProfileJob = null
+    returnChannelProfile = null
     mutableChannelProfile.value = null
 }
 
 fun StreamHubViewModel.openVod(vod: VodInfo) {
-    closeChannelProfile()
+    val savedProfile = mutableChannelProfile.value
+    vodProfileJob?.cancel()
+    vodProfileJob = null
+    mutableChannelProfile.value = null
     closePlayer()
+    returnChannelProfile = savedProfile
     diagnostics?.record("Open VOD: ${vod.platform.shortBadge}/${vod.id}")
     activePlayback.value = ActivePlaybackState(
         channel = vod.channel,
@@ -83,7 +108,8 @@ fun StreamHubViewModel.openVod(vod: VodInfo) {
     }
     lastSavedVodPosMs = 0L
     lastVodHeatmapBufferVersion = -1L
-    viewModelScope.launch {
+    emoteLoadJob?.cancel()
+    emoteLoadJob = viewModelScope.launch {
         runCatching { emoteRegistry.loadChannelEmotes(vod.channel) }
     }
     resolveSourcesJob = viewModelScope.launch {
@@ -131,8 +157,12 @@ fun StreamHubViewModel.openClip(clip: ClipInfo) {
         showTransientPlayerToast("Видеопоток клипа недоступен")
         return
     }
-    closeChannelProfile()
+    val savedProfile = mutableChannelProfile.value
+    vodProfileJob?.cancel()
+    vodProfileJob = null
+    mutableChannelProfile.value = null
     closePlayer()
+    returnChannelProfile = savedProfile
     diagnostics?.record("Open Clip: ${clip.platform.shortBadge}/${clip.id}")
     val protocol = when {
         url.contains(".m3u8", ignoreCase = true) -> StreamProtocol.HLS

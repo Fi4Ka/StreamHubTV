@@ -55,6 +55,62 @@ class VodChatReplayEngineTest {
     }
 
     @Test
+    fun `empty chunk with non-null nextCursor continues prefetching instead of stopping`() = runTest {
+        val requestedCursors = mutableListOf<String?>()
+        val engine = VodChatReplayEngine(maxVisibleMessages = 10) { _, cursor ->
+            requestedCursors += cursor
+            when (cursor) {
+                null -> Result.success(VodChatChunk(messages = emptyList(), nextCursor = "cursor_2"))
+                "cursor_2" -> Result.success(
+                    VodChatChunk(
+                        messages = listOf(vodMsg(20L, "m_c2", "after quiet window")),
+                        nextCursor = null,
+                    ),
+                )
+                else -> Result.success(VodChatChunk(emptyList(), nextCursor = null))
+            }
+        }
+
+        val at10s = engine.syncToPositionMs(10_000L)
+        assertEquals(emptyList<String>(), at10s.map { it.text })
+
+        val at25s = engine.syncToPositionMs(25_000L)
+        assertEquals(listOf("after quiet window"), at25s.map { it.text })
+        assertEquals(listOf(null, "cursor_2"), requestedCursors)
+    }
+
+    @Test
+    fun `fetch error applies 4 second retry backoff before retrying`() = runTest {
+        var nowMs = 10_000L
+        var calls = 0
+        val engine = VodChatReplayEngine(
+            maxVisibleMessages = 10,
+            clockMs = { nowMs },
+        ) { offset, _ ->
+            calls += 1
+            if (calls == 1) {
+                Result.failure(RuntimeException("Transient network error"))
+            } else {
+                Result.success(VodChatChunk(listOf(vodMsg(offset, "m_ok", "recovered")), nextCursor = null))
+            }
+        }
+
+        // First call fails -> enters backoff
+        assertEquals(emptyList<String>(), engine.syncToPositionMs(5_000L).map { it.text })
+        assertEquals(1, calls)
+
+        // 2 seconds later -> still in 4s backoff, must not retry yet
+        nowMs += 2_000L
+        assertEquals(emptyList<String>(), engine.syncToPositionMs(7_000L).map { it.text })
+        assertEquals(1, calls)
+
+        // After 4s backoff -> retries and succeeds
+        nowMs += 2_500L
+        assertEquals(listOf("recovered"), engine.syncToPositionMs(9_000L).map { it.text })
+        assertEquals(2, calls)
+    }
+
+    @Test
     fun `formatDurationClock formats minutes and hours cleanly`() {
         assertEquals("00:45", formatDurationClock(45L))
         assertEquals("12:05", formatDurationClock(725L))

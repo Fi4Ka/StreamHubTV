@@ -18,7 +18,11 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.PlatformAuthToken
+import tv.streamhub.core.network.AppVersionConstants
 import tv.streamhub.core.network.NetworkClientFactory
+import tv.streamhub.core.network.ensureJsonPayload
+import tv.streamhub.core.network.executeAsync
+import tv.streamhub.core.network.readBoundedUtf8
 
 data class KickAuthUserInfo(
     val userId: String,
@@ -77,6 +81,7 @@ class KickOAuthClient(
             val req = Request.Builder()
                 .url("${oauthBaseUrl.trimEnd('/')}/oauth/token")
                 .header("Accept", "application/json")
+                .header("User-Agent", AppVersionConstants.USER_AGENT)
                 .post(formBuilder.build())
                 .build()
             val body = executeForBody(req, "Kick OAuth token exchange")
@@ -106,6 +111,7 @@ class KickOAuthClient(
             val req = Request.Builder()
                 .url("${oauthBaseUrl.trimEnd('/')}/oauth/token")
                 .header("Accept", "application/json")
+                .header("User-Agent", AppVersionConstants.USER_AGENT)
                 .post(formBuilder.build())
                 .build()
             val body = executeForBody(req, "Kick OAuth token refresh")
@@ -121,6 +127,7 @@ class KickOAuthClient(
                 .url("${apiBaseUrl.trimEnd('/')}/public/v1/users")
                 .header("Accept", "application/json")
                 .header("Authorization", "Bearer $clean")
+                .header("User-Agent", AppVersionConstants.USER_AGENT)
                 .get()
                 .build()
             val body = executeForBody(req, "Kick user profile")
@@ -129,13 +136,13 @@ class KickOAuthClient(
         }
     }.onFailure { if (it is CancellationException) throw it }
 
-    private fun executeForBody(request: Request, label: String): String =
-        httpClient.newCall(request).execute().use { res ->
-            val body = res.body?.string().orEmpty()
+    private suspend fun executeForBody(request: Request, label: String): String =
+        httpClient.newCall(request).executeAsync().use { res ->
+            val body = res.body?.readBoundedUtf8().orEmpty()
             if (!res.isSuccessful) {
                 throw IOException("$label HTTP ${res.code}")
             }
-            body
+            ensureJsonPayload(body, label)
         }
 
     companion object {

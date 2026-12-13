@@ -2,12 +2,14 @@ package tv.streamhub.core.domain.provider
 
 import kotlinx.coroutines.flow.Flow
 import tv.streamhub.core.domain.model.Channel
+import tv.streamhub.core.domain.model.CategoryPage
 import tv.streamhub.core.domain.model.ChatMessage
 import tv.streamhub.core.domain.model.ClipInfo
 import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.PlatformAuthToken
 import tv.streamhub.core.domain.model.PlaybackSource
 import tv.streamhub.core.domain.model.StreamInfo
+import tv.streamhub.core.domain.model.StreamPage
 import tv.streamhub.core.domain.model.VodChatChunk
 import tv.streamhub.core.domain.model.VodInfo
 
@@ -69,4 +71,22 @@ interface CatalogFilterCapableProvider {
         language: String? = null,
         category: String? = null,
     ): Result<List<StreamInfo>>
+}
+
+/**
+ * Optional provider capability for remote-friendly category catalog browsing and cursor-based
+ * stream pagination without requiring text search.
+ */
+interface CatalogBrowseCapableProvider {
+    suspend fun getTopCategories(
+        limit: Int = 25,
+        cursor: String? = null,
+    ): Result<CategoryPage>
+
+    suspend fun getStreamsPage(
+        limit: Int = 30,
+        language: String? = null,
+        category: String? = null,
+        cursor: String? = null,
+    ): Result<StreamPage>
 }

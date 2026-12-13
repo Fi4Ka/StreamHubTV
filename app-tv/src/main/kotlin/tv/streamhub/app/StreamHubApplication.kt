@@ -13,6 +13,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import okhttp3.Cache
 import okhttp3.OkHttpClient
 import tv.streamhub.app.system.AppDiagnosticsCollector
 import tv.streamhub.app.system.GitHubReleaseUpdater
@@ -29,8 +30,10 @@ import tv.streamhub.core.domain.repository.VodProgressRepository
 import tv.streamhub.core.domain.repository.WatchHistoryRepository
 import tv.streamhub.core.emotes.DefaultEmoteRegistry
 import tv.streamhub.core.emotes.EmoteRegistry
+import tv.streamhub.core.network.AppVersionConstants
 import tv.streamhub.core.network.DynamicDohDns
 import tv.streamhub.core.network.NetworkClientFactory
+import tv.streamhub.core.player.DeviceCodecCapabilities
 import tv.streamhub.core.storage.StreamHubStorage
 import tv.streamhub.feature.companion.CompanionEmoteOption
 import tv.streamhub.feature.companion.CompanionPkceBridge
@@ -45,6 +48,7 @@ import tv.streamhub.provider.vkvideo.VkVideoLiveProvider
 
 private const val COIL_MEMORY_CACHE_PERCENT = 0.10
 private const val COIL_DISK_CACHE_BYTES = 32L * 1024L * 1024L
+private const val OKHTTP_DISK_CACHE_BYTES = 12L * 1024L * 1024L
 
 class AppContainer(application: Application) {
     private val storage: StreamHubStorage = StreamHubStorage(application)
@@ -52,6 +56,17 @@ class AppContainer(application: Application) {
     val dynamicDohDns: DynamicDohDns = DynamicDohDns()
 
     val sharedHttpClient: OkHttpClient = NetworkClientFactory.createOkHttpClient(dns = dynamicDohDns)
+        .newBuilder()
+        .cache(Cache(application.cacheDir.resolve("okhttp_cache"), OKHTTP_DISK_CACHE_BYTES))
+        .build()
+
+    val deviceCodecCapabilities: DeviceCodecCapabilities by lazy {
+        DeviceCodecCapabilities.detect()
+    }
+
+    @Volatile
+    private var videoCodecPreference: tv.streamhub.core.domain.model.VideoCodecPreference =
+        tv.streamhub.core.domain.model.VideoCodecPreference.AUTO
 
     val favoritesRepository: FavoritesRepository = storage.favoritesRepository
 
@@ -69,7 +84,7 @@ class AppContainer(application: Application) {
 
     private val currentVersionName: String = runCatching {
         application.packageManager.getPackageInfo(application.packageName, 0).versionName
-    }.getOrNull() ?: "1.2.4"
+    }.getOrNull() ?: AppVersionConstants.APP_VERSION
 
     private val companionIndexHtml: String by lazy {
         application.assets.open("companion/index.html").bufferedReader().use { it.readText() }
@@ -107,6 +122,9 @@ class AppContainer(application: Application) {
         TwitchProvider(
             httpClient = sharedHttpClient,
             authTokenProvider = { authTokenRefresher.getFreshToken(Platform.TWITCH) },
+            supportedCodecsProvider = {
+                deviceCodecCapabilities.resolveTwitchSupportedCodecs(videoCodecPreference)
+            },
         ),
         KickProvider(httpClient = sharedHttpClient),
     )
@@ -143,6 +161,14 @@ class AppContainer(application: Application) {
                 .collect { profileId ->
                     storage.setActiveProfileId(profileId)
                     diagnostics.record("Active family profile: $profileId")
+                }
+        }
+        appScope.launch {
+            settingsRepository.observeSettings()
+                .map { it.videoCodecPreference }
+                .distinctUntilChanged()
+                .collect { pref ->
+                    videoCodecPreference = pref
                 }
         }
         appScope.launch {
@@ -229,20 +255,27 @@ class StreamHubApplication : Application(), ImageLoaderFactory {
         container = AppContainer(this)
     }
 
-    override fun onTrimMemory(level: Int) {
-        super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN && ::container.isInitialized) {
+    fun clearAllImageCaches() {
+        if (::container.isInitialized) {
             container.chatEmoteImageLoaders.clearMemoryCache()
             Coil.imageLoader(this).memoryCache?.clear()
         }
     }
 
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        val shouldClearCaches = level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+        if (shouldClearCaches) {
+            clearAllImageCaches()
+        }
+    }
+
     override fun onLowMemory() {
         super.onLowMemory()
-        if (::container.isInitialized) {
-            container.chatEmoteImageLoaders.clearMemoryCache()
-            Coil.imageLoader(this).memoryCache?.clear()
-        }
+        clearAllImageCaches()
     }
 
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)

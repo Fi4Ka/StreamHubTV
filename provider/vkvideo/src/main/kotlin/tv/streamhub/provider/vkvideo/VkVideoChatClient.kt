@@ -1,9 +1,14 @@
 package tv.streamhub.provider.vkvideo
 
+import java.io.IOException
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel as CoroutineChannel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -20,11 +25,11 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.ChatMessage
+import tv.streamhub.core.network.AppVersionConstants
 import tv.streamhub.core.network.NetworkClientFactory
-import java.io.IOException
-import java.net.URLEncoder
-import java.nio.charset.StandardCharsets
-import java.util.concurrent.atomic.AtomicBoolean
+import tv.streamhub.core.network.ensureJsonPayload
+import tv.streamhub.core.network.executeAsync
+import tv.streamhub.core.network.readBoundedUtf8
 
 internal class VkVideoChatClient(
     private val httpClient: OkHttpClient = NetworkClientFactory.createOkHttpClient(),
@@ -35,6 +40,7 @@ internal class VkVideoChatClient(
     private val reconnectDelaysMs: List<Long> = DEFAULT_RECONNECT_DELAYS_MS,
     private val pollIntervalMs: Long = DEFAULT_POLL_INTERVAL_MS,
     private val minHealthySessionMs: Long = DEFAULT_MIN_HEALTHY_SESSION_MS,
+    private val handshakeTimeoutMs: Long = DEFAULT_HANDSHAKE_TIMEOUT_MS,
 ) {
 
     fun observeChat(channel: Channel): Flow<ChatMessage> = channelFlow {
@@ -134,7 +140,10 @@ internal class VkVideoChatClient(
         seenIds: BoundedIdSet,
         onChatMessage: suspend (ChatMessage) -> Unit,
     ): Boolean = coroutineScope {
-        val incomingFrames = CoroutineChannel<String>(capacity = WS_BUFFER_CAPACITY)
+        val incomingFrames = CoroutineChannel<String>(
+            capacity = WS_BUFFER_CAPACITY,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
         val connectConfirmed = AtomicBoolean(false)
         val subscribeConfirmed = AtomicBoolean(false)
         val livedLongEnough = AtomicBoolean(minHealthySessionMs <= 0L)
@@ -156,6 +165,16 @@ internal class VkVideoChatClient(
         )
 
         val webSocket = webSocketFactory.newWebSocket(request, listener)
+        val handshakeWatchdogJob = launch {
+            if (handshakeTimeoutMs > 0L) {
+                delay(handshakeTimeoutMs)
+                if ((!connectConfirmed.get() || !subscribeConfirmed.get()) && !closedSignal.isCompleted) {
+                    runCatching { webSocket.cancel() }
+                    incomingFrames.close()
+                    closedSignal.complete(Unit)
+                }
+            }
+        }
         val healthTimerJob = launch {
             if (minHealthySessionMs > 0L) {
                 delay(minHealthySessionMs)
@@ -168,9 +187,14 @@ internal class VkVideoChatClient(
             drainIncomingFrames(incomingFrames, channelId, seenIds, onChatMessage)
             closedSignal.await()
         } finally {
+            handshakeWatchdogJob.cancel()
             healthTimerJob.cancel()
             incomingFrames.close()
-            runCatching { webSocket.close(NORMAL_CLOSURE_CODE, "Chat observer closed") }
+            if (!currentCoroutineContext().isActive) {
+                runCatching { webSocket.cancel() }
+            } else {
+                runCatching { webSocket.close(NORMAL_CLOSURE_CODE, "Chat observer closed") }
+            }
         }
         connectConfirmed.get() && subscribeConfirmed.get() && livedLongEnough.get()
     }
@@ -268,11 +292,12 @@ internal class VkVideoChatClient(
                 .get()
                 .build()
 
-            httpClient.newCall(request).execute().use { response ->
+            httpClient.newCall(request).executeAsync().use { response ->
+                val body = response.body?.readBoundedUtf8().orEmpty()
                 if (!response.isSuccessful) {
                     throw IOException("HTTP ${response.code} for $url")
                 }
-                response.body?.string()
+                ensureJsonPayload(body, "VK Видео Live Chat")
             }
         } catch (ce: CancellationException) {
             throw ce
@@ -300,6 +325,7 @@ internal class VkVideoChatClient(
         val DEFAULT_RECONNECT_DELAYS_MS: List<Long> = listOf(2_000L, 5_000L, 10_000L)
         const val DEFAULT_POLL_INTERVAL_MS: Long = 4_000L
         const val DEFAULT_MIN_HEALTHY_SESSION_MS: Long = 15_000L
+        const val DEFAULT_HANDSHAKE_TIMEOUT_MS: Long = 10_000L
 
         private const val INITIAL_HISTORY_LIMIT = 25
         private const val POLL_HISTORY_LIMIT = 15
@@ -309,7 +335,6 @@ internal class VkVideoChatClient(
         private const val NORMAL_CLOSURE_CODE = 1000
         private const val FALLBACK_RECONNECT_MS = 2_000L
         private const val ORIGIN_HEADER = "https://live.vkvideo.ru"
-        private const val USER_AGENT =
-            "Mozilla/5.0 (Linux; Android 14; Android TV) AppleWebKit/537.36 StreamHubTV/1.2.3"
+        private const val USER_AGENT = AppVersionConstants.USER_AGENT
     }
 }

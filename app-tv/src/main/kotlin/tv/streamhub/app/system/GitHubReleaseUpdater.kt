@@ -20,6 +20,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import tv.streamhub.core.network.AppVersionConstants
 import tv.streamhub.core.network.NetworkClientFactory
 
 data class OtaReleaseInfo(
@@ -201,7 +202,7 @@ class GitHubReleaseUpdater(
     ): String {
         val request = Request.Builder()
             .url(url)
-            .header("User-Agent", UPDATER_USER_AGENT)
+            .header("User-Agent", AppVersionConstants.USER_AGENT)
             .get()
             .build()
 
@@ -283,7 +284,7 @@ class GitHubReleaseUpdater(
         val request = Request.Builder()
             .url(url)
             .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", UPDATER_USER_AGENT)
+            .header("User-Agent", AppVersionConstants.USER_AGENT)
             .get()
             .build()
 
@@ -302,6 +303,16 @@ class GitHubReleaseUpdater(
         else -> "Ошибка проверки обновлений (HTTP $code)"
     }
 
+    fun cleanupStaleApkFiles() {
+        val otaDir = File(cacheDir, OTA_SUBDIR)
+        if (!otaDir.isDirectory) return
+        otaDir.listFiles().orEmpty().forEach { file ->
+            if (file.isFile && (file.name.endsWith(".apk") || file.name.endsWith(".part"))) {
+                runCatching { file.delete() }
+            }
+        }
+    }
+
     companion object {
         const val DEFAULT_LATEST_RELEASE_API_URL =
             "https://api.github.com/repos/Fi4Ka/StreamHubTV/releases/latest"
@@ -310,7 +321,6 @@ class GitHubReleaseUpdater(
         private const val OTA_APK_FILENAME = "streamhub-update.apk"
         private const val DOWNLOAD_CHUNK_BYTES = 16 * 1024
         private const val MAX_RELEASE_NOTES_CHARS = 240
-        private const val UPDATER_USER_AGENT = "StreamHubTV-Updater/1.2.2"
 
         fun verifyApkSignatureMatchesApp(context: Context, apkFile: File): Boolean {
             if (!apkFile.isFile) return false
@@ -330,7 +340,12 @@ class GitHubReleaseUpdater(
                     Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                     Uri.parse("package:${context.packageName}"),
                 ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-                context.startActivity(permIntent)
+                runCatching { context.startActivity(permIntent) }.onFailure {
+                    throw IllegalStateException(
+                        "Разрешите установку из неизвестных источников в настройках ТВ " +
+                            "или установите APK вручную: ${apkFile.absolutePath}",
+                    )
+                }
                 return@runCatching
             }
             val uri = FileProvider.getUriForFile(
@@ -343,7 +358,11 @@ class GitHubReleaseUpdater(
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(intent)
+            runCatching { context.startActivity(intent) }.onFailure {
+                throw IllegalStateException(
+                    "Системный установщик ТВ недоступен — файл сохранён: ${apkFile.absolutePath}",
+                )
+            }
         }
 
         @Suppress("DEPRECATION")

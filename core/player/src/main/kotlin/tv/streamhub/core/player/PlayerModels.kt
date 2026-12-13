@@ -1,5 +1,8 @@
 package tv.streamhub.core.player
 
+import androidx.media3.common.Player
+import tv.streamhub.core.domain.model.PlaybackSource
+
 data class VideoQualityOption(
     val id: String,
     val label: String,
@@ -8,6 +11,8 @@ data class VideoQualityOption(
     val bitrateKbps: Int? = null,
     val groupIndex: Int? = null,
     val trackIndex: Int? = null,
+    val codecLabel: String? = null,
+    val exceedsCapabilities: Boolean = false,
 ) {
     companion object {
         const val AUTO_ID = "auto"
@@ -62,7 +67,12 @@ data class PlayerUiState(
     val adBreakRemainingSec: Int = 0,
     val errorMessage: String? = null,
     val activeSourceLabel: String = "",
+    val availableSources: List<PlaybackSource> = emptyList(),
+    val activeSourceIndex: Int = 0,
     val qualities: List<VideoQualityOption> = listOf(VideoQualityOption.Auto),
     val selectedQualityId: String = VideoQualityOption.AUTO_ID,
+    val playbackSpeed: Float = 1f,
+    val playbackState: Int = Player.STATE_IDLE,
+    val reconnectAttempt: Int = 0,
     val stats: PlayerStatsSnapshot = PlayerStatsSnapshot(),
 )

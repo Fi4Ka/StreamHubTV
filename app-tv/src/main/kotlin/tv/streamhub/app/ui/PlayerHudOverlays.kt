@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,13 +31,14 @@ import androidx.tv.material3.Button
 import androidx.tv.material3.Text
 import tv.streamhub.core.domain.model.ChatDisplayMode
 import tv.streamhub.core.domain.model.PlaybackContentKind
-import tv.streamhub.core.player.PlayerUiState
 import tv.streamhub.core.player.StreamPlayerController
+import tv.streamhub.core.player.setPlaybackSpeed
 import tv.streamhub.core.player.toggleAudioOnly
 
 private const val CO_STREAM_SYNC_STEP_MS = 1_000L
 private const val VOD_SEEK_SHORT_MS = 10_000L
 private const val VOD_SEEK_LONG_MS = 60_000L
+private val VOD_PLAYBACK_SPEEDS = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
 
 @Composable
 internal fun PlayerHudButtonsRow(
@@ -48,11 +50,11 @@ internal fun PlayerHudButtonsRow(
     onHideControls: () -> Unit,
 ) {
     val playerState = model.playerState
-    val activeQualityLabel = playerState.qualities
-        .firstOrNull { it.id == playerState.selectedQualityId }?.label ?: "Авто"
+    val qualityButtonLabel = formatHudQualityButtonLabel(playerState)
     val chatModeLabel = mapChatDisplayModeLabel(model.chatDisplayMode)
     val listState = rememberLazyListState()
     var prevSubBar by remember { mutableStateOf(model.activeSubBar) }
+    var prevHadSecondary by remember { mutableStateOf(model.secondaryPlayback != null) }
 
     LaunchedEffect(model.activeSubBar) {
         if (prevSubBar != PlayerSubBar.NONE && model.activeSubBar == PlayerSubBar.NONE) {
@@ -61,16 +63,20 @@ internal fun PlayerHudButtonsRow(
         }
         prevSubBar = model.activeSubBar
     }
+    LaunchedEffect(model.secondaryPlayback) {
+        if (prevHadSecondary && model.secondaryPlayback == null && model.controlsVisible) {
+            listState.scrollToItem(0)
+            runCatching { primaryControlFocus.requestFocus() }
+        }
+        prevHadSecondary = model.secondaryPlayback != null
+    }
     LazyRow(
         state = listState,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(end = 24.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        model.activeRaidAlert?.let { raid ->
-            item(key = "hud_raid", contentType = "hud_btn") {
-                Button(onClick = callbacks.onAcceptRaidAlert) { Text(text = "🚀 В рейд: ${raid.targetDisplayName}") }
-            }
-        }
+        leadingPriorityHudItems(model = model, callbacks = callbacks)
         item(key = "hud_play", contentType = "hud_btn") {
             Button(onClick = controller::togglePlayPause, modifier = Modifier.focusRequester(primaryControlFocus)) {
                 Text(text = if (playerState.isPlaying) "Пауза" else "Смотреть")
@@ -78,11 +84,7 @@ internal fun PlayerHudButtonsRow(
         }
         val isArchive = model.playback.contentKind != PlaybackContentKind.LIVE
         if (isArchive) {
-            vodSeekHudItems(
-                model = model,
-                controller = controller,
-                callbacks = callbacks,
-            )
+            vodSeekHudItems(model = model, controller = controller, callbacks = callbacks)
         } else {
             liveNavigationHudItems(
                 model = model,
@@ -91,37 +93,75 @@ internal fun PlayerHudButtonsRow(
                 onToggleSubBar = onToggleSubBar,
             )
         }
-        item(key = "hud_quality", contentType = "hud_btn") {
-            Button(onClick = { nextVideoQualityId(playerState)?.let(controller::selectQuality) }) {
-                Text(text = "Качество: $activeQualityLabel")
-            }
-        }
-        item(key = "hud_fav", contentType = "hud_btn") {
-            Button(onClick = callbacks.onToggleFavorite) {
-                Text(text = if (model.isFavorite) "★ В избранном" else "☆ В избранное")
-            }
-        }
-        item(key = "hud_chat", contentType = "hud_btn") {
-            Button(onClick = callbacks.onCycleChatDisplayMode) { Text(text = "Чат: $chatModeLabel") }
-        }
-        if (!isArchive) {
-            item(key = "hud_react", contentType = "hud_btn") {
-                Button(onClick = { onToggleSubBar(PlayerSubBar.QUICK_REACTIONS) }) { Text(text = "Реакция") }
-            }
-            item(key = "hud_profile", contentType = "hud_btn") {
-                Button(onClick = callbacks.onOpenChannelProfile) { Text(text = "Канал") }
-            }
-            multistreamHudItems(
-                ms = model.multistream,
-                callbacks = callbacks,
-                onToggleSecondaryPicker = { onToggleSubBar(PlayerSubBar.SECONDARY_PICKER) },
-            )
-        }
+        commonHudItems(
+            model = model,
+            qualityButtonLabel = qualityButtonLabel,
+            chatModeLabel = chatModeLabel,
+            isArchive = isArchive,
+            callbacks = callbacks,
+            onToggleSubBar = onToggleSubBar,
+        )
         playerUtilityHudItems(
             model = model,
             controller = controller,
             callbacks = callbacks,
             onHideControls = onHideControls,
+        )
+    }
+}
+
+private fun LazyListScope.leadingPriorityHudItems(
+    model: PlayerControlsModel,
+    callbacks: PlayerScreenCallbacks,
+) {
+    model.activeRaidAlert?.let { raid ->
+        item(key = "hud_raid", contentType = "hud_btn") {
+            Button(onClick = callbacks.onAcceptRaidAlert) { Text(text = "🚀 В рейд: ${raid.targetDisplayName}") }
+        }
+    }
+    val adMirror = model.playback.crossPlatformMirror
+        ?.takeIf { model.playback.hybridOriginalVideoChannel == null && model.playerState.isAdBreakActive }
+    if (adMirror != null) {
+        item(key = "hud_ad_mirror", contentType = "hud_btn") {
+            Button(onClick = { callbacks.onSwitchToMirrorVideo(adMirror) }) {
+                Text(text = "⚡ Видео ${adMirror.channel.platform.shortBadge} (без рекламы) + чат TTV")
+            }
+        }
+    }
+}
+
+private fun LazyListScope.commonHudItems(
+    model: PlayerControlsModel,
+    qualityButtonLabel: String,
+    chatModeLabel: String,
+    isArchive: Boolean,
+    callbacks: PlayerScreenCallbacks,
+    onToggleSubBar: (PlayerSubBar) -> Unit,
+) {
+    item(key = "hud_quality", contentType = "hud_btn") {
+        Button(onClick = { onToggleSubBar(PlayerSubBar.QUALITY_PICKER) }) {
+            Text(text = qualityButtonLabel)
+        }
+    }
+    item(key = "hud_fav", contentType = "hud_btn") {
+        Button(onClick = callbacks.onToggleFavorite) {
+            Text(text = if (model.isFavorite) "★ В избранном" else "☆ В избранное")
+        }
+    }
+    item(key = "hud_chat", contentType = "hud_btn") {
+        Button(onClick = callbacks.onCycleChatDisplayMode) { Text(text = "Чат: $chatModeLabel") }
+    }
+    if (!isArchive) {
+        item(key = "hud_react", contentType = "hud_btn") {
+            Button(onClick = { onToggleSubBar(PlayerSubBar.QUICK_REACTIONS) }) { Text(text = "Реакция") }
+        }
+        item(key = "hud_profile", contentType = "hud_btn") {
+            Button(onClick = callbacks.onOpenChannelProfile) { Text(text = "Канал") }
+        }
+        multistreamHudItems(
+            ms = model.multistream,
+            callbacks = callbacks,
+            onToggleSecondaryPicker = { onToggleSubBar(PlayerSubBar.SECONDARY_PICKER) },
         )
     }
 }
@@ -133,6 +173,26 @@ private fun LazyListScope.liveNavigationHudItems(
     onToggleSubBar: (PlayerSubBar) -> Unit,
 ) {
     val playerState = model.playerState
+    item(key = "hud_channels", contentType = "hud_btn") {
+        Button(onClick = { onToggleSubBar(PlayerSubBar.CHANNEL_SWITCHER) }) {
+            Text(text = "📺 Каналы")
+        }
+    }
+    val originalHybrid = model.playback.hybridOriginalVideoChannel
+    val mirror = model.playback.crossPlatformMirror
+    if (originalHybrid != null) {
+        item(key = "hud_hybrid_restore", contentType = "hud_btn") {
+            Button(onClick = callbacks.onRestoreOriginalVideo) {
+                Text(text = "↩ Видео ${originalHybrid.platform.shortBadge}")
+            }
+        }
+    } else if (mirror != null && !playerState.isAdBreakActive) {
+        item(key = "hud_mirror", contentType = "hud_btn") {
+            Button(onClick = { callbacks.onSwitchToMirrorVideo(mirror) }) {
+                Text(text = "🔄 Зеркало: ${mirror.channel.platform.shortBadge}")
+            }
+        }
+    }
     item(key = "hud_rewind", contentType = "hud_btn") {
         Button(onClick = { controller.rewindLive30s() }) {
             Text(text = "⟲ −30с")
@@ -149,11 +209,11 @@ private fun LazyListScope.liveNavigationHudItems(
         Button(onClick = { onToggleSubBar(PlayerSubBar.HYPE_RADAR) }) { Text(text = label) }
     }
     item(key = "hud_tournament", contentType = "hud_btn") {
-        Button(onClick = { onToggleSubBar(PlayerSubBar.TOURNAMENT_CASTS) }) { Text(text = "🏆 Касты матча") }
+        Button(onClick = { onToggleSubBar(PlayerSubBar.TOURNAMENT_CASTS) }) { Text(text = "🏆 Касты") }
     }
     if (model.hasPreviousChannel) {
         item(key = "hud_last_ch", contentType = "hud_btn") {
-            Button(onClick = callbacks.onSwitchToLastChannel) { Text(text = "↩ Пред. канал") }
+            Button(onClick = callbacks.onSwitchToLastChannel) { Text(text = "↩ Пред.") }
         }
     }
 }
@@ -164,16 +224,22 @@ private fun LazyListScope.vodSeekHudItems(
     callbacks: PlayerScreenCallbacks,
 ) {
     item(key = "hud_seek_m60", contentType = "hud_btn") {
-        Button(onClick = { controller.seekByMs(-VOD_SEEK_LONG_MS) }) { Text(text = "⏪ −60с") }
+        Button(onClick = { controller.seekByMs(-VOD_SEEK_LONG_MS) }) { Text(text = "−60с") }
     }
     item(key = "hud_seek_m10", contentType = "hud_btn") {
-        Button(onClick = { controller.seekByMs(-VOD_SEEK_SHORT_MS) }) { Text(text = "⏪ −10с") }
+        Button(onClick = { controller.seekByMs(-VOD_SEEK_SHORT_MS) }) { Text(text = "−10с") }
     }
     item(key = "hud_seek_p10", contentType = "hud_btn") {
-        Button(onClick = { controller.seekByMs(VOD_SEEK_SHORT_MS) }) { Text(text = "⏩ +10с") }
+        Button(onClick = { controller.seekByMs(VOD_SEEK_SHORT_MS) }) { Text(text = "+10с") }
     }
     item(key = "hud_seek_p60", contentType = "hud_btn") {
-        Button(onClick = { controller.seekByMs(VOD_SEEK_LONG_MS) }) { Text(text = "⏩ +60с") }
+        Button(onClick = { controller.seekByMs(VOD_SEEK_LONG_MS) }) { Text(text = "+60с") }
+    }
+    item(key = "hud_vod_speed", contentType = "hud_btn") {
+        val currentSpeed = model.playerState.playbackSpeed
+        Button(onClick = { controller.setPlaybackSpeed(nextVodPlaybackSpeed(currentSpeed)) }) {
+            Text(text = formatSpeedLabel(currentSpeed))
+        }
     }
     if (!model.spoilerFreeVodMode && model.vodHypeHeatmap.isNotEmpty()) {
         item(key = "hud_vod_hype", contentType = "hud_btn") {
@@ -188,12 +254,12 @@ private fun LazyListScope.vodSeekHudItems(
                         controller.seekByMs(targetMs - model.playerState.currentPositionMs)
                     }
                 },
-            ) { Text(text = "⚡ Хайлайт") }
+            ) { Text(text = "⚡ Пик") }
         }
     }
     item(key = "hud_spoiler_free", contentType = "hud_btn") {
         Button(onClick = callbacks.onToggleSpoilerFreeVod) {
-            Text(text = if (model.spoilerFreeVodMode) "🤫 Анти-спойлер: ВКЛ" else "🤫 Анти-спойлер")
+            Text(text = if (model.spoilerFreeVodMode) "🤫 Спойлеры: скрыты" else "🤫 Анти-спойлер")
         }
     }
 }
@@ -341,11 +407,13 @@ private fun mapChatDisplayModeLabel(mode: ChatDisplayMode): String = when (mode)
     ChatDisplayMode.HIDDEN -> "Скрыт"
 }
 
-private fun nextVideoQualityId(playerState: PlayerUiState): String? {
-    val options = playerState.qualities
-    if (options.isEmpty()) return null
-    val idx = options.indexOfFirst { it.id == playerState.selectedQualityId }
-    return options[(idx + 1) % options.size].id
+internal fun nextVodPlaybackSpeed(currentSpeed: Float): Float =
+    VOD_PLAYBACK_SPEEDS.firstOrNull { it > currentSpeed + 0.05f } ?: VOD_PLAYBACK_SPEEDS.first()
+
+private fun formatSpeedLabel(speed: Float): String = when {
+    speed == 1.0f -> "1x"
+    speed == 2.0f -> "2x"
+    else -> "${speed}x"
 }
 
 @Composable
@@ -367,6 +435,14 @@ internal fun PlayerChannelHeader(
             fontSize = 22.sp,
             fontWeight = FontWeight.Bold,
         )
+        if (playback.hybridOriginalVideoChannel != null) {
+            PlatformBadgeChip(
+                text = "Видео: ${playback.channel.platform.shortBadge} (без рекламы) • " +
+                    "Чат: ${playback.chatChannel.platform.shortBadge}",
+                accentColor = Color(0xFF53FC18),
+                textColor = Color.White,
+            )
+        }
         if (playback.categoryName.isNotBlank()) {
             Text(
                 text = "• ${playback.categoryName}",

@@ -180,16 +180,25 @@ private fun ChatMessageItem(
     val tokens = remember(message.id, message.text, message.emotes, emoteRevision) {
         emoteRegistry.tokenize(message.text, message.emotes)
     }
-    val rendered = remember(message.id, repeatCount, tokens, emoteMode, fontScale, options.showPlatformTag) {
-        buildRenderedMessage(
+    val baseRendered = remember(
+        message.id,
+        tokens,
+        emoteMode,
+        imageLoader,
+        fontScale,
+        options.showPlatformTag,
+    ) {
+        buildBaseRenderedMessage(
             message = message,
-            repeatCount = repeatCount,
             tokens = tokens,
             emoteMode = emoteMode,
             imageLoader = imageLoader,
             fontScale = fontScale,
             showPlatformTag = options.showPlatformTag,
         )
+    }
+    val displayText = remember(baseRendered.annotatedText, repeatCount) {
+        appendRepeatCountSuffix(baseRendered.annotatedText, repeatCount)
     }
     val isMentioned = remember(message.id, message.text, options.highlightNickname) {
         ChatMessageFilter.mentionsUser(message.text, options.highlightNickname)
@@ -218,8 +227,8 @@ private fun ChatMessageItem(
             )
         }
         Text(
-            text = rendered.annotatedText,
-            inlineContent = rendered.inlineContent,
+            text = displayText,
+            inlineContent = baseRendered.inlineContent,
             color = if (message.isAction) Color(message.authorColorHex) else ChatTextColor,
             fontStyle = if (message.isAction) FontStyle.Italic else FontStyle.Normal,
             fontSize = (14f * fontScale).sp,
@@ -228,21 +237,20 @@ private fun ChatMessageItem(
     }
 }
 
-private data class RenderedChatMessage(
+internal data class RenderedChatMessage(
     val annotatedText: AnnotatedString,
     val inlineContent: Map<String, InlineTextContent>,
 )
 
-private fun buildRenderedMessage(
+internal fun buildBaseRenderedMessage(
     message: ChatMessage,
-    repeatCount: Int,
     tokens: List<ChatToken>,
     emoteMode: EmotePerformanceMode,
-    imageLoader: ImageLoader,
+    imageLoader: ImageLoader?,
     fontScale: Float,
     showPlatformTag: Boolean = false,
 ): RenderedChatMessage {
-    val inlineContent = mutableMapOf<String, InlineTextContent>()
+    val inlineContent = LinkedHashMap<String, InlineTextContent>()
     val badgeSize = (16f * fontScale).sp
     val emoteSize = (22f * fontScale).sp
 
@@ -257,7 +265,7 @@ private fun buildRenderedMessage(
                 append("[${message.platform.shortBadge}] ")
             }
         }
-        if (emoteMode != EmotePerformanceMode.DISABLED) {
+        if (emoteMode != EmotePerformanceMode.DISABLED && imageLoader != null) {
             appendBadges(
                 badges = message.badges,
                 badgeSize = badgeSize,
@@ -281,18 +289,26 @@ private fun buildRenderedMessage(
             imageLoader = imageLoader,
             inlineContent = inlineContent,
         )
-        if (repeatCount > 1) {
-            withStyle(
-                SpanStyle(
-                    color = Color(0xFF53FC18),
-                    fontWeight = FontWeight.Bold,
-                ),
-            ) {
-                append(" ×$repeatCount")
-            }
-        }
     }
     return RenderedChatMessage(annotatedText = text, inlineContent = inlineContent)
+}
+
+internal fun appendRepeatCountSuffix(
+    baseText: AnnotatedString,
+    repeatCount: Int,
+): AnnotatedString {
+    if (repeatCount <= 1) return baseText
+    return buildAnnotatedString {
+        append(baseText)
+        withStyle(
+            SpanStyle(
+                color = Color(0xFF53FC18),
+                fontWeight = FontWeight.Bold,
+            ),
+        ) {
+            append(" ×$repeatCount")
+        }
+    }
 }
 
 private fun AnnotatedString.Builder.appendBadges(
@@ -356,7 +372,7 @@ private fun AnnotatedString.Builder.appendTokens(
     tokens: List<ChatToken>,
     emoteMode: EmotePerformanceMode,
     emoteSize: androidx.compose.ui.unit.TextUnit,
-    imageLoader: ImageLoader,
+    imageLoader: ImageLoader?,
     inlineContent: MutableMap<String, InlineTextContent>,
 ) {
     tokens.forEachIndexed { index, token ->
@@ -364,7 +380,7 @@ private fun AnnotatedString.Builder.appendTokens(
             is ChatToken.Text -> append(token.text)
             is ChatToken.EmoteToken -> {
                 val primaryUrl = token.emote.imageUrlForMode(emoteMode)
-                if (primaryUrl == null) {
+                if (primaryUrl == null || imageLoader == null) {
                     append(token.emote.code)
                 } else {
                     val key = "emote_${index}_${token.emote.id}"

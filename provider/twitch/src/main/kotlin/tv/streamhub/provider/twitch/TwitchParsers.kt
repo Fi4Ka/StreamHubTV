@@ -1,9 +1,19 @@
 package tv.streamhub.provider.twitch
 
+import java.io.IOException
+import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonObject
+import tv.streamhub.core.domain.model.CategoryInfo
+import tv.streamhub.core.domain.model.CategoryPage
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.ChatBadge
 import tv.streamhub.core.domain.model.ChatMessage
@@ -11,58 +21,79 @@ import tv.streamhub.core.domain.model.Emote
 import tv.streamhub.core.domain.model.EmoteProvider
 import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.PlaybackSource
+import tv.streamhub.core.domain.model.StreamCategoryMatcher
 import tv.streamhub.core.domain.model.StreamInfo
+import tv.streamhub.core.domain.model.StreamPage
 import tv.streamhub.core.domain.model.StreamProtocol
 import tv.streamhub.core.network.NetworkClientFactory
-import java.net.URLEncoder
-import java.text.SimpleDateFormat
-import java.util.Locale
-import java.util.TimeZone
 
 internal object TwitchQueries {
     private val json: Json = NetworkClientFactory.defaultJson
 
     private const val STREAM_NODE_FIELDS = """
-        id title viewersCount createdAt
+        id title viewersCount broadcasterLanguage createdAt
         previewImageURL(width: 640, height: 360)
         game { name }
         broadcaster { id login displayName profileImageURL(width: 70) }
     """
 
     private const val TOP_STREAMS_GQL = """
-        query(${'$'}limit: Int!) {
-          streams(first: ${'$'}limit, options: { recommendationsContext: { platform: "web" }, sort: VIEWER_COUNT }) {
-            edges { node { $STREAM_NODE_FIELDS } }
+        query(${'$'}limit: Int!, ${'$'}cursor: Cursor) {
+          streams(
+            first: ${'$'}limit,
+            after: ${'$'}cursor,
+            options: { recommendationsContext: { platform: "web" }, sort: VIEWER_COUNT }
+          ) {
+            edges { cursor node { $STREAM_NODE_FIELDS } }
+            pageInfo { hasNextPage }
           }
         }
     """
 
     private const val TOP_STREAMS_LANG_GQL = """
-        query(${'$'}limit: Int!, ${'$'}langs: [Language!]) {
-          streams(first: ${'$'}limit, options: { languages: ${'$'}langs, sort: VIEWER_COUNT }) {
-            edges { node { $STREAM_NODE_FIELDS } }
+        query(${'$'}limit: Int!, ${'$'}langs: [Language!], ${'$'}cursor: Cursor) {
+          streams(first: ${'$'}limit, after: ${'$'}cursor, options: { languages: ${'$'}langs, sort: VIEWER_COUNT }) {
+            edges { cursor node { $STREAM_NODE_FIELDS } }
+            pageInfo { hasNextPage }
           }
         }
     """
 
     private const val GAME_STREAMS_GQL = """
-        query(${'$'}game: String!, ${'$'}limit: Int!) {
+        query(${'$'}game: String!, ${'$'}limit: Int!, ${'$'}cursor: Cursor) {
           game(name: ${'$'}game) {
             name
-            streams(first: ${'$'}limit, options: { sort: VIEWER_COUNT }) {
-              edges { node { $STREAM_NODE_FIELDS } }
+            streams(first: ${'$'}limit, after: ${'$'}cursor, options: { sort: VIEWER_COUNT }) {
+              edges { cursor node { $STREAM_NODE_FIELDS } }
+              pageInfo { hasNextPage }
             }
           }
         }
     """
 
     private const val GAME_STREAMS_LANG_GQL = """
-        query(${'$'}game: String!, ${'$'}limit: Int!, ${'$'}langs: [String!]) {
+        query(${'$'}game: String!, ${'$'}limit: Int!, ${'$'}langs: [String!], ${'$'}cursor: Cursor) {
           game(name: ${'$'}game) {
             name
-            streams(first: ${'$'}limit, options: { languages: ${'$'}langs, sort: VIEWER_COUNT }) {
-              edges { node { $STREAM_NODE_FIELDS } }
+            streams(first: ${'$'}limit, after: ${'$'}cursor, options: { languages: ${'$'}langs, sort: VIEWER_COUNT }) {
+              edges { cursor node { $STREAM_NODE_FIELDS } }
+              pageInfo { hasNextPage }
             }
+          }
+        }
+    """
+
+    private const val TOP_CATEGORIES_GQL = """
+        query(${'$'}limit: Int!, ${'$'}cursor: Cursor) {
+          games(first: ${'$'}limit, after: ${'$'}cursor, options: { sort: VIEWER_COUNT }) {
+            edges {
+              cursor
+              node {
+                id name displayName viewersCount
+                boxArtURL(width: 285, height: 380)
+              }
+            }
+            pageInfo { hasNextPage }
           }
         }
     """
@@ -84,7 +115,11 @@ internal object TwitchQueries {
         query(${'$'}login: String!) {
           user(login: ${'$'}login) {
             id login displayName profileImageURL(width: 70)
-            stream { id title viewersCount createdAt previewImageURL(width: 640, height: 360) game { name } }
+            stream {
+              id title viewersCount broadcasterLanguage createdAt
+              previewImageURL(width: 640, height: 360)
+              game { name }
+            }
           }
         }
     """
@@ -102,42 +137,39 @@ internal object TwitchQueries {
         limit: Int,
         language: String? = null,
         category: String? = null,
+        cursor: String? = null,
     ): String {
         val langUpper = language?.trim()?.uppercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
         val gameName = category?.trim()?.takeIf { it.isNotEmpty() }?.let(::normalizeTwitchGameName)
-        return when {
-            gameName != null && langUpper != null -> json.encodeToString(
-                TwitchGqlRequest(
-                    query = GAME_STREAMS_LANG_GQL.trimIndent(),
-                    variables = mapOf(
-                        "game" to JsonPrimitive(gameName),
-                        "limit" to JsonPrimitive(limit),
-                        "langs" to JsonArray(listOf(JsonPrimitive(langUpper))),
-                    ),
-                ),
-            )
-            gameName != null -> json.encodeToString(
-                TwitchGqlRequest(
-                    query = GAME_STREAMS_GQL.trimIndent(),
-                    variables = mapOf("game" to JsonPrimitive(gameName), "limit" to JsonPrimitive(limit)),
-                ),
-            )
-            langUpper != null -> json.encodeToString(
-                TwitchGqlRequest(
-                    query = TOP_STREAMS_LANG_GQL.trimIndent(),
-                    variables = mapOf(
-                        "limit" to JsonPrimitive(limit),
-                        "langs" to JsonArray(listOf(JsonPrimitive(langUpper))),
-                    ),
-                ),
-            )
-            else -> json.encodeToString(
-                TwitchGqlRequest(
-                    query = TOP_STREAMS_GQL.trimIndent(),
-                    variables = mapOf("limit" to JsonPrimitive(limit)),
-                ),
-            )
-        }
+        val cleanCursor = cursor?.trim()?.takeIf { it.isNotEmpty() }
+        val query = when {
+            gameName != null && langUpper != null -> GAME_STREAMS_LANG_GQL
+            gameName != null -> GAME_STREAMS_GQL
+            langUpper != null -> TOP_STREAMS_LANG_GQL
+            else -> TOP_STREAMS_GQL
+        }.trimIndent()
+        val vars = LinkedHashMap<String, JsonElement>()
+        if (gameName != null) vars["game"] = JsonPrimitive(gameName)
+        vars["limit"] = JsonPrimitive(limit)
+        if (langUpper != null) vars["langs"] = JsonArray(listOf(JsonPrimitive(langUpper)))
+        if (cleanCursor != null) vars["cursor"] = JsonPrimitive(cleanCursor)
+        return json.encodeToString(TwitchGqlRequest(query = query, variables = vars))
+    }
+
+    fun buildTopCategoriesBody(
+        limit: Int,
+        cursor: String? = null,
+    ): String {
+        val cleanCursor = cursor?.trim()?.takeIf { it.isNotEmpty() }
+        val vars = LinkedHashMap<String, JsonElement>()
+        vars["limit"] = JsonPrimitive(limit)
+        if (cleanCursor != null) vars["cursor"] = JsonPrimitive(cleanCursor)
+        return json.encodeToString(
+            TwitchGqlRequest(
+                query = TOP_CATEGORIES_GQL.trimIndent(),
+                variables = vars,
+            ),
+        )
     }
 
     private fun normalizeTwitchGameName(raw: String): String = when (raw.lowercase(Locale.ROOT)) {
@@ -184,22 +216,59 @@ internal object TwitchQueries {
 
 internal object TwitchParsers {
     private val json: Json = NetworkClientFactory.defaultJson
+    const val DEFAULT_SUPPORTED_CODECS = "h265,h264"
 
-    fun parseTopStreams(rawJson: String, defaultLanguage: String = ""): List<StreamInfo> {
+    fun parseTopStreams(rawJson: String, defaultLanguage: String = ""): List<StreamInfo> =
+        parseStreamsPage(rawJson, defaultLanguage).streams
+
+    fun parseStreamsPage(rawJson: String, defaultLanguage: String = ""): StreamPage {
         val response = json.decodeFromString<TwitchTopStreamsResponse>(rawJson)
         if (response.data == null && response.errors.isNotEmpty()) {
-            throw java.io.IOException(response.errors.first().message.ifBlank { "Twitch GQL error" })
+            throw IOException(response.errors.first().message.ifBlank { "Twitch GQL error" })
         }
-        val edges = response.data?.game?.streams?.edges
-            ?: response.data?.streams?.edges.orEmpty()
+        val connection = response.data?.game?.streams ?: response.data?.streams
+        val edges = connection?.edges.orEmpty()
         val fallbackLang = defaultLanguage.trim().lowercase(Locale.ROOT)
-        return edges.mapNotNull { edge -> mapStreamNode(edge.node, fallbackLang) }
+        val streams = edges.mapNotNull { edge -> mapStreamNode(edge.node, fallbackLang) }
+        val lastCursor = edges.lastOrNull { !it.cursor.isNullOrBlank() }?.cursor?.trim()
+        val nextCursor = if (connection?.pageInfo?.hasNextPage == true) lastCursor else null
+        return StreamPage(streams = streams, nextCursor = nextCursor)
+    }
+
+    fun parseTopCategories(rawJson: String): CategoryPage {
+        val response = json.decodeFromString<TwitchTopCategoriesResponse>(rawJson)
+        if (response.data == null && response.errors.isNotEmpty()) {
+            throw IOException(response.errors.first().message.ifBlank { "Twitch GQL categories error" })
+        }
+        val connection = response.data?.games
+        val edges = connection?.edges.orEmpty()
+        val categories = edges.mapNotNull { edge ->
+            val node = edge.node ?: return@mapNotNull null
+            val rawName = node.name.trim()
+            if (rawName.isEmpty()) return@mapNotNull null
+            val display = node.displayName.trim().ifEmpty { StreamCategoryMatcher.displayLabel(rawName) }
+            val cover = node.boxArtURL.trim()
+                .replace("{width}", "285")
+                .replace("{height}", "380")
+                .takeIf { it.isNotEmpty() }
+            CategoryInfo(
+                id = node.id.trim().ifEmpty { StreamCategoryMatcher.canonicalKey(rawName) },
+                name = rawName,
+                displayName = display,
+                coverUrl = cover,
+                viewerCount = node.viewersCount.coerceAtLeast(0),
+                platforms = setOf(Platform.TWITCH),
+            )
+        }
+        val lastCursor = edges.lastOrNull { !it.cursor.isNullOrBlank() }?.cursor?.trim()
+        val nextCursor = if (connection?.pageInfo?.hasNextPage == true) lastCursor else null
+        return CategoryPage(categories = categories, nextCursor = nextCursor)
     }
 
     fun parseSearchChannels(rawJson: String, limit: Int): List<Channel> {
         val response = json.decodeFromString<TwitchSearchResponse>(rawJson)
         if (response.data == null && response.errors.isNotEmpty()) {
-            throw java.io.IOException(response.errors.first().message.ifBlank { "Twitch GQL search error" })
+            throw IOException(response.errors.first().message.ifBlank { "Twitch GQL search error" })
         }
         val items = response.data?.searchFor?.channels?.items.orEmpty()
         return items.mapNotNull(::mapUserToChannel).take(limit.coerceAtLeast(1))
@@ -211,13 +280,8 @@ internal object TwitchParsers {
             json.decodeFromString<List<TwitchUserResponse>>(trimmed)
                 .mapNotNull(::mapTwitchUserResponseToLiveStream)
         } else {
-            listOfNotNull(parseUserLiveStream(trimmed))
+            listOfNotNull(mapTwitchUserResponseToLiveStream(json.decodeFromString<TwitchUserResponse>(trimmed)))
         }
-    }
-
-    fun parseUserLiveStream(rawJson: String): StreamInfo? {
-        val response = json.decodeFromString<TwitchUserResponse>(rawJson)
-        return mapTwitchUserResponseToLiveStream(response)
     }
 
     fun parsePlaybackAccessToken(rawJson: String): TwitchPlaybackAccessTokenDto? {
@@ -226,23 +290,54 @@ internal object TwitchParsers {
         return token.takeIf { it.value.isNotBlank() && it.signature.isNotBlank() }
     }
 
+    fun parsePlaybackTokenMeta(rawTokenValue: String): TwitchPlaybackTokenMeta {
+        val obj = runCatching { json.parseToJsonElement(rawTokenValue).jsonObject }.getOrNull()
+            ?: return TwitchPlaybackTokenMeta()
+        val hideAds = (obj["hide_ads"] as? JsonPrimitive)?.booleanOrNull ?: false
+        val subscriber = (obj["subscriber"] as? JsonPrimitive)?.booleanOrNull ?: false
+        return TwitchPlaybackTokenMeta(
+            hideAds = hideAds,
+            subscriber = subscriber,
+        )
+    }
+
+    fun resolvePlaybackAuthStatusNote(
+        isAuthenticatedToken: Boolean,
+        tokenMeta: TwitchPlaybackTokenMeta,
+        hasIncompatibleCustomClientId: Boolean,
+    ): String? = when {
+        isAuthenticatedToken && tokenMeta.hideAds ->
+            "Поток авторизован • Turbo/Подписка (без рекламы)"
+        isAuthenticatedToken ->
+            "Поток авторизован • реклама Twitch активна"
+        hasIncompatibleCustomClientId ->
+            "Кастомный Client-ID: чат и подписки работают, видео в анонимном режиме"
+        else -> null
+    }
+
     fun buildUsherMasterPlaylistUrl(
         login: String,
         token: TwitchPlaybackAccessTokenDto,
         randomNonce: Int,
         usherBaseUrl: String = TwitchProvider.DEFAULT_USHER_BASE_URL,
+        supportedCodecs: String = DEFAULT_SUPPORTED_CODECS,
     ): String {
         val normalizedLogin = URLEncoder.encode(login.trim().lowercase(), UTF_8_NAME)
         val encodedSig = URLEncoder.encode(token.signature, UTF_8_NAME)
         val encodedToken = URLEncoder.encode(token.value, UTF_8_NAME)
+        val cleanCodecs = supportedCodecs.trim().ifEmpty { DEFAULT_SUPPORTED_CODECS }
+        val encodedCodecs = URLEncoder.encode(cleanCodecs, UTF_8_NAME).replace("%2C", ",")
         val safeBase = usherBaseUrl.trimEnd('/')
         return "$safeBase/api/channel/hls/$normalizedLogin.m3u8" +
-            "?allow_source=true&allow_audio_only=false&fast_bread=true" +
-            "&supported_codecs=h265,h264&platform=web" +
+            "?allow_source=true&allow_audio_only=true&fast_bread=true" +
+            "&supported_codecs=$encodedCodecs&platform=web" +
             "&p=$randomNonce&player_backend=mediaplayer&sig=$encodedSig&token=$encodedToken"
     }
 
-    fun buildPlaybackSource(masterPlaylistUrl: String): PlaybackSource = PlaybackSource(
+    fun buildPlaybackSource(
+        masterPlaylistUrl: String,
+        authStatusNote: String? = null,
+    ): PlaybackSource = PlaybackSource(
         url = masterPlaylistUrl,
         protocol = StreamProtocol.HLS,
         qualityLabel = "Auto (HLS)",
@@ -251,54 +346,56 @@ internal object TwitchParsers {
             "Origin" to "https://www.twitch.tv",
         ),
         isLowLatency = true,
+        authStatusNote = authStatusNote,
     )
 
-    private fun mapStreamNode(node: TwitchStreamNodeDto?, fallbackLanguage: String = ""): StreamInfo? {
-        val broadcaster = node?.broadcaster ?: return null
-        val channel = mapUserToChannel(broadcaster)?.copy(isLive = true) ?: return null
-        return StreamInfo(
-            channel = channel,
-            title = node.title.ifBlank { channel.displayName },
-            categoryName = node.game?.name.orEmpty(),
-            viewerCount = node.viewersCount,
-            thumbnailUrl = node.previewImageURL.takeIf { it.isNotBlank() },
-            startedAtEpochMs = parseIsoTimestampMs(node.createdAt),
-            language = node.broadcasterLanguage.trim().lowercase(Locale.ROOT).ifEmpty { fallbackLanguage },
-        )
-    }
-
-    internal fun mapUserToChannel(user: TwitchUserDto): Channel? {
-        val login = user.login.trim().lowercase()
-        if (login.isEmpty()) return null
-        return Channel(
-            id = login,
-            platform = Platform.TWITCH,
-            slug = login,
-            displayName = user.displayName.trim().ifBlank { login },
-            avatarUrl = user.profileImageURL.trim().takeIf { it.isNotEmpty() },
-            previewImageUrl = user.stream?.previewImageURL?.trim()?.takeIf { it.isNotEmpty() },
-            isLive = user.stream != null,
-            externalUserId = user.id.trim().takeIf { it.isNotEmpty() },
-        )
-    }
-
-    private val isoUtcFormat = object : ThreadLocal<SimpleDateFormat>() {
-        override fun initialValue(): SimpleDateFormat =
-            SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
-                timeZone = TimeZone.getTimeZone("UTC")
-            }
-    }
-
-    internal fun parseIsoTimestampMs(rawIso: String?): Long? {
-        val trimmed = rawIso?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        return runCatching {
-            val normalized = trimmed.replace(FRACTIONAL_SECONDS_REGEX, "Z")
-            isoUtcFormat.get()?.parse(normalized)?.time
-        }.getOrNull()
-    }
-
     private const val UTF_8_NAME = "UTF-8"
-    private val FRACTIONAL_SECONDS_REGEX = Regex("\\.\\d+Z$")
+}
+
+private val TWITCH_FRACTIONAL_SECONDS_REGEX = Regex("\\.\\d+Z$")
+
+private val twitchIsoUtcFormat = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat =
+        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+}
+
+private fun mapStreamNode(node: TwitchStreamNodeDto?, fallbackLanguage: String = ""): StreamInfo? {
+    val broadcaster = node?.broadcaster ?: return null
+    val channel = mapUserToChannel(broadcaster)?.copy(isLive = true) ?: return null
+    return StreamInfo(
+        channel = channel,
+        title = node.title.ifBlank { channel.displayName },
+        categoryName = node.game?.name.orEmpty(),
+        viewerCount = node.viewersCount,
+        thumbnailUrl = node.previewImageURL.takeIf { it.isNotBlank() },
+        startedAtEpochMs = parseIsoTimestampMs(node.createdAt),
+        language = node.broadcasterLanguage.trim().lowercase(Locale.ROOT).ifEmpty { fallbackLanguage },
+    )
+}
+
+internal fun mapUserToChannel(user: TwitchUserDto): Channel? {
+    val login = user.login.trim().lowercase()
+    if (login.isEmpty()) return null
+    return Channel(
+        id = login,
+        platform = Platform.TWITCH,
+        slug = login,
+        displayName = user.displayName.trim().ifBlank { login },
+        avatarUrl = user.profileImageURL.trim().takeIf { it.isNotEmpty() },
+        previewImageUrl = user.stream?.previewImageURL?.trim()?.takeIf { it.isNotEmpty() },
+        isLive = user.stream != null,
+        externalUserId = user.id.trim().takeIf { it.isNotEmpty() },
+    )
+}
+
+internal fun parseIsoTimestampMs(rawIso: String?): Long? {
+    val trimmed = rawIso?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return runCatching {
+        val normalized = trimmed.replace(TWITCH_FRACTIONAL_SECONDS_REGEX, "Z")
+        twitchIsoUtcFormat.get()?.parse(normalized)?.time
+    }.getOrNull()
 }
 
 private fun buildTwitchRaidNotice(
@@ -334,7 +431,7 @@ private fun buildTwitchAnnouncementNotice(
     remainder: String,
     timestampMs: Long,
     colorHex: Long,
-    badges: List<tv.streamhub.core.domain.model.ChatBadge>,
+    badges: List<ChatBadge>,
 ): ChatMessage? {
     val body = remainder.substringAfter(" USERNOTICE ", "").substringAfter(" :", "").trim()
     if (body.isEmpty()) return null
@@ -355,14 +452,14 @@ private fun buildTwitchAnnouncementNotice(
 private fun mapTwitchUserResponseToLiveStream(response: TwitchUserResponse): StreamInfo? {
     val user = response.data?.user ?: return null
     val stream = user.stream ?: return null
-    val channel = TwitchParsers.mapUserToChannel(user)?.copy(isLive = true) ?: return null
+    val channel = mapUserToChannel(user)?.copy(isLive = true) ?: return null
     return StreamInfo(
         channel = channel,
         title = stream.title.ifBlank { channel.displayName },
         categoryName = stream.game?.name.orEmpty(),
         viewerCount = stream.viewersCount,
         thumbnailUrl = stream.previewImageURL.takeIf { it.isNotBlank() },
-        startedAtEpochMs = TwitchParsers.parseIsoTimestampMs(stream.createdAt),
+        startedAtEpochMs = parseIsoTimestampMs(stream.createdAt),
     )
 }
 

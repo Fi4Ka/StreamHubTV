@@ -2,10 +2,13 @@ package tv.streamhub.core.chatui
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import tv.streamhub.core.domain.model.ChatMessage
+import tv.streamhub.core.domain.model.EmotePerformanceMode
 import tv.streamhub.core.domain.model.Platform
+import tv.streamhub.core.emotes.ChatToken
 
 class ChatFiltersTest {
 
@@ -49,6 +52,27 @@ class ChatFiltersTest {
         assertEquals(1, collapsed[1].repeatCount)
         assertEquals("GG", collapsed[2].message.text)
         assertEquals(1, collapsed[2].repeatCount)
+    }
+
+    @Test
+    fun `repeatCount suffix updates display text without recreating base inlineContent map`() {
+        val msg = sampleMessage(author = "viewer1", text = "KEKW")
+        val base = buildBaseRenderedMessage(
+            message = msg,
+            tokens = listOf(ChatToken.Text("KEKW")),
+            emoteMode = EmotePerformanceMode.ANIMATED,
+            imageLoader = null,
+            fontScale = 1.0f,
+        )
+        val inlineRef = base.inlineContent
+        val text1 = appendRepeatCountSuffix(base.annotatedText, repeatCount = 1)
+        val text2 = appendRepeatCountSuffix(base.annotatedText, repeatCount = 2)
+        val text3 = appendRepeatCountSuffix(base.annotatedText, repeatCount = 3)
+
+        assertSame(base.annotatedText, text1)
+        assertSame(inlineRef, base.inlineContent)
+        assertEquals("viewer1: KEKW ×2", text2.text)
+        assertEquals("viewer1: KEKW ×3", text3.text)
     }
 
     private fun sampleMessage(author: String, text: String, ts: Long = 1L): ChatMessage = ChatMessage(

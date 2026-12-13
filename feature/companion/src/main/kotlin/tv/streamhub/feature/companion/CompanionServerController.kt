@@ -25,7 +25,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -54,7 +55,7 @@ class CompanionServerController(
     private val clockMs: () -> Long = System::currentTimeMillis,
     private val httpClient: OkHttpClient = NetworkClientFactory.createOkHttpClient(),
 ) {
-    private val lock = Any()
+    private val lifecycleMutex = Mutex()
     private val secureRandom = SecureRandom()
     private val silentHandler = CoroutineExceptionHandler { _, _ -> }
     private val controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + silentHandler)
@@ -71,9 +72,10 @@ class CompanionServerController(
     private val diagnosticsRef = AtomicReference<() -> String> { "{}" }
     private val pkceBridgeRef = AtomicReference(CompanionPkceBridge())
     private val privateListeningProxy = PrivateListeningProxyRegistry()
+    private val idleStopJobRef = AtomicReference<Job?>(null)
+    private val pendingStopJobRef = AtomicReference<Job?>(null)
     private var server: EmbeddedServer<*, *>? = null
     private var engineJob: Job? = null
-    private var idleStopJob: Job? = null
 
     private val mutableState = MutableStateFlow(CompanionServerState(port = port))
     val state: StateFlow<CompanionServerState> = mutableState.asStateFlow()
@@ -85,13 +87,11 @@ class CompanionServerController(
         mutableState.update { current ->
             if (current.isRunning) current.copy(connectedClients = count) else current
         }
-        synchronized(lock) {
-            if (count > 0) {
-                idleStopJob?.cancel()
-                idleStopJob = null
-            } else if (mutableState.value.isRunning) {
-                scheduleIdleAutoStopLocked()
-            }
+        if (count > 0) {
+            idleStopJobRef.getAndSet(null)?.cancel()
+            cancelPendingStop()
+        } else if (mutableState.value.isRunning) {
+            scheduleIdleAutoStop()
         }
     }
 
@@ -123,6 +123,9 @@ class CompanionServerController(
         mutableState.update { current ->
             nextState = !current.privateListeningEnabled && activePlaybackSourceRef.get() != null
             current.copy(privateListeningEnabled = nextState)
+        }
+        if (nextState) {
+            cancelPendingStop()
         }
         notifyStateChanged()
         return nextState
@@ -162,9 +165,22 @@ class CompanionServerController(
         }
     }
 
-    fun stopAsync() {
-        controllerScope.launch {
-            stop()
+    fun cancelPendingStop() {
+        pendingStopJobRef.getAndSet(null)?.cancel()
+    }
+
+    fun stopAsync(delayMs: Long = 0L) {
+        if (delayMs <= 0L) {
+            cancelPendingStop()
+            controllerScope.launch {
+                stop()
+            }
+        } else {
+            val delayedJob = controllerScope.launch {
+                delay(delayMs)
+                stopIfIdleAndNotPrivateListening()
+            }
+            pendingStopJobRef.getAndSet(delayedJob)?.cancel()
         }
     }
 
@@ -184,8 +200,9 @@ class CompanionServerController(
         pkceBridgeRef.set(bridge)
     }
 
-    fun start() {
-        synchronized(lock) {
+    suspend fun start() {
+        cancelPendingStop()
+        lifecycleMutex.withLock {
             if (mutableState.value.isRunning && server != null) {
                 return
             }
@@ -201,7 +218,7 @@ class CompanionServerController(
                 return
             }
 
-            val pin = generateSessionPin()
+            val pin = generateSessionPin(secureRandom)
             val displayUrl = "http://$ipAddress:$port"
             CompanionRequestSecurity.invalidateLocalIpCache()
             activePin.set(pin)
@@ -218,10 +235,8 @@ class CompanionServerController(
                 val engine = createCioEngine(pinGuard)
                 createdEngine = engine
                 engine.start(wait = false)
-                runBlocking {
-                    withTimeout(BIND_TIMEOUT_MS) {
-                        engine.engine.resolvedConnectors()
-                    }
+                withTimeout(BIND_TIMEOUT_MS) {
+                    engine.engine.resolvedConnectors()
                 }
                 qrMatrix
             }
@@ -235,7 +250,7 @@ class CompanionServerController(
                     sessionPin = activePin.get(),
                     qrMatrix = qrMatrix,
                 )
-                scheduleIdleAutoStopLocked()
+                scheduleIdleAutoStop()
             }.onFailure { error ->
                 runCatching { Log.w("StreamHubCompanion", "Companion start failed", error) }
                 runCatching { createdEngine?.stop(STOP_GRACE_MS, STOP_TIMEOUT_MS) }
@@ -312,80 +327,81 @@ class CompanionServerController(
         )
     }
 
-    fun stop() {
-        synchronized(lock) {
-            idleStopJob?.cancel()
-            idleStopJob = null
-            val activeServer = server
-            val activeEngineJob = engineJob
-            server = null
-            engineJob = null
-            activePin.set("")
-            activeLanIp.set(null)
-            activePlaybackSourceRef.set(null)
-            privateListeningProxy.clear()
-            mutableState.value = CompanionServerState(isRunning = false, port = port)
-            controllerScope.launch {
-                wsHub.closeAll("Companion server stopped")
-            }
-            runCatching {
-                activeServer?.stop(STOP_GRACE_MS, STOP_TIMEOUT_MS)
-            }
-            activeEngineJob?.cancel()
+    suspend fun stop() {
+        cancelPendingStop()
+        lifecycleMutex.withLock {
+            performStopLocked()
         }
     }
 
-    private fun scheduleIdleAutoStopLocked() {
-        idleStopJob?.cancel()
-        idleStopJob = controllerScope.launch {
-            delay(IDLE_AUTO_STOP_MS)
-            if (mutableState.value.isRunning && mutableState.value.connectedClients == 0) {
-                stop()
+    private suspend fun stopIfIdleAndNotPrivateListening() {
+        lifecycleMutex.withLock {
+            val current = mutableState.value
+            if (!current.isRunning || current.privateListeningEnabled || current.connectedClients > 0) {
+                return
             }
+            performStopLocked()
         }
+    }
+
+    private fun performStopLocked() {
+        idleStopJobRef.getAndSet(null)?.cancel()
+        val activeServer = server
+        val activeEngineJob = engineJob
+        server = null
+        engineJob = null
+        activePin.set("")
+        activeLanIp.set(null)
+        activePlaybackSourceRef.set(null)
+        privateListeningProxy.clear()
+        mutableState.value = CompanionServerState(isRunning = false, port = port)
+        controllerScope.launch {
+            wsHub.closeAll("Companion server stopped")
+        }
+        runCatching {
+            activeServer?.stop(STOP_GRACE_MS, STOP_TIMEOUT_MS)
+        }
+        activeEngineJob?.cancel()
+    }
+
+    private fun scheduleIdleAutoStop() {
+        val job = controllerScope.launch {
+            delay(IDLE_AUTO_STOP_MS)
+            stopIfIdleAndNotPrivateListening()
+        }
+        idleStopJobRef.getAndSet(job)?.cancel()
     }
 
     private fun regenerateSessionPin() {
-        synchronized(lock) {
-            val current = mutableState.value
-            val ipAddress = activeLanIp.get()
-            if (!current.isRunning || server == null || ipAddress.isNullOrBlank()) {
-                return
+        val ipAddress = activeLanIp.get()
+        if (ipAddress.isNullOrBlank()) return
+        var rotated = false
+        mutableState.update { current ->
+            if (!current.isRunning) {
+                current
+            } else {
+                val newPin = generateUniqueNextPin(current.sessionPin, secureRandom)
+                val newQrMatrix = QrMatrixGenerator.generate(buildQrTargetUrl(ipAddress, port, newPin))
+                activePin.set(newPin)
+                rotated = true
+                current.copy(
+                    sessionPin = newPin,
+                    qrMatrix = newQrMatrix,
+                    lastEventMessage = PIN_REGENERATED_EVENT,
+                )
             }
-            val newPin = generateUniqueNextPin(current.sessionPin)
-            val newQrMatrix = QrMatrixGenerator.generate(buildQrTargetUrl(ipAddress, port, newPin))
-            activePin.set(newPin)
+        }
+        if (rotated) {
             controllerScope.launch {
                 wsHub.closeAll("Session PIN rotated")
             }
-            mutableState.value = current.copy(
-                sessionPin = newPin,
-                qrMatrix = newQrMatrix,
-                lastEventMessage = PIN_REGENERATED_EVENT,
-            )
         }
     }
-
-    private fun generateUniqueNextPin(previousPin: String): String {
-        var candidate = generateSessionPin()
-        while (candidate == previousPin) {
-            candidate = generateSessionPin()
-        }
-        return candidate
-    }
-
-    private fun generateSessionPin(): String =
-        (PIN_MIN + secureRandom.nextInt(PIN_SPAN)).toString()
-
-    private fun buildQrTargetUrl(ipAddress: String, targetPort: Int, pin: String): String =
-        "http://$ipAddress:$targetPort/#pin=$pin"
 
     companion object {
         const val NO_LAN_ERROR_MESSAGE = "Не найдено подключение к Wi-Fi / LAN"
         private const val PIN_REGENERATED_EVENT = "PIN обновлён из-за превышения попыток ввода"
         private const val BIND_ALL_INTERFACES = "0.0.0.0"
-        private const val PIN_MIN = 100_000
-        private const val PIN_SPAN = 900_000
         private const val BIND_TIMEOUT_MS = 3_000L
         private const val STOP_GRACE_MS = 300L
         private const val STOP_TIMEOUT_MS = 1_000L
@@ -393,6 +409,23 @@ class CompanionServerController(
         private const val MAX_RELAY_BATCH_MESSAGES = 25
     }
 }
+
+private const val SESSION_PIN_MIN = 100_000
+private const val SESSION_PIN_SPAN = 900_000
+
+private fun generateUniqueNextPin(previousPin: String, random: SecureRandom): String {
+    var candidate = generateSessionPin(random)
+    while (candidate == previousPin) {
+        candidate = generateSessionPin(random)
+    }
+    return candidate
+}
+
+private fun generateSessionPin(random: SecureRandom): String =
+    (SESSION_PIN_MIN + random.nextInt(SESSION_PIN_SPAN)).toString()
+
+private fun buildQrTargetUrl(ipAddress: String, targetPort: Int, pin: String): String =
+    "http://$ipAddress:$targetPort/#pin=$pin"
 
 private val EXCLUDED_INTERFACE_PREFIXES = listOf("tun", "tap", "ppp", "wg", "utun", "tailscale", "docker", "veth")
 

@@ -8,6 +8,7 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import okhttp3.Dispatcher
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -27,7 +28,9 @@ import tv.streamhub.core.domain.model.ChatMessage
 import tv.streamhub.core.domain.model.EmoteProvider
 import tv.streamhub.core.domain.model.Platform
 import java.io.IOException
+import java.util.concurrent.AbstractExecutorService
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class VkVideoChatTest {
@@ -155,6 +158,7 @@ class VkVideoChatTest {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         var pollRound = 0
         val httpClient = OkHttpClient.Builder()
+            .dispatcher(inlineDispatcher())
             .addInterceptor(
                 Interceptor { chain ->
                     val url = chain.request().url.toString()
@@ -226,6 +230,7 @@ class VkVideoChatTest {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         var pollRound = 0
         val httpClient = OkHttpClient.Builder()
+            .dispatcher(inlineDispatcher())
             .addInterceptor(
                 Interceptor { chain ->
                     val url = chain.request().url.toString()
@@ -379,8 +384,52 @@ class VkVideoChatTest {
         job.cancel()
     }
 
+    @Test
+    fun `observeChat 10s handshake watchdog cancels stalled Centrifugo socket without ack`() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val httpClient = buildChatHttpClient(wsChannel = "channel-chat:999", wsToken = "jwt_stall")
+        val wsFactory = FakeWebSocketFactory { ws, listener, request ->
+            val openResponse = Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(101)
+                .message("Switching Protocols")
+                .build()
+            listener.onOpen(ws, openResponse)
+            // Never delivers connect/subscribe ack
+        }
+        val client = VkVideoChatClient(
+            httpClient = httpClient,
+            webSocketFactory = wsFactory,
+            ioDispatcher = dispatcher,
+            reconnectDelaysMs = listOf(2_000L),
+            handshakeTimeoutMs = 10_000L,
+        )
+        val channel = Channel(
+            id = "rasty_airsoft",
+            platform = Platform.VK_VIDEO,
+            slug = "rasty_airsoft",
+            displayName = "rasty_airsoft",
+            isLive = true,
+        )
+        val job = launch(dispatcher) {
+            client.observeChat(channel).collect {}
+        }
+        runCurrent()
+        assertEquals(1, wsFactory.createdSockets.size)
+        assertFalse(wsFactory.createdSockets[0].closed)
+
+        advanceTimeBy(10_001L)
+        runCurrent()
+        assertTrue(wsFactory.createdSockets[0].closed)
+
+        job.cancel()
+        runCurrent()
+    }
+
     private fun buildChatHttpClient(wsChannel: String, wsToken: String): OkHttpClient =
         OkHttpClient.Builder()
+            .dispatcher(inlineDispatcher())
             .addInterceptor(
                 Interceptor { chain ->
                     val url = chain.request().url.toString()
@@ -403,6 +452,17 @@ class VkVideoChatTest {
                 },
             )
             .build()
+
+    private fun inlineDispatcher(): Dispatcher = Dispatcher(
+        object : AbstractExecutorService() {
+            override fun shutdown() = Unit
+            override fun shutdownNow(): MutableList<Runnable> = mutableListOf()
+            override fun isShutdown(): Boolean = false
+            override fun isTerminated(): Boolean = false
+            override fun awaitTermination(timeout: Long, unit: TimeUnit): Boolean = true
+            override fun execute(command: Runnable) = command.run()
+        },
+    )
 
     private fun loadFixture(name: String): String =
         requireNotNull(javaClass.classLoader?.getResourceAsStream(name)) {

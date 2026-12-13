@@ -11,9 +11,11 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import java.io.IOException
+import java.util.Locale
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
@@ -22,7 +24,6 @@ import tv.streamhub.core.domain.model.ChatDisplayMode
 import tv.streamhub.core.domain.model.EmotePerformanceMode
 import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.PlayerBufferProfile
-import tv.streamhub.core.domain.model.StreamLanguageFilter
 import tv.streamhub.core.domain.repository.SettingsRepository
 
 private val Context.streamHubSettingsDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -50,19 +51,23 @@ class DataStoreSettingsRepository(
             }
 
     private fun mapPreferencesToSettings(prefs: Preferences, defaults: AppSettings): AppSettings =
-        applyFeatureSettings(
-            base = AppSettings(
-                emotePerformanceMode = prefs.readEnumOrDefault(KEY_EMOTE_MODE, defaults.emotePerformanceMode),
-                maxEmoteFps = prefs[KEY_MAX_EMOTE_FPS] ?: defaults.maxEmoteFps,
-                bufferProfile = prefs.readEnumOrDefault(KEY_BUFFER_PROFILE, defaults.bufferProfile),
-                chatOverlayEnabled = prefs[KEY_CHAT_OVERLAY] ?: defaults.chatOverlayEnabled,
-                chatDisplayMode = prefs.readEnumOrDefault(KEY_CHAT_DISPLAY_MODE, defaults.chatDisplayMode),
-                chatOverlayOpacity = prefs[KEY_CHAT_OPACITY] ?: defaults.chatOverlayOpacity,
-                chatFontScale = prefs[KEY_CHAT_FONT_SCALE] ?: defaults.chatFontScale,
-                showStatsForNerds = prefs[KEY_STATS_FOR_NERDS] ?: defaults.showStatsForNerds,
-                autoFrameRateEnabled = prefs[KEY_AUTO_FRAME_RATE] ?: defaults.autoFrameRateEnabled,
-                tunneledPlaybackEnabled = prefs[KEY_TUNNELED_PLAYBACK] ?: defaults.tunneledPlaybackEnabled,
-                audioBoostDb = (prefs[KEY_AUDIO_BOOST_DB] ?: defaults.audioBoostDb).coerceIn(0, MAX_AUDIO_BOOST_DB),
+        applyExtendedSettings(
+            base = applyFeatureSettings(
+                base = AppSettings(
+                    emotePerformanceMode = prefs.readEnumOrDefault(KEY_EMOTE_MODE, defaults.emotePerformanceMode),
+                    maxEmoteFps = prefs[KEY_MAX_EMOTE_FPS] ?: defaults.maxEmoteFps,
+                    bufferProfile = prefs.readEnumOrDefault(KEY_BUFFER_PROFILE, defaults.bufferProfile),
+                    chatOverlayEnabled = prefs[KEY_CHAT_OVERLAY] ?: defaults.chatOverlayEnabled,
+                    chatDisplayMode = prefs.readEnumOrDefault(KEY_CHAT_DISPLAY_MODE, defaults.chatDisplayMode),
+                    chatOverlayOpacity = prefs[KEY_CHAT_OPACITY] ?: defaults.chatOverlayOpacity,
+                    chatFontScale = prefs[KEY_CHAT_FONT_SCALE] ?: defaults.chatFontScale,
+                    showStatsForNerds = prefs[KEY_STATS_FOR_NERDS] ?: defaults.showStatsForNerds,
+                    autoFrameRateEnabled = prefs[KEY_AUTO_FRAME_RATE] ?: defaults.autoFrameRateEnabled,
+                    tunneledPlaybackEnabled = prefs[KEY_TUNNELED_PLAYBACK] ?: defaults.tunneledPlaybackEnabled,
+                    audioBoostDb = (prefs[KEY_AUDIO_BOOST_DB] ?: defaults.audioBoostDb).coerceIn(0, MAX_AUDIO_BOOST_DB),
+                ),
+                prefs = prefs,
+                defaults = defaults,
             ),
             prefs = prefs,
             defaults = defaults,
@@ -92,6 +97,34 @@ class DataStoreSettingsRepository(
             KEY_VIDEO_RENDER_SURFACE,
             defaults.videoRenderSurfaceMode,
         ),
+    )
+
+    private fun applyExtendedSettings(
+        base: AppSettings,
+        prefs: Preferences,
+        defaults: AppSettings,
+    ): AppSettings = base.copy(
+        preferredVideoQuality = prefs.readEnumOrDefault(
+            KEY_PREFERRED_VIDEO_QUALITY,
+            defaults.preferredVideoQuality,
+        ),
+        videoCodecPreference = prefs.readEnumOrDefault(
+            KEY_VIDEO_CODEC_PREFERENCE,
+            defaults.videoCodecPreference,
+        ),
+        customHlsRelayScope = prefs.readEnumOrDefault(
+            KEY_CUSTOM_HLS_RELAY_SCOPE,
+            defaults.customHlsRelayScope,
+        ),
+        customHlsRelayEnabled = prefs[KEY_CUSTOM_HLS_RELAY_ENABLED] ?: defaults.customHlsRelayEnabled,
+        chatPosition = prefs.readEnumOrDefault(KEY_CHAT_POSITION, defaults.chatPosition),
+        chatWidthDp = (prefs[KEY_CHAT_WIDTH_DP] ?: defaults.chatWidthDp)
+            .coerceIn(MIN_CHAT_WIDTH_DP, MAX_CHAT_WIDTH_DP),
+        homeSortMode = prefs.readEnumOrDefault(KEY_HOME_SORT_MODE, defaults.homeSortMode),
+        lastOtaCheckEpochMs = (prefs[KEY_LAST_OTA_CHECK_EPOCH_MS] ?: defaults.lastOtaCheckEpochMs)
+            .coerceAtLeast(0L),
+        recentSearchQueries = prefs[KEY_RECENT_SEARCH_QUERIES]?.let(::decodeRecentSearchQueries)
+            ?: defaults.recentSearchQueries,
     )
 
     private inline fun <reified T : Enum<T>> Preferences.readEnumOrDefault(
@@ -172,6 +205,19 @@ class DataStoreSettingsRepository(
         prefs[KEY_SPOILER_FREE_VOD] = settings.spoilerFreeVodMode
         prefs[KEY_ACTIVE_PROFILE_ID] = settings.activeProfileId.trim().ifEmpty { "default" }
         prefs[KEY_VIDEO_RENDER_SURFACE] = settings.videoRenderSurfaceMode.name
+        writeExtendedSettingsToPreferences(prefs, settings)
+    }
+
+    private fun writeExtendedSettingsToPreferences(prefs: MutablePreferences, settings: AppSettings) {
+        prefs[KEY_PREFERRED_VIDEO_QUALITY] = settings.preferredVideoQuality.name
+        prefs[KEY_VIDEO_CODEC_PREFERENCE] = settings.videoCodecPreference.name
+        prefs[KEY_CUSTOM_HLS_RELAY_SCOPE] = settings.customHlsRelayScope.name
+        prefs[KEY_CUSTOM_HLS_RELAY_ENABLED] = settings.customHlsRelayEnabled
+        prefs[KEY_CHAT_POSITION] = settings.chatPosition.name
+        prefs[KEY_CHAT_WIDTH_DP] = settings.chatWidthDp.coerceIn(MIN_CHAT_WIDTH_DP, MAX_CHAT_WIDTH_DP)
+        prefs[KEY_HOME_SORT_MODE] = settings.homeSortMode.name
+        prefs[KEY_LAST_OTA_CHECK_EPOCH_MS] = settings.lastOtaCheckEpochMs.coerceAtLeast(0L)
+        prefs[KEY_RECENT_SEARCH_QUERIES] = encodeRecentSearchQueries(settings.recentSearchQueries)
     }
 
     private fun computeDefaultSettings(): AppSettings {
@@ -197,9 +243,13 @@ class DataStoreSettingsRepository(
         )
     }
 
-    private companion object {
+    internal companion object {
         const val LOW_RAM_THRESHOLD_BYTES = 2_350_000_000L
         const val MAX_AUDIO_BOOST_DB = 12
+        const val MIN_CHAT_WIDTH_DP = 240
+        const val MAX_CHAT_WIDTH_DP = 600
+        const val MAX_RECENT_SEARCH_QUERIES = 10
+
         val KEY_EMOTE_MODE = stringPreferencesKey("emote_mode")
         val KEY_MAX_EMOTE_FPS = intPreferencesKey("max_emote_fps")
         val KEY_BUFFER_PROFILE = stringPreferencesKey("buffer_profile")
@@ -225,5 +275,34 @@ class DataStoreSettingsRepository(
         val KEY_SPOILER_FREE_VOD = booleanPreferencesKey("spoiler_free_vod_mode")
         val KEY_ACTIVE_PROFILE_ID = stringPreferencesKey("active_profile_id")
         val KEY_VIDEO_RENDER_SURFACE = stringPreferencesKey("video_render_surface_mode")
+        val KEY_PREFERRED_VIDEO_QUALITY = stringPreferencesKey("preferred_video_quality")
+        val KEY_VIDEO_CODEC_PREFERENCE = stringPreferencesKey("video_codec_preference")
+        val KEY_CUSTOM_HLS_RELAY_SCOPE = stringPreferencesKey("custom_hls_relay_scope")
+        val KEY_CUSTOM_HLS_RELAY_ENABLED = booleanPreferencesKey("custom_hls_relay_enabled")
+        val KEY_CHAT_POSITION = stringPreferencesKey("chat_position")
+        val KEY_CHAT_WIDTH_DP = intPreferencesKey("chat_width_dp")
+        val KEY_HOME_SORT_MODE = stringPreferencesKey("home_sort_mode")
+        val KEY_LAST_OTA_CHECK_EPOCH_MS = longPreferencesKey("last_ota_check_epoch_ms")
+        val KEY_RECENT_SEARCH_QUERIES = stringPreferencesKey("recent_search_queries")
+
+        internal fun encodeRecentSearchQueries(queries: List<String>): String =
+            queries.asSequence()
+                .map { it.replace('\n', ' ').replace('\r', ' ').trim() }
+                .filter { it.isNotEmpty() }
+                .distinctBy { it.lowercase(Locale.ROOT) }
+                .take(MAX_RECENT_SEARCH_QUERIES)
+                .joinToString("\n")
+
+        internal fun decodeRecentSearchQueries(encoded: String): List<String> =
+            if (encoded.isBlank()) {
+                emptyList()
+            } else {
+                encoded.splitToSequence('\n')
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinctBy { it.lowercase(Locale.ROOT) }
+                    .take(MAX_RECENT_SEARCH_QUERIES)
+                    .toList()
+            }
     }
 }

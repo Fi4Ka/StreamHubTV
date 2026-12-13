@@ -1,5 +1,8 @@
 package tv.streamhub.provider.kick
 
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -8,6 +11,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.intOrNull
+import tv.streamhub.core.domain.model.CategoryInfo
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.ChatBadge
 import tv.streamhub.core.domain.model.ChatMessage
@@ -15,16 +20,19 @@ import tv.streamhub.core.domain.model.Emote
 import tv.streamhub.core.domain.model.EmoteProvider
 import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.PlaybackSource
+import tv.streamhub.core.domain.model.StreamCategoryMatcher
 import tv.streamhub.core.domain.model.StreamInfo
 import tv.streamhub.core.domain.model.StreamProtocol
 import tv.streamhub.core.network.NetworkClientFactory
-import java.text.SimpleDateFormat
-import java.util.Locale
-import java.util.TimeZone
 
 internal data class KickChannelChatMeta(
     val channelId: Long,
     val chatroomId: Long,
+)
+
+internal data class ParsedKickSubcategories(
+    val categories: List<CategoryInfo>,
+    val hasNextPageHint: Boolean?,
 )
 
 internal object KickParsers {
@@ -38,6 +46,33 @@ internal object KickParsers {
             else -> emptyList()
         }
         return items.filter { it.isLive }.mapNotNull { mapCatalogItemToStreamInfo(it, defaultLanguage) }
+    }
+
+    fun parseSubcategories(rawJson: String): ParsedKickSubcategories {
+        val root = runCatching { json.parseToJsonElement(rawJson) }.getOrNull()
+            ?: return ParsedKickSubcategories(emptyList(), null)
+        val (itemsArray, hasNextHint) = extractKickSubcategoriesEnvelope(root)
+        val parsed = itemsArray?.mapNotNull { el ->
+            (el as? JsonObject)?.let(::mapKickSubcategoryObject)
+        }.orEmpty()
+        return ParsedKickSubcategories(categories = parsed, hasNextPageHint = hasNextHint)
+    }
+
+    fun aggregateCategoriesFromStreams(streams: List<StreamInfo>): List<CategoryInfo> {
+        val acc = LinkedHashMap<String, MutableKickCategoryAcc>()
+        streams.forEach { stream -> accumulateKickCategory(stream, acc) }
+        return acc.values
+            .sortedByDescending { it.viewerCount }
+            .map { item ->
+                CategoryInfo(
+                    id = item.key,
+                    name = item.name,
+                    displayName = StreamCategoryMatcher.displayLabel(item.name),
+                    coverUrl = item.coverUrl,
+                    viewerCount = item.viewerCount,
+                    platforms = setOf(Platform.KICK),
+                )
+            }
     }
 
     fun mergeAndDeduplicateStreams(
@@ -127,54 +162,141 @@ internal object KickParsers {
             stream.title.lowercase().contains(needle) ||
             stream.categoryName.lowercase().contains(needle)
     }
+}
 
-    private fun mapCatalogItemToStreamInfo(
-        item: KickLivestreamItemDto,
-        defaultLanguage: String = "",
-    ): StreamInfo? {
-        val channelDto = item.channel
-        val slug = channelDto?.slug?.ifBlank { item.slug }?.trim()?.lowercase().orEmpty()
-        if (slug.isEmpty()) return null
+private data class MutableKickCategoryAcc(
+    val key: String,
+    val name: String,
+    var coverUrl: String?,
+    var viewerCount: Int,
+    var topStreamViewers: Int,
+)
 
-        val displayName = channelDto?.user?.username?.trim()?.takeIf { it.isNotEmpty() } ?: slug
-        val thumbnailUrl = extractKickThumbnailUrl(item.thumbnail)
-        val channel = Channel(
-            id = slug,
-            platform = Platform.KICK,
-            slug = slug,
-            displayName = displayName,
-            avatarUrl = channelDto?.user?.profilePic?.trim()?.takeIf { it.isNotEmpty() },
-            previewImageUrl = thumbnailUrl,
-            isLive = true,
-            externalUserId = channelDto?.userId?.takeIf { it > 0L }?.toString(),
+private fun extractKickSubcategoriesEnvelope(root: JsonElement): Pair<JsonArray?, Boolean?> = when (root) {
+    is JsonArray -> root to null
+    is JsonObject -> {
+        val arr = (root["data"] as? JsonArray)
+            ?: (root["subcategories"] as? JsonArray)
+            ?: (root["categories"] as? JsonArray)
+        arr to resolveKickNextPageHint(root)
+    }
+    else -> null to null
+}
+
+private fun resolveKickNextPageHint(root: JsonObject): Boolean? {
+    val nextPageUrl = (root["next_page_url"] as? JsonPrimitive)?.contentOrNull
+    val currentPage = (root["current_page"] as? JsonPrimitive)?.intOrNull
+    val lastPage = (root["last_page"] as? JsonPrimitive)?.intOrNull
+    return when {
+        root.containsKey("next_page_url") -> !nextPageUrl.isNullOrBlank()
+        currentPage != null && lastPage != null -> currentPage < lastPage
+        else -> null
+    }
+}
+
+private fun mapKickSubcategoryObject(obj: JsonObject): CategoryInfo? {
+    val rawName = (obj.optString("name") ?: obj.optString("title"))?.trim().orEmpty()
+    if (rawName.isEmpty()) return null
+    val canonical = StreamCategoryMatcher.canonicalKey(rawName)
+    val id = listOfNotNull(obj.optString("id"), obj.optString("slug"))
+        .firstNotNullOfOrNull { it.trim().takeIf(String::isNotEmpty) }
+        ?: canonical
+    val cover = extractKickThumbnailUrl(obj["banner"])
+        ?: extractKickThumbnailUrl(obj["icon"])
+        ?: listOfNotNull(obj.optString("banner_url"), obj.optString("src"))
+            .firstNotNullOfOrNull { it.trim().takeIf(String::isNotEmpty) }
+    val viewers = (obj.optIntVal("viewers") ?: obj.optIntVal("viewer_count") ?: 0).coerceAtLeast(0)
+    return CategoryInfo(
+        id = id,
+        name = rawName,
+        displayName = StreamCategoryMatcher.displayLabel(rawName),
+        coverUrl = cover,
+        viewerCount = viewers,
+        platforms = setOf(Platform.KICK),
+    )
+}
+
+private fun accumulateKickCategory(
+    stream: StreamInfo,
+    acc: MutableMap<String, MutableKickCategoryAcc>,
+) {
+    val rawName = stream.categoryName.trim()
+    if (rawName.isEmpty()) return
+    val key = StreamCategoryMatcher.canonicalKey(rawName)
+    val viewers = stream.viewerCount.coerceAtLeast(0)
+    val existing = acc[key]
+    if (existing == null) {
+        acc[key] = MutableKickCategoryAcc(
+            key = key,
+            name = rawName,
+            coverUrl = stream.thumbnailUrl,
+            viewerCount = viewers,
+            topStreamViewers = viewers,
         )
-        return StreamInfo(
-            channel = channel,
-            title = item.sessionTitle.ifBlank { displayName },
-            categoryName = item.categories.firstOrNull()?.name.orEmpty(),
-            viewerCount = item.viewerCount,
-            thumbnailUrl = thumbnailUrl,
-            startedAtEpochMs = parseKickTimestampMs(item.createdAt),
-            language = normalizeKickLanguage(item.language, defaultLanguage),
-        )
+        return
+    }
+    existing.viewerCount += viewers
+    val hasBetterThumb = stream.thumbnailUrl != null && viewers > existing.topStreamViewers
+    if (existing.coverUrl == null || hasBetterThumb) {
+        existing.coverUrl = stream.thumbnailUrl ?: existing.coverUrl
+        existing.topStreamViewers = maxOf(existing.topStreamViewers, viewers)
+    }
+}
+
+private fun mapCatalogItemToStreamInfo(
+    item: KickLivestreamItemDto,
+    defaultLanguage: String = "",
+): StreamInfo? {
+    val channelDto = item.channel
+    val slug = channelDto?.slug?.ifBlank { item.slug }?.trim()?.lowercase().orEmpty()
+    if (slug.isEmpty()) return null
+
+    val displayName = channelDto?.user?.username?.trim()?.takeIf { it.isNotEmpty() } ?: slug
+    val thumbnailUrl = extractKickThumbnailUrl(item.thumbnail)
+    val channel = Channel(
+        id = slug,
+        platform = Platform.KICK,
+        slug = slug,
+        displayName = displayName,
+        avatarUrl = channelDto?.user?.profilePic?.trim()?.takeIf { it.isNotEmpty() },
+        previewImageUrl = thumbnailUrl,
+        isLive = true,
+        externalUserId = channelDto?.userId?.takeIf { it > 0L }?.toString(),
+    )
+    return StreamInfo(
+        channel = channel,
+        title = item.sessionTitle.ifBlank { displayName },
+        categoryName = item.categories.firstOrNull()?.name.orEmpty(),
+        viewerCount = item.viewerCount,
+        thumbnailUrl = thumbnailUrl,
+        startedAtEpochMs = parseKickTimestampMs(item.createdAt),
+        language = normalizeKickLanguage(item.language, defaultLanguage),
+    )
+}
+
+private fun normalizeKickLanguage(raw: String, fallback: String): String =
+    when (raw.trim().lowercase(Locale.ROOT)) {
+        "ru", "russian" -> "ru"
+        "en", "english" -> "en"
+        "" -> fallback.trim().lowercase(Locale.ROOT)
+        else -> raw.trim().lowercase(Locale.ROOT).take(2)
     }
 
-    private fun normalizeKickLanguage(raw: String, fallback: String): String =
-        when (raw.trim().lowercase(Locale.ROOT)) {
-            "ru", "russian" -> "ru"
-            "en", "english" -> "en"
-            "" -> fallback.trim().lowercase(Locale.ROOT)
-            else -> raw.trim().lowercase(Locale.ROOT).take(2)
-        }
-}
+private fun JsonObject.optString(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull
+private fun JsonObject.optIntVal(key: String): Int? = (this[key] as? JsonPrimitive)?.intOrNull
 
 private val KICK_FRACTIONAL_SECONDS_REGEX = Regex("\\.\\d+Z$")
 
 internal fun extractKickThumbnailUrl(element: JsonElement?): String? = when (element) {
-    is JsonPrimitive -> element.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-    is JsonObject -> listOf("url", "src", "responsive")
+    is JsonPrimitive -> element.contentOrNull?.trim()?.substringBefore(' ')?.takeIf { it.isNotEmpty() }
+    is JsonObject -> listOf("url", "src", "responsive", "srcset")
         .firstNotNullOfOrNull { key ->
-            (element[key] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            (element[key] as? JsonPrimitive)?.contentOrNull
+                ?.trim()
+                ?.substringBefore(',')
+                ?.trim()
+                ?.substringBefore(' ')
+                ?.takeIf { it.isNotEmpty() }
         }
     else -> null
 }

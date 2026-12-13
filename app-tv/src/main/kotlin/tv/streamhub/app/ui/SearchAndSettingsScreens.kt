@@ -1,5 +1,6 @@
 package tv.streamhub.app.ui
 
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,11 +18,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -63,15 +64,9 @@ import coil.size.Precision
 import java.io.File
 import tv.streamhub.app.system.OtaReleaseInfo
 import tv.streamhub.app.system.OtaUpdateUiState
-import tv.streamhub.core.domain.model.AdBreakBehavior
 import tv.streamhub.core.domain.model.AppSettings
 import tv.streamhub.core.domain.model.Channel
-import tv.streamhub.core.domain.model.ChatDisplayMode
-import tv.streamhub.core.domain.model.DnsOverHttpsMode
-import tv.streamhub.core.domain.model.EmotePerformanceMode
 import tv.streamhub.core.domain.model.Platform
-import tv.streamhub.core.domain.model.PlayerBufferProfile
-import tv.streamhub.core.domain.model.VideoRenderSurfaceMode
 import tv.streamhub.feature.companion.CompanionServerState
 
 private val QuickSearchPresets = listOf("Dota", "CS2", "Tarkov", "Танки", "GTA")
@@ -90,6 +85,8 @@ internal data class SearchCallbacks(
 internal fun SearchScreen(
     search: SearchUiState,
     favoriteKeys: Set<String>,
+    recentQueries: List<String> = emptyList(),
+    liveCategoryTags: List<String> = emptyList(),
     callbacks: SearchCallbacks,
 ) {
     Column(
@@ -109,10 +106,16 @@ internal fun SearchScreen(
             onOpenSettings = callbacks.onOpenSettings,
         )
 
+        val suggestionTags = remember(recentQueries, liveCategoryTags) {
+            (recentQueries.take(6) + liveCategoryTags.take(6) + QuickSearchPresets)
+                .distinctBy { it.lowercase() }
+                .take(10)
+        }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(QuickSearchPresets, key = { it }, contentType = { "preset_chip" }) { preset ->
-                Button(onClick = { callbacks.onSubmitSearch(preset) }) {
-                    Text(text = preset)
+            items(suggestionTags, key = { "tag_$it" }, contentType = { "preset_chip" }) { tag ->
+                val isRecent = recentQueries.any { it.equals(tag, ignoreCase = true) }
+                Button(onClick = { callbacks.onSubmitSearch(tag) }) {
+                    Text(text = if (isRecent) "↺ $tag" else tag)
                 }
             }
         }
@@ -134,9 +137,9 @@ internal fun SearchScreen(
         SearchResultsContent(
             search = search,
             favoriteKeys = favoriteKeys,
-            onOpenChannel = callbacks.onOpenChannel,
-            onOpenChannelProfile = callbacks.onOpenChannelProfile,
-            onToggleFavorite = callbacks.onToggleFavorite,
+            recentQueries = recentQueries,
+            liveCategoryTags = liveCategoryTags,
+            callbacks = callbacks,
         )
     }
 }
@@ -270,10 +273,16 @@ private fun SearchBasicTextInput(
 private fun SearchResultsContent(
     search: SearchUiState,
     favoriteKeys: Set<String>,
-    onOpenChannel: (Channel) -> Unit,
-    onOpenChannelProfile: (Channel) -> Unit,
-    onToggleFavorite: (Channel) -> Unit,
+    recentQueries: List<String>,
+    liveCategoryTags: List<String>,
+    callbacks: SearchCallbacks,
 ) {
+    val gridState = rememberLazyGridState()
+    LaunchedEffect(search.selectedPlatform, search.query) {
+        if (gridState.firstVisibleItemIndex > 0) {
+            gridState.scrollToItem(0)
+        }
+    }
     when {
         search.isSearching && search.results.isEmpty() -> {
             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -293,30 +302,47 @@ private fun SearchResultsContent(
         }
 
         search.results.isEmpty() -> {
-            EmptyStateTvCard(
-                title = if (search.query.isBlank()) "Готов к поиску" else "Ничего не найдено",
-                description = "Выберите тег выше (например, Dota или Tarkov), " +
-                    "чтобы увидеть живые каналы VK / Twitch / Kick.",
-                badgeText = search.selectedPlatform?.shortBadge ?: "ALL",
-                badgeColor = Color(search.selectedPlatform?.accentColorHex ?: Platform.VK_VIDEO.accentColorHex),
-                onClick = {},
-            )
+            val quickPicks = (liveCategoryTags.ifEmpty { QuickSearchPresets }).take(6)
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                EmptyStateTvCard(
+                    title = if (search.query.isBlank()) "Быстрый поиск без клавиатуры" else "Ничего не найдено",
+                    description = if (recentQueries.isNotEmpty()) {
+                        "Последние запросы доступны выше (↺) или выберите популярную игру прямо сейчас."
+                    } else {
+                        "Выберите популярную игру ниже или отправьте запрос с телефона через QR."
+                    },
+                    badgeText = search.selectedPlatform?.shortBadge ?: "ALL",
+                    badgeColor = Color(search.selectedPlatform?.accentColorHex ?: Platform.VK_VIDEO.accentColorHex),
+                    onClick = { quickPicks.firstOrNull()?.let(callbacks.onSubmitSearch) },
+                )
+                if (search.query.isBlank() && quickPicks.isNotEmpty()) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        items(quickPicks, key = { "live_tag_$it" }, contentType = { "live_tag_chip" }) { tag ->
+                            Button(onClick = { callbacks.onSubmitSearch(tag) }) {
+                                Text(text = "🔥 $tag")
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         else -> {
             LazyVerticalGrid(
+                state = gridState,
                 columns = GridCells.Fixed(3),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
+                contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
                 modifier = Modifier.fillMaxSize(),
             ) {
                 items(search.results, key = { it.compositeKey }, contentType = { "search_card" }) { channel ->
                     SearchResultCard(
                         channel = channel,
                         isFavorite = channel.compositeKey in favoriteKeys,
-                        onOpen = { onOpenChannel(channel) },
-                        onOpenProfile = { onOpenChannelProfile(channel) },
-                        onToggleFavorite = { onToggleFavorite(channel) },
+                        onOpen = { callbacks.onOpenChannel(channel) },
+                        onOpenProfile = { callbacks.onOpenChannelProfile(channel) },
+                        onToggleFavorite = { callbacks.onToggleFavorite(channel) },
                     )
                 }
             }
@@ -361,17 +387,18 @@ private fun SearchResultCard(
 @Composable
 private fun SearchCardThumbnail(channel: Channel) {
     val accent = Color(channel.platform.accentColorHex)
+    val bgGradient = remember(accent) {
+        Brush.linearGradient(
+            colors = listOf(Color(0xFF1A2230), accent.copy(alpha = 0.28f), Color(0xFF141B26)),
+        )
+    }
     val imageUrl = channel.previewImageUrl?.takeIf { it.isNotBlank() }
     val avatarFallback = channel.avatarUrl?.takeIf { it.isNotBlank() }
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(118.dp)
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(Color(0xFF1A2230), accent.copy(alpha = 0.28f), Color(0xFF141B26)),
-                ),
-            ),
+            .background(bgGradient),
     ) {
         if (imageUrl != null) {
             SearchCoilImage(
@@ -476,7 +503,7 @@ private fun SearchCoilImage(
             .data(url)
             .size(widthPx, heightPx)
             .precision(Precision.INEXACT)
-            .allowHardware(true)
+            .allowHardware(Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
             .build()
     }
     AsyncImage(
@@ -494,18 +521,24 @@ internal data class SettingsCallbacks(
     val onCycleEmoteMode: () -> Unit,
     val onCycleBufferProfile: () -> Unit,
     val onCycleChatDisplayMode: () -> Unit,
+    val onCycleChatPosition: () -> Unit = {},
+    val onCycleChatWidthDp: () -> Unit = {},
     val onCycleChatOpacity: () -> Unit,
     val onCycleChatFontScale: () -> Unit,
     val onToggleStatsForNerds: () -> Unit,
     val onToggleAutoFrameRate: () -> Unit,
     val onToggleTunneledPlayback: () -> Unit,
     val onCycleVideoRenderSurfaceMode: () -> Unit = {},
+    val onCyclePreferredVideoQuality: () -> Unit = {},
+    val onCycleVideoCodecPreference: () -> Unit = {},
     val onCycleAudioBoost: () -> Unit,
     val onToggleClockOverlay: () -> Unit,
     val onToggleHideChatBots: () -> Unit,
     val onToggleHideChatCommands: () -> Unit,
     val onCycleDnsMode: () -> Unit,
     val onCycleAdBreakBehavior: () -> Unit = {},
+    val onCycleCustomHlsRelayState: () -> Unit = {},
+    val onTestCustomHlsRelay: () -> Unit = {},
     val onClearCustomHlsRelay: () -> Unit = {},
     val onToggleSpoilerFreeVod: () -> Unit = {},
     val onCycleFamilyProfile: () -> Unit = {},
@@ -526,231 +559,26 @@ internal fun SettingsScreen(
     savedTwitchUsername: String? = null,
     savedKickUsername: String? = null,
     savedVkUsername: String? = null,
+    relayTestStatus: String? = null,
+    otaInstallFeedback: String? = null,
     oauthCallbacks: OAuthLoginCallbacks = OAuthLoginCallbacks(),
 ) {
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        item(key = "settings_header", contentType = "settings_header") {
-            SectionHeader(
-                title = "Настройки ТВ-хаба (DataStore)",
-                subtitle = "Изменения сохраняются локально и оптимизированы под ТВ-приставки (1.5–2 ГБ ОЗУ)",
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-        }
-        item(key = "settings_companion", contentType = "settings_card") {
-            QrCompanionCard(
-                companion = companion,
-                onToggle = callbacks.onToggleCompanionServer,
-            )
-        }
-        item(key = "settings_twitch_oauth", contentType = "settings_card") {
-            OAuthLoginCard(
-                oauthState = oauthState,
-                savedTwitchUsername = savedTwitchUsername,
-                savedKickUsername = savedKickUsername,
-                savedVkUsername = savedVkUsername,
-                callbacks = oauthCallbacks,
-            )
-        }
-        settingsOptionItems(settings = settings, callbacks = callbacks)
-        item(key = "settings_ota", contentType = "settings_card") {
-            OtaUpdateCard(
-                otaState = otaState,
-                currentVersionName = currentVersionName,
-                onCheck = callbacks.onCheckOtaUpdate,
-                onDownload = callbacks.onDownloadOtaUpdate,
-                onInstall = callbacks.onInstallOtaApk,
-            )
-        }
-    }
-}
-
-private fun androidx.compose.foundation.lazy.LazyListScope.settingsOptionItems(
-    settings: AppSettings,
-    callbacks: SettingsCallbacks,
-) {
-    chatAndEmoteSettingItems(settings = settings, callbacks = callbacks)
-    playerAndSystemSettingItems(settings = settings, callbacks = callbacks)
-    networkAndAdSettingItems(settings = settings, callbacks = callbacks)
-    item(key = "set_spoiler_free", contentType = "setting_item") {
-        SettingActionCard(
-            title = "Анти-спойлер для записей турниров (VOD)",
-            value = if (settings.spoilerFreeVodMode) "Включён (счёт, превью и длина скрыты)" else "Выключен",
-            onClick = callbacks.onToggleSpoilerFreeVod,
-        )
-    }
-    item(key = "set_family_profile", contentType = "setting_item") {
-        val profileLabel = when (settings.activeProfileId) {
-            "kids" -> "🧒 Детский (без чата и 18+/казино)"
-            "esports" -> "🏆 Киберспорт (отдельное избранное)"
-            else -> "👤 Основной"
-        }
-        SettingActionCard(
-            title = "Локальный профиль семьи (без аккаунта)",
-            value = profileLabel,
-            onClick = callbacks.onCycleFamilyProfile,
-        )
-    }
-}
-
-private fun androidx.compose.foundation.lazy.LazyListScope.chatAndEmoteSettingItems(
-    settings: AppSettings,
-    callbacks: SettingsCallbacks,
-) {
-    item(key = "set_emote_mode", contentType = "setting_item") {
-        SettingActionCard(
-            title = "Режим смайлов 7TV / BTTV / FFZ",
-            value = when (settings.emotePerformanceMode) {
-                EmotePerformanceMode.ANIMATED -> "Анимированные (WebP / GIF)"
-                EmotePerformanceMode.STATIC -> "Статичные (экономия ОЗУ/CPU)"
-                EmotePerformanceMode.DISABLED -> "Отключены"
-            },
-            onClick = callbacks.onCycleEmoteMode,
-        )
-    }
-    item(key = "set_chat_mode", contentType = "setting_item") {
-        SettingActionCard(
-            title = "Режим отображения чата",
-            value = when (settings.chatDisplayMode) {
-                ChatDisplayMode.OVERLAY -> "Оверлей"
-                ChatDisplayMode.SIDEBAR -> "Боковая панель"
-                ChatDisplayMode.HIDDEN -> "Скрыт"
-            },
-            onClick = callbacks.onCycleChatDisplayMode,
-        )
-    }
-    item(key = "set_chat_opacity", contentType = "setting_item") {
-        SettingActionCard(
-            title = "Прозрачность чата",
-            value = "${(settings.chatOverlayOpacity * 100).toInt()}%",
-            onClick = callbacks.onCycleChatOpacity,
-        )
-    }
-    item(key = "set_chat_font", contentType = "setting_item") {
-        SettingActionCard(
-            title = "Размер шрифта чата",
-            value = "${(settings.chatFontScale * 100).toInt()}%",
-            onClick = callbacks.onCycleChatFontScale,
-        )
-    }
-    item(key = "set_hide_bots", contentType = "setting_item") {
-        SettingActionCard(
-            title = "Скрывать ботов в чате (Nightbot / StreamElements)",
-            value = if (settings.hideChatBots) "Включено" else "Выключено",
-            onClick = callbacks.onToggleHideChatBots,
-        )
-    }
-    item(key = "set_hide_cmds", contentType = "setting_item") {
-        SettingActionCard(
-            title = "Скрывать !команды в чате",
-            value = if (settings.hideChatCommands) "Включено" else "Выключено",
-            onClick = callbacks.onToggleHideChatCommands,
-        )
-    }
-}
-
-private fun androidx.compose.foundation.lazy.LazyListScope.playerAndSystemSettingItems(
-    settings: AppSettings,
-    callbacks: SettingsCallbacks,
-) {
-    item(key = "set_buffer_profile", contentType = "setting_item") {
-        SettingActionCard(
-            title = "Профиль буфера ExoPlayer (Media3)",
-            value = when (settings.bufferProfile) {
-                PlayerBufferProfile.LOW_RAM_1_5GB -> "Слабая приставка (1.5–2 ГБ ОЗУ)"
-                PlayerBufferProfile.BALANCED -> "Сбалансированный"
-                PlayerBufferProfile.LOW_LATENCY -> "Минимальная задержка"
-            },
-            onClick = callbacks.onCycleBufferProfile,
-        )
-    }
-    item(key = "set_stats_nerds", contentType = "setting_item") {
-        SettingActionCard(
-            title = "Статистика кадров (Stats for Nerds)",
-            value = if (settings.showStatsForNerds) "Включена" else "Выключена",
-            onClick = callbacks.onToggleStatsForNerds,
-        )
-    }
-    item(key = "set_afr", contentType = "setting_item") {
-        SettingActionCard(
-            title = "Автофреймрейт (AFR)",
-            value = if (settings.autoFrameRateEnabled) "Включён (подстройка Гц ТВ)" else "Выключен",
-            onClick = callbacks.onToggleAutoFrameRate,
-        )
-    }
-    item(key = "set_audio_boost", contentType = "setting_item") {
-        SettingActionCard(
-            title = "Усиление громкости (LoudnessEnhancer)",
-            value = if (settings.audioBoostDb > 0) "+${settings.audioBoostDb} дБ" else "Выключено (0 дБ)",
-            onClick = callbacks.onCycleAudioBoost,
-        )
-    }
-    item(key = "set_video_surface", contentType = "setting_item") {
-        SettingActionCard(
-            title = "Режим видеовывода (если серый/чёрный экран)",
-            value = when (settings.videoRenderSurfaceMode) {
-                VideoRenderSurfaceMode.AUTO -> "Авто (SberBox / Android ≤ 9 → TextureView)"
-                VideoRenderSurfaceMode.TEXTURE_VIEW -> "TextureView (совместимый режим)"
-                VideoRenderSurfaceMode.SURFACE_VIEW -> "SurfaceView (стандартный)"
-            },
-            onClick = callbacks.onCycleVideoRenderSurfaceMode,
-        )
-    }
-    item(key = "set_tunneled", contentType = "setting_item") {
-        SettingActionCard(
-            title = "Туннельный вывод видео (Tunneled Playback)",
-            value = if (settings.tunneledPlaybackEnabled) "Включён (экономия CPU / 4K)" else "Выключен (совместимость)",
-            onClick = callbacks.onToggleTunneledPlayback,
-        )
-    }
-    item(key = "set_clock_overlay", contentType = "setting_item") {
-        SettingActionCard(
-            title = "Часы поверх видеоплеера",
-            value = if (settings.showClockOverlay) "Включены" else "Выключены",
-            onClick = callbacks.onToggleClockOverlay,
-        )
-    }
-}
-
-private fun androidx.compose.foundation.lazy.LazyListScope.networkAndAdSettingItems(
-    settings: AppSettings,
-    callbacks: SettingsCallbacks,
-) {
-    item(key = "set_doh", contentType = "setting_item") {
-        SettingActionCard(
-            title = "DNS-over-HTTPS (DoH)",
-            value = when (settings.dnsOverHttpsMode) {
-                DnsOverHttpsMode.SYSTEM -> "Системный DNS"
-                DnsOverHttpsMode.CLOUDFLARE -> "Cloudflare (1.1.1.1)"
-                DnsOverHttpsMode.GOOGLE -> "Google (8.8.8.8)"
-            },
-            onClick = callbacks.onCycleDnsMode,
-        )
-    }
-    item(key = "set_ad_break", contentType = "setting_item") {
-        SettingActionCard(
-            title = "Рекламные паузы в HLS (Auto-Mute / 2-е окно)",
-            value = when (settings.adBreakBehavior) {
-                AdBreakBehavior.DIM_10_PERCENT -> "Приглушать до 10% (2-е окно в Multistream)"
-                AdBreakBehavior.MUTE -> "Выключать звук (Mute)"
-                AdBreakBehavior.OFF -> "Без изменений"
-            },
-            onClick = callbacks.onCycleAdBreakBehavior,
-        )
-    }
-    item(key = "set_hls_relay", contentType = "setting_item") {
-        val relayLabel = settings.customHlsRelayUrl.trim().takeIf { it.isNotEmpty() }
-            ?.let { "Активен (OK = сбросить): ${it.take(36)}" }
-            ?: "Выключен (настраивается в QR-Компаньоне)"
-        SettingActionCard(
-            title = "Пользовательский HLS Relay / Proxy (BYO)",
-            value = relayLabel,
-            onClick = callbacks.onClearCustomHlsRelay,
-        )
-    }
+    CategorizedSettingsContent(
+        uiContext = SettingsUiContext(
+            settings = settings,
+            companion = companion,
+            otaState = otaState,
+            currentVersionName = currentVersionName,
+            oauthState = oauthState,
+            savedTwitchUsername = savedTwitchUsername,
+            savedKickUsername = savedKickUsername,
+            savedVkUsername = savedVkUsername,
+            relayTestStatus = relayTestStatus,
+            otaInstallFeedback = otaInstallFeedback,
+        ),
+        callbacks = callbacks,
+        oauthCallbacks = oauthCallbacks,
+    )
 }
 
 private data class OtaCardPresentation(
@@ -812,9 +640,10 @@ private fun buildOtaCardPresentation(
 }
 
 @Composable
-private fun OtaUpdateCard(
+internal fun OtaUpdateCard(
     otaState: OtaUpdateUiState,
     currentVersionName: String,
+    installFeedback: String? = null,
     onCheck: () -> Unit,
     onDownload: (OtaReleaseInfo) -> Unit,
     onInstall: (File) -> Unit,
@@ -846,6 +675,15 @@ private fun OtaUpdateCard(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (!installFeedback.isNullOrBlank()) {
+                Text(
+                    text = installFeedback,
+                    color = Color(0xFFFFB74D),
+                    fontSize = 12.sp,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         Spacer(modifier = Modifier.width(16.dp))
         Button(onClick = ui.onAction) {
@@ -855,7 +693,7 @@ private fun OtaUpdateCard(
 }
 
 @Composable
-private fun QrCompanionCard(
+internal fun QrCompanionCard(
     companion: CompanionServerState,
     onToggle: () -> Unit,
 ) {
@@ -949,7 +787,7 @@ private fun QrCompanionRunningContent(companion: CompanionServerState) {
 }
 
 @Composable
-private fun SettingActionCard(
+internal fun SettingActionCard(
     title: String,
     value: String,
     onClick: () -> Unit,

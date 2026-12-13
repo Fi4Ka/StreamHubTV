@@ -1,5 +1,6 @@
 package tv.streamhub.core.domain.model
 
+import java.util.Locale
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -57,18 +58,24 @@ enum class StreamLanguageFilter(
 }
 
 object StreamCategoryMatcher {
+    private val WHITESPACE_REGEX = Regex("\\s+")
+
     private val aliasToCanonical: Map<String, String> = mapOf(
         "counter-strike" to "counter-strike",
         "counter-strike 2" to "counter-strike",
         "counter-strike: global offensive" to "counter-strike",
         "cs2" to "counter-strike",
         "cs:go" to "counter-strike",
+        "кс 2" to "counter-strike",
+        "кс2" to "counter-strike",
         "grand theft auto v" to "grand theft auto v",
+        "grand theft auto 5" to "grand theft auto v",
         "gta v" to "grand theft auto v",
         "gta 5" to "grand theft auto v",
         "gta rp" to "grand theft auto v",
         "just chatting" to "just chatting",
         "общение" to "just chatting",
+        "разговоры" to "just chatting",
         "irl" to "just chatting",
         "dota 2" to "dota 2",
         "дота 2" to "dota 2",
@@ -76,9 +83,42 @@ object StreamCategoryMatcher {
         "мир танков" to "world of tanks",
         "escape from tarkov" to "escape from tarkov",
         "побег из таркова" to "escape from tarkov",
+        "тарков" to "escape from tarkov",
+        "eft" to "escape from tarkov",
         "league of legends" to "league of legends",
+        "лига легенд" to "league of legends",
+        "lol" to "league of legends",
         "minecraft" to "minecraft",
         "майнкрафт" to "minecraft",
+        "pubg" to "pubg: battlegrounds",
+        "pubg: battlegrounds" to "pubg: battlegrounds",
+        "playerunknown's battlegrounds" to "pubg: battlegrounds",
+        "пабг" to "pubg: battlegrounds",
+        "valorant" to "valorant",
+        "валорант" to "valorant",
+        "apex legends" to "apex legends",
+        "апекс" to "apex legends",
+        "rust" to "rust",
+        "раст" to "rust",
+        "path of exile 2" to "path of exile 2",
+        "poe 2" to "path of exile 2",
+        "poe2" to "path of exile 2",
+        "deadlock" to "deadlock",
+        "дедлок" to "deadlock",
+        "world of warcraft" to "world of warcraft",
+        "wow" to "world of warcraft",
+        "hearthstone" to "hearthstone",
+        "хартстоун" to "hearthstone",
+        "fortnite" to "fortnite",
+        "фортнайт" to "fortnite",
+        "ea sports fc 25" to "ea sports fc 25",
+        "fc 25" to "ea sports fc 25",
+        "fc25" to "ea sports fc 25",
+        "fifa 25" to "ea sports fc 25",
+        "s.t.a.l.k.e.r. 2" to "s.t.a.l.k.e.r. 2",
+        "s.t.a.l.k.e.r. 2: heart of chornobyl" to "s.t.a.l.k.e.r. 2",
+        "stalker 2" to "s.t.a.l.k.e.r. 2",
+        "сталкер 2" to "s.t.a.l.k.e.r. 2",
     )
 
     private val canonicalDisplayNames: Map<String, String> = mapOf(
@@ -88,17 +128,31 @@ object StreamCategoryMatcher {
         "dota 2" to "Dota 2",
         "world of tanks" to "World of Tanks",
         "escape from tarkov" to "Escape from Tarkov",
+        "league of legends" to "League of Legends",
+        "minecraft" to "Minecraft",
+        "pubg: battlegrounds" to "PUBG: Battlegrounds",
+        "valorant" to "Valorant",
+        "apex legends" to "Apex Legends",
+        "rust" to "Rust",
+        "path of exile 2" to "Path of Exile 2",
+        "deadlock" to "Deadlock",
+        "world of warcraft" to "World of Warcraft",
+        "hearthstone" to "Hearthstone",
+        "fortnite" to "Fortnite",
+        "ea sports fc 25" to "EA Sports FC 25",
+        "s.t.a.l.k.e.r. 2" to "S.T.A.L.K.E.R. 2",
     )
 
     fun canonicalKey(raw: String): String {
-        val trimmed = raw.trim().lowercase()
-        return aliasToCanonical[trimmed] ?: trimmed
+        val normalized = raw.trim().replace(WHITESPACE_REGEX, " ").lowercase(Locale.ROOT)
+        return aliasToCanonical[normalized] ?: normalized
     }
 
     fun displayLabel(raw: String): String {
-        val key = canonicalKey(raw)
+        val trimmed = raw.trim().replace(WHITESPACE_REGEX, " ")
+        val key = canonicalKey(trimmed)
         if (key.isEmpty()) return ""
-        return canonicalDisplayNames[key] ?: raw.trim()
+        return canonicalDisplayNames[key] ?: normalizeAllCapsDisplayName(trimmed)
     }
 
     fun matches(streamCategory: String, selectedCategory: String): Boolean {
@@ -107,7 +161,46 @@ object StreamCategoryMatcher {
         if (streamKey.isEmpty() || targetKey.isEmpty()) return false
         return streamKey == targetKey || streamKey.contains(targetKey) || targetKey.contains(streamKey)
     }
+
+    private fun normalizeAllCapsDisplayName(trimmed: String): String {
+        val hasLetter = trimmed.any { it.isLetter() }
+        val hasLower = trimmed.any { it.isLowerCase() }
+        if (!hasLetter || hasLower || trimmed.length <= 3) return trimmed
+        return trimmed.split(' ').joinToString(" ") { word ->
+            val letterCount = word.count { it.isLetter() }
+            if (letterCount >= 4 && !word.contains('.')) {
+                val lowerWord = word.lowercase(Locale.ROOT)
+                lowerWord.replaceFirstChar { ch ->
+                    if (ch.isLowerCase()) ch.titlecase(Locale.ROOT) else ch.toString()
+                }
+            } else {
+                word
+            }
+        }
+    }
 }
+
+@Serializable
+data class CategoryInfo(
+    val id: String,
+    val name: String,
+    val displayName: String = name,
+    val coverUrl: String? = null,
+    val viewerCount: Int = 0,
+    val platforms: Set<Platform> = emptySet(),
+)
+
+@Serializable
+data class StreamPage(
+    val streams: List<StreamInfo>,
+    val nextCursor: String? = null,
+)
+
+@Serializable
+data class CategoryPage(
+    val categories: List<CategoryInfo>,
+    val nextCursor: String? = null,
+)
 
 @Serializable
 data class StreamInfo(
@@ -135,6 +228,8 @@ data class PlaybackSource(
     val bitrateKbps: Int? = null,
     val headers: Map<String, String> = emptyMap(),
     val isLowLatency: Boolean = false,
+    val isUserRelay: Boolean = false,
+    val authStatusNote: String? = null,
 )
 
 @Serializable
