@@ -460,7 +460,10 @@ internal fun mergeCategoriesAcrossPlatforms(
                     platforms = platforms,
                 )
             } else {
+                val preferredName = raw.name.takeIf { sourcePlatform == Platform.TWITCH && it.isNotBlank() }
+                    ?: existing.name
                 grouped[key] = existing.copy(
+                    name = preferredName,
                     coverUrl = existing.coverUrl?.takeIf { it.isNotBlank() } ?: raw.coverUrl,
                     viewerCount = existing.viewerCount + raw.viewerCount,
                     platforms = existing.platforms + platforms,

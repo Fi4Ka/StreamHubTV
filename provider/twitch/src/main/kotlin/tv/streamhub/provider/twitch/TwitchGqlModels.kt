@@ -99,11 +99,17 @@ internal data class TwitchGameCatalogNodeDto(
 )
 
 @Serializable
+internal data class TwitchBroadcastSettingsDto(
+    val language: String = "",
+)
+
+@Serializable
 internal data class TwitchUserDto(
     val id: String = "",
     val login: String = "",
     val displayName: String = "",
     val profileImageURL: String = "",
+    val broadcastSettings: TwitchBroadcastSettingsDto? = null,
     val stream: TwitchUserStreamDto? = null,
 )
 

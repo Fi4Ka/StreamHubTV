@@ -22,12 +22,13 @@ import tv.streamhub.feature.companion.QrCodeMatrix
 fun QrCodeView(
     matrix: QrCodeMatrix,
     modifier: Modifier = Modifier,
+    sizeDp: androidx.compose.ui.unit.Dp = 152.dp,
 ) {
     Box(
         modifier = modifier
-            .size(180.dp)
-            .background(Color.White, RoundedCornerShape(12.dp))
-            .padding(12.dp),
+            .size(sizeDp)
+            .background(Color.White, RoundedCornerShape(10.dp))
+            .padding(10.dp),
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val count = matrix.size

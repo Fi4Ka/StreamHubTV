@@ -31,10 +31,10 @@ internal object TwitchQueries {
     private val json: Json = NetworkClientFactory.defaultJson
 
     private const val STREAM_NODE_FIELDS = """
-        id title viewersCount broadcasterLanguage createdAt
+        id title viewersCount createdAt
         previewImageURL(width: 640, height: 360)
         game { name }
-        broadcaster { id login displayName profileImageURL(width: 70) }
+        broadcaster { id login displayName profileImageURL(width: 70) broadcastSettings { language } }
     """
 
     private const val TOP_STREAMS_GQL = """
@@ -114,9 +114,9 @@ internal object TwitchQueries {
     private const val USER_LIVE_STREAM_GQL = """
         query(${'$'}login: String!) {
           user(login: ${'$'}login) {
-            id login displayName profileImageURL(width: 70)
+            id login displayName profileImageURL(width: 70) broadcastSettings { language }
             stream {
-              id title viewersCount broadcasterLanguage createdAt
+              id title viewersCount createdAt
               previewImageURL(width: 640, height: 360)
               game { name }
             }
@@ -364,6 +364,10 @@ private val twitchIsoUtcFormat = object : ThreadLocal<SimpleDateFormat>() {
 private fun mapStreamNode(node: TwitchStreamNodeDto?, fallbackLanguage: String = ""): StreamInfo? {
     val broadcaster = node?.broadcaster ?: return null
     val channel = mapUserToChannel(broadcaster)?.copy(isLive = true) ?: return null
+    val resolvedLanguage = broadcaster.broadcastSettings?.language?.trim()?.lowercase(Locale.ROOT)
+        ?.takeIf { it.isNotEmpty() }
+        ?: node.broadcasterLanguage.trim().lowercase(Locale.ROOT).takeIf { it.isNotEmpty() }
+        ?: fallbackLanguage
     return StreamInfo(
         channel = channel,
         title = node.title.ifBlank { channel.displayName },
@@ -371,7 +375,7 @@ private fun mapStreamNode(node: TwitchStreamNodeDto?, fallbackLanguage: String =
         viewerCount = node.viewersCount,
         thumbnailUrl = node.previewImageURL.takeIf { it.isNotBlank() },
         startedAtEpochMs = parseIsoTimestampMs(node.createdAt),
-        language = node.broadcasterLanguage.trim().lowercase(Locale.ROOT).ifEmpty { fallbackLanguage },
+        language = resolvedLanguage,
     )
 }
 
@@ -460,6 +464,7 @@ private fun mapTwitchUserResponseToLiveStream(response: TwitchUserResponse): Str
         viewerCount = stream.viewersCount,
         thumbnailUrl = stream.previewImageURL.takeIf { it.isNotBlank() },
         startedAtEpochMs = parseIsoTimestampMs(stream.createdAt),
+        language = user.broadcastSettings?.language?.trim()?.lowercase(Locale.ROOT).orEmpty(),
     )
 }
 

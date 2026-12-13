@@ -1,6 +1,7 @@
 package tv.streamhub.provider.twitch
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -9,7 +10,7 @@ import tv.streamhub.core.domain.model.Platform
 class TwitchCatalogFilterTest {
 
     @Test
-    fun `buildTopStreamsBody encodes RU language as String list, requests broadcasterLanguage, and normalizes CS2`() {
+    fun `buildTopStreamsBody encodes RU language, requests broadcastSettings language, and normalizes CS2`() {
         val body = TwitchQueries.buildTopStreamsBody(
             limit = 24,
             language = "ru",
@@ -18,7 +19,8 @@ class TwitchCatalogFilterTest {
         assertTrue(body.contains("\"game\":\"Counter-Strike\""))
         assertTrue(body.contains("\"langs\":[\"RU\"]"))
         assertTrue(body.contains("[String!]"))
-        assertTrue(body.contains("broadcasterLanguage"))
+        assertTrue(body.contains("broadcastSettings { language }"))
+        assertFalse(body.contains("broadcasterLanguage"))
         assertTrue(body.contains("hasNextPage"))
 
         val pagedBody = TwitchQueries.buildTopStreamsBody(
@@ -31,7 +33,7 @@ class TwitchCatalogFilterTest {
     }
 
     @Test
-    fun `parseStreamsPage reads game streams edges, broadcasterLanguage, and nextCursor`() {
+    fun `parseStreamsPage reads game streams edges, broadcastSettings language, and nextCursor`() {
         val raw = """
             {
               "data": {
@@ -45,12 +47,12 @@ class TwitchCatalogFilterTest {
                           "id": "101",
                           "title": "FACEIT 3500 ELO",
                           "viewersCount": 14500,
-                          "broadcasterLanguage": "RU",
                           "game": { "name": "Counter-Strike" },
                           "broadcaster": {
                             "id": "555",
                             "login": "cs2_pro_ru",
-                            "displayName": "CS2ProRU"
+                            "displayName": "CS2ProRU",
+                            "broadcastSettings": { "language": "RU" }
                           }
                         }
                       }

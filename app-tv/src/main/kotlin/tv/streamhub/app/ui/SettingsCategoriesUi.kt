@@ -14,8 +14,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -73,8 +75,24 @@ internal fun CategorizedSettingsContent(
     oauthCallbacks: OAuthLoginCallbacks,
 ) {
     var selectedCategory by remember { mutableStateOf(SettingsCategory.PLAYER) }
+    val rightListState = rememberLazyListState()
     val hasOtaUpdate = uiContext.otaState is OtaUpdateUiState.Available ||
         uiContext.otaState is OtaUpdateUiState.ReadyToInstall
+
+    LaunchedEffect(selectedCategory) {
+        rightListState.scrollToItem(0)
+    }
+    LaunchedEffect(uiContext.companion.isRunning, selectedCategory) {
+        if (selectedCategory == SettingsCategory.ACCOUNTS && uiContext.companion.isRunning) {
+            rightListState.animateScrollToItem(0)
+        }
+    }
+    val waitingForOAuthQr = uiContext.oauthState is TwitchOAuthUiState.WaitingForUser
+    LaunchedEffect(waitingForOAuthQr, selectedCategory) {
+        if (selectedCategory == SettingsCategory.ACCOUNTS && waitingForOAuthQr) {
+            rightListState.animateScrollToItem(1)
+        }
+    }
 
     Column(
         modifier = Modifier.fillMaxSize(),
@@ -86,22 +104,23 @@ internal fun CategorizedSettingsContent(
         )
         Row(
             modifier = Modifier.fillMaxSize(),
-            horizontalArrangement = Arrangement.spacedBy(20.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             SettingsCategoryRail(
                 selected = selectedCategory,
                 hasOtaUpdate = hasOtaUpdate,
                 onSelect = { selectedCategory = it },
                 modifier = Modifier
-                    .width(260.dp)
+                    .width(236.dp)
                     .fillMaxHeight(),
             )
             LazyColumn(
+                state = rightListState,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight(),
                 contentPadding = PaddingValues(top = 4.dp, bottom = 28.dp, end = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 when (selectedCategory) {
                     SettingsCategory.PLAYER -> playerCategoryItems(uiContext.settings, callbacks)

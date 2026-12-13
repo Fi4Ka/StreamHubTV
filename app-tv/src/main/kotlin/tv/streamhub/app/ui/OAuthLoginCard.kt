@@ -1,6 +1,8 @@
 package tv.streamhub.app.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,11 +12,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Button
@@ -61,26 +69,33 @@ internal fun OAuthLoginCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(14.dp))
-            .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
                 Text(
-                    text = "Аккаунты Twitch / Kick / VK Видео Live (OAuth QR & PKCE)",
+                    text = "Аккаунты Twitch / Kick / VK Видео Live",
                     color = MaterialTheme.colorScheme.onSurface,
-                    fontSize = 18.sp,
+                    fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "Импорт подписок, чат от своего ника и просмотр без пре-ролла (Turbo/подписки)",
+                    text = "Импорт подписок, чат от своего ника и статус Twitch Turbo",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 13.sp,
+                    fontSize = 12.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             OAuthHeaderActionButton(
@@ -180,37 +195,7 @@ private fun OAuthStateDetails(
     callbacks: OAuthLoginCallbacks,
 ) {
     when (oauthState) {
-        is TwitchOAuthUiState.WaitingForUser -> {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                QrCodeView(matrix = oauthState.qrMatrix)
-                Spacer(modifier = Modifier.width(20.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "1. Отсканируйте QR или откройте:",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 13.sp,
-                    )
-                    Text(
-                        text = oauthState.verificationUri,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = "2. Введите код активации:",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 13.sp,
-                    )
-                    Text(
-                        text = oauthState.userCode,
-                        color = Color.White,
-                        fontSize = 28.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace,
-                    )
-                }
-            }
-        }
+        is TwitchOAuthUiState.WaitingForUser -> OAuthWaitingForUserQrRow(oauthState)
         is TwitchOAuthUiState.ImportingFollows -> {
             Text(
                 text = "Аккаунт @${oauthState.username} подключён • импорт подписок...",
@@ -252,6 +237,55 @@ private fun OAuthStateDetails(
                     Button(onClick = callbacks.onDisconnectTwitch) { Text(text = "Выйти") }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun OAuthWaitingForUserQrRow(oauthState: TwitchOAuthUiState.WaitingForUser) {
+    var qrFocused by remember { mutableStateOf(false) }
+    val borderColor = if (qrFocused) MaterialTheme.colorScheme.primary else Color(0x22FFFFFF)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0x33000000), RoundedCornerShape(10.dp))
+            .border(width = 2.dp, color = borderColor, shape = RoundedCornerShape(10.dp))
+            .onFocusChanged { qrFocused = it.isFocused }
+            .focusable()
+            .padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        QrCodeView(matrix = oauthState.qrMatrix, sizeDp = 144.dp)
+        Spacer(modifier = Modifier.width(16.dp))
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = "1. Отсканируйте QR или откройте:",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 12.sp,
+            )
+            Text(
+                text = oauthState.verificationUri,
+                color = MaterialTheme.colorScheme.primary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "2. Введите код активации:",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 12.sp,
+            )
+            Text(
+                text = oauthState.userCode,
+                color = Color.White,
+                fontSize = 24.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace,
+            )
         }
     }
 }

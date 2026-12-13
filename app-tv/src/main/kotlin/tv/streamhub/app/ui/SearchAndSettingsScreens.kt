@@ -701,29 +701,39 @@ internal fun QrCompanionCard(
         modifier = Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp))
-            .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
                 Text(
-                    text = "QR-Компаньон (управление со смартфона)",
+                    text = "QR-Компаньон (пульт и звук в телефон)",
                     color = MaterialTheme.colorScheme.onSurface,
-                    fontSize = 17.sp,
+                    fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "Добавляйте каналы, ищите на ТВ и управляйте токенами по локальному Wi-Fi",
+                    text = "Поиск с телефона, ночной звук в наушники и настройка релея по Wi-Fi",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 13.sp,
+                    fontSize = 12.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             Button(onClick = onToggle) {
-                Text(text = if (companion.isRunning) "Остановить сервер" else "Запустить QR-компаньон")
+                Text(
+                    text = if (companion.isRunning) "Остановить" else "Запустить QR",
+                    maxLines = 1,
+                )
             }
         }
 
@@ -731,7 +741,7 @@ internal fun QrCompanionCard(
             Text(
                 text = "Ошибка: $error",
                 color = Color(0xFFFF6B6B),
-                fontSize = 14.sp,
+                fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
             )
         }
@@ -744,41 +754,51 @@ internal fun QrCompanionCard(
 
 @Composable
 private fun QrCompanionRunningContent(companion: CompanionServerState) {
+    var qrFocused by remember { mutableStateOf(false) }
+    val borderColor = if (qrFocused) MaterialTheme.colorScheme.primary else Color(0x22FFFFFF)
     Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(20.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0x33000000), RoundedCornerShape(10.dp))
+            .border(width = 2.dp, color = borderColor, shape = RoundedCornerShape(10.dp))
+            .onFocusChanged { qrFocused = it.isFocused }
+            .focusable()
+            .padding(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         companion.qrMatrix?.let { matrix ->
-            QrCodeView(matrix = matrix)
+            QrCodeView(matrix = matrix, sizeDp = 144.dp)
         }
         Column(
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
                 text = companion.localUrl ?: "http://0.0.0.0:${companion.port}",
                 color = MaterialTheme.colorScheme.primary,
-                fontSize = 16.sp,
+                fontSize = 15.sp,
                 fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = "PIN: ${companion.sessionPin}",
                 color = MaterialTheme.colorScheme.onSurface,
-                fontSize = 26.sp,
+                fontSize = 24.sp,
                 fontWeight = FontWeight.Bold,
             )
             Text(
                 text = "Подключено телефонов: ${companion.connectedClients}",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 14.sp,
+                fontSize = 13.sp,
             )
             companion.lastEventMessage?.let { eventMsg ->
                 Text(
-                    text = "Последнее действие: $eventMsg",
+                    text = "Последнее: $eventMsg",
                     color = Color(0xFF7EE787),
-                    fontSize = 13.sp,
-                    maxLines = 2,
+                    fontSize = 12.sp,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -800,21 +820,26 @@ internal fun SettingActionCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surface)
-                .padding(horizontal = 20.dp, vertical = 16.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = title,
                 color = MaterialTheme.colorScheme.onSurface,
-                fontSize = 16.sp,
+                fontSize = 15.sp,
                 fontWeight = FontWeight.Medium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
             Text(
                 text = value,
                 color = MaterialTheme.colorScheme.primary,
-                fontSize = 15.sp,
+                fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
