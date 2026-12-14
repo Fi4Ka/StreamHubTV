@@ -71,6 +71,7 @@ class CompanionServerController(
     private val channelEmotesRef = AtomicReference<() -> List<CompanionEmoteOption>> { emptyList() }
     private val diagnosticsRef = AtomicReference<() -> String> { "{}" }
     private val pkceBridgeRef = AtomicReference(CompanionPkceBridge())
+    private val pkceSessions = PkceSessionStore(clockMs = clockMs)
     private val privateListeningProxy = PrivateListeningProxyRegistry()
     private val idleStopJobRef = AtomicReference<Job?>(null)
     private val pendingStopJobRef = AtomicReference<Job?>(null)
@@ -83,6 +84,17 @@ class CompanionServerController(
     private val mutableCommands = MutableSharedFlow<CompanionRemoteCommand>(extraBufferCapacity = 16)
     val commands: SharedFlow<CompanionRemoteCommand> = mutableCommands.asSharedFlow()
 
+    private val privateAudioHub = PrivateAudioHub { count ->
+        if (count > 0) {
+            idleStopJobRef.getAndSet(null)?.cancel()
+            cancelPendingStop()
+        } else if (mutableState.value.isRunning && mutableState.value.connectedClients == 0) {
+            scheduleIdleAutoStop()
+        }
+    }
+
+    val activePrivateAudioClientCount: StateFlow<Int> = privateAudioHub.activeAudioClients
+
     private val wsHub = CompanionWsHub { count ->
         mutableState.update { current ->
             if (current.isRunning) current.copy(connectedClients = count) else current
@@ -90,9 +102,14 @@ class CompanionServerController(
         if (count > 0) {
             idleStopJobRef.getAndSet(null)?.cancel()
             cancelPendingStop()
-        } else if (mutableState.value.isRunning) {
+        } else if (mutableState.value.isRunning && privateAudioHub.activeAudioClients.value == 0) {
             scheduleIdleAutoStop()
         }
+    }
+
+    fun publishPrivateAudioPacket(packet: ByteArray) {
+        if (!mutableState.value.isRunning || packet.isEmpty()) return
+        privateAudioHub.publish(packet)
     }
 
     fun setActiveChannel(active: CompanionActiveChannel?) {
@@ -121,7 +138,8 @@ class CompanionServerController(
     fun togglePrivateListening(): Boolean {
         var nextState = false
         mutableState.update { current ->
-            nextState = !current.privateListeningEnabled && activePlaybackSourceRef.get() != null
+            val hasActiveTarget = activePlaybackSourceRef.get() != null || activeChannelRef.get() != null
+            nextState = !current.privateListeningEnabled && hasActiveTarget
             current.copy(privateListeningEnabled = nextState)
         }
         if (nextState) {
@@ -178,7 +196,7 @@ class CompanionServerController(
         } else {
             val delayedJob = controllerScope.launch {
                 delay(delayMs)
-                stopIfIdleAndNotPrivateListening()
+                stopServer(onlyIfIdle = true)
             }
             pendingStopJobRef.getAndSet(delayedJob)?.cancel()
         }
@@ -275,6 +293,8 @@ class CompanionServerController(
         val moduleFn = CompanionModuleFunction { app ->
             app.attributes.put(CompanionWsHubAttrKey, wsHub)
             app.attributes.put(CompanionPrivateListeningProxyAttrKey, privateListeningProxy)
+            app.attributes.put(CompanionPrivateAudioHubAttrKey, privateAudioHub)
+            app.attributes.put(CompanionPkceSessionsAttrKey, pkceSessions)
             app.configureCompanionRouting(
                 favoritesRepository = favoritesRepository,
                 settingsRepository = settingsRepository,
@@ -329,45 +349,47 @@ class CompanionServerController(
 
     suspend fun stop() {
         cancelPendingStop()
-        lifecycleMutex.withLock {
-            performStopLocked()
-        }
+        stopServer(onlyIfIdle = false)
     }
 
-    private suspend fun stopIfIdleAndNotPrivateListening() {
+    private suspend fun stopServer(onlyIfIdle: Boolean) {
         lifecycleMutex.withLock {
-            val current = mutableState.value
-            if (!current.isRunning || current.privateListeningEnabled || current.connectedClients > 0) {
-                return
+            if (onlyIfIdle) {
+                val current = mutableState.value
+                val hasClients = current.connectedClients > 0 || privateAudioHub.activeAudioClients.value > 0
+                val hasPkce = pkceSessions.hasActiveSessions()
+                if (current.isRunning && hasPkce && !hasClients) {
+                    scheduleIdleAutoStop()
+                }
+                val keepRunning = !current.isRunning || current.privateListeningEnabled || hasClients || hasPkce
+                if (keepRunning) return@withLock
             }
-            performStopLocked()
+            idleStopJobRef.getAndSet(null)?.cancel()
+            val activeServer = server
+            val activeEngineJob = engineJob
+            server = null
+            engineJob = null
+            activePin.set("")
+            activeLanIp.set(null)
+            activePlaybackSourceRef.set(null)
+            privateListeningProxy.clear()
+            pkceSessions.clear()
+            mutableState.value = CompanionServerState(isRunning = false, port = port)
+            controllerScope.launch {
+                wsHub.closeAll("Companion server stopped")
+                privateAudioHub.closeAll("Companion server stopped")
+            }
+            runCatching {
+                activeServer?.stop(STOP_GRACE_MS, STOP_TIMEOUT_MS)
+            }
+            activeEngineJob?.cancel()
         }
-    }
-
-    private fun performStopLocked() {
-        idleStopJobRef.getAndSet(null)?.cancel()
-        val activeServer = server
-        val activeEngineJob = engineJob
-        server = null
-        engineJob = null
-        activePin.set("")
-        activeLanIp.set(null)
-        activePlaybackSourceRef.set(null)
-        privateListeningProxy.clear()
-        mutableState.value = CompanionServerState(isRunning = false, port = port)
-        controllerScope.launch {
-            wsHub.closeAll("Companion server stopped")
-        }
-        runCatching {
-            activeServer?.stop(STOP_GRACE_MS, STOP_TIMEOUT_MS)
-        }
-        activeEngineJob?.cancel()
     }
 
     private fun scheduleIdleAutoStop() {
         val job = controllerScope.launch {
             delay(IDLE_AUTO_STOP_MS)
-            stopIfIdleAndNotPrivateListening()
+            stopServer(onlyIfIdle = true)
         }
         idleStopJobRef.getAndSet(job)?.cancel()
     }
@@ -394,6 +416,7 @@ class CompanionServerController(
         if (rotated) {
             controllerScope.launch {
                 wsHub.closeAll("Session PIN rotated")
+                privateAudioHub.closeAll("Session PIN rotated")
             }
         }
     }

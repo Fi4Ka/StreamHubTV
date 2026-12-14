@@ -78,6 +78,7 @@ internal data class SearchCallbacks(
     val onOpenChannel: (Channel) -> Unit,
     val onOpenChannelProfile: (Channel) -> Unit = {},
     val onToggleFavorite: (Channel) -> Unit,
+    val onOpenCategory: (String) -> Unit = {},
     val onOpenSettings: () -> Unit,
 )
 
@@ -103,7 +104,16 @@ internal fun SearchScreen(
             isSearching = search.isSearching,
             onQueryChange = callbacks.onQueryChange,
             onSubmit = { callbacks.onSubmitSearch(search.query) },
+            onVoiceQuery = callbacks.onSubmitSearch,
             onOpenSettings = callbacks.onOpenSettings,
+        )
+
+        val matchingCategories = remember(search.query, liveCategoryTags, search.results) {
+            findMatchingGameCategories(search.query, liveCategoryTags, search.results)
+        }
+        SearchMatchingCategoriesRow(
+            categories = matchingCategories,
+            onSelectCategory = callbacks.onOpenCategory,
         )
 
         val suggestionTags = remember(recentQueries, liveCategoryTags) {
@@ -150,6 +160,7 @@ private fun SearchInputRow(
     isSearching: Boolean,
     onQueryChange: (String) -> Unit,
     onSubmit: () -> Unit,
+    onVoiceQuery: (String) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     Row(
@@ -163,6 +174,7 @@ private fun SearchInputRow(
             onSubmit = onSubmit,
             modifier = Modifier.weight(1f),
         )
+        VoiceSearchActionButton(onRecognizedQuery = onVoiceQuery)
         Button(onClick = onSubmit) {
             Text(text = if (isSearching) "Поиск..." else "Найти")
         }
@@ -337,12 +349,18 @@ private fun SearchResultsContent(
                 modifier = Modifier.fillMaxSize(),
             ) {
                 items(search.results, key = { it.compositeKey }, contentType = { "search_card" }) { channel ->
+                    val openContextMenu = LocalOpenChannelContextMenu.current
                     SearchResultCard(
                         channel = channel,
                         isFavorite = channel.compositeKey in favoriteKeys,
-                        onOpen = { callbacks.onOpenChannel(channel) },
-                        onOpenProfile = { callbacks.onOpenChannelProfile(channel) },
-                        onToggleFavorite = { callbacks.onToggleFavorite(channel) },
+                        onPrimaryClick = {
+                            if (channel.isLive) {
+                                callbacks.onOpenChannel(channel)
+                            } else {
+                                callbacks.onOpenChannelProfile(channel)
+                            }
+                        },
+                        onOpenMenu = { openContextMenu(ChannelContextMenuTarget(channel = channel)) },
                     )
                 }
             }
@@ -354,38 +372,37 @@ private fun SearchResultsContent(
 private fun SearchResultCard(
     channel: Channel,
     isFavorite: Boolean,
-    onOpen: () -> Unit,
-    onOpenProfile: () -> Unit,
-    onToggleFavorite: () -> Unit,
+    onPrimaryClick: () -> Unit,
+    onOpenMenu: () -> Unit,
 ) {
-    Column(
+    Card(
+        onClick = onPrimaryClick,
         modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surface),
+            .fillMaxWidth()
+            .tvContextMenuTrigger(onOpenMenu),
     ) {
-        SearchCardThumbnail(channel = channel)
         Column(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surface),
         ) {
-            SearchCardChannelIdentity(channel = channel)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = onOpen) {
-                    Text(text = if (channel.isLive) "Эфир" else "Открыть")
-                }
-                Button(onClick = onOpenProfile) {
-                    Text(text = "Канал")
-                }
-                Button(onClick = onToggleFavorite) {
-                    Text(text = if (isFavorite) "★" else "☆")
-                }
+            SearchCardThumbnail(channel = channel, isFavorite = isFavorite)
+            Column(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                SearchCardChannelIdentity(channel = channel)
+                SearchCardLiveMetadata(channel = channel)
             }
         }
     }
 }
 
 @Composable
-private fun SearchCardThumbnail(channel: Channel) {
+private fun SearchCardThumbnail(
+    channel: Channel,
+    isFavorite: Boolean = false,
+) {
     val accent = Color(channel.platform.accentColorHex)
     val bgGradient = remember(accent) {
         Brush.linearGradient(
@@ -431,9 +448,27 @@ private fun SearchCardThumbnail(channel: Channel) {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            PlatformBadgeChip(text = channel.platform.shortBadge, accentColor = accent)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                PlatformBadgeChip(text = channel.platform.shortBadge, accentColor = accent)
+                if (isFavorite) {
+                    PlatformBadgeChip(
+                        text = "★",
+                        accentColor = Color(0xFFFFB300),
+                        textColor = Color.Black,
+                    )
+                }
+            }
+            val liveBadge = if (channel.isLive) {
+                val viewers = channel.liveViewerCount
+                    ?.takeIf { it > 0 }
+                    ?.let { " • ${formatViewerCount(it)}" }
+                    .orEmpty()
+                "LIVE$viewers"
+            } else {
+                "OFFLINE"
+            }
             PlatformBadgeChip(
-                text = if (channel.isLive) "LIVE" else "OFFLINE",
+                text = liveBadge,
                 accentColor = if (channel.isLive) Color(0xFFE53935) else Color(0xFF58657A),
                 textColor = Color.White,
             )
@@ -541,6 +576,8 @@ internal data class SettingsCallbacks(
     val onTestCustomHlsRelay: () -> Unit = {},
     val onClearCustomHlsRelay: () -> Unit = {},
     val onToggleSpoilerFreeVod: () -> Unit = {},
+    val onTogglePipOnHome: () -> Unit = {},
+    val onToggleFloatingChatAutoFade: () -> Unit = {},
     val onCycleFamilyProfile: () -> Unit = {},
     val onToggleCompanionServer: () -> Unit,
     val onCheckOtaUpdate: () -> Unit,

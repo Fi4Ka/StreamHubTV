@@ -53,6 +53,16 @@ class TwitchProvider(
     )
 
     private val chatClient = TwitchIrcChatClient(webSocketFactory = webSocketFactory)
+    private val clipSourcesCacheLock = Any()
+    private val clipSourcesCache = object : LinkedHashMap<String, List<PlaybackSource>>(
+        MAX_CACHED_CLIPS + 1,
+        0.75f,
+        true,
+    ) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, List<PlaybackSource>>?,
+        ): Boolean = size > MAX_CACHED_CLIPS
+    }
 
     override val platform: Platform = Platform.TWITCH
 
@@ -244,7 +254,29 @@ class TwitchProvider(
         val login = channel.slug.ifBlank { channel.id }.trim().lowercase()
         if (login.isEmpty()) return@runCatching emptyList()
         val raw = executeGqlPost(TwitchVodAndClipExtractor.buildChannelClipsBody(login, limit.coerceIn(1, 30)))
-        TwitchVodAndClipExtractor.parseChannelClips(channel, raw)
+        val (clips, sourcesByClip) = TwitchClipPlaybackExtractor.parseChannelClipsWithSources(channel, raw)
+        synchronized(clipSourcesCacheLock) {
+            sourcesByClip.forEach { (clipId, sources) ->
+                if (sources.isNotEmpty()) {
+                    clipSourcesCache[clipId] = sources
+                }
+            }
+        }
+        clips
+    }.onFailure { if (it is CancellationException) throw it }
+
+    suspend fun resolveClipPlaybackSources(clipSlug: String): Result<List<PlaybackSource>> = runCatching {
+        val slug = clipSlug.trim()
+        if (slug.isEmpty()) throw IOException("Не указан slug клипа Twitch")
+        val cached = synchronized(clipSourcesCacheLock) { clipSourcesCache[slug] }
+        if (!cached.isNullOrEmpty()) return@runCatching cached
+        val raw = executeGqlPost(TwitchClipPlaybackExtractor.buildClipPlaybackBody(slug))
+        val parsed = TwitchClipPlaybackExtractor.parseClipPlaybackSources(raw)
+        if (parsed.isEmpty()) throw IOException("Видеопоток клипа Twitch недоступен")
+        synchronized(clipSourcesCacheLock) {
+            clipSourcesCache[slug] = parsed
+        }
+        parsed
     }.onFailure { if (it is CancellationException) throw it }
 
     private suspend fun fetchChannelLiveStreamsBatch(logins: List<String>): List<StreamInfo> =
@@ -289,6 +321,7 @@ class TwitchProvider(
         private const val MAX_GQL_LIMIT = 100
         private const val GQL_BATCH_CHUNK_SIZE = 25
         private const val MAX_CONCURRENT_CHANNEL_CHECKS = 5
+        private const val MAX_CACHED_CLIPS = 64
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     }
 }

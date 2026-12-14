@@ -3,9 +3,15 @@ package tv.streamhub.provider.twitch
 import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel as CoroutineChannel
@@ -16,6 +22,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Request
@@ -167,8 +175,28 @@ internal class TwitchIrcChatClient(
     private val handshakeTimeoutMs: Long = DEFAULT_HANDSHAKE_TIMEOUT_MS,
     private val authTimeoutMs: Long = DEFAULT_AUTH_TIMEOUT_MS,
     private val sendSettleDelayMs: Long = DEFAULT_SEND_SETTLE_DELAY_MS,
+    private val sendIdleTimeoutMs: Long = DEFAULT_SEND_IDLE_TIMEOUT_MS,
+    idleDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val nickProvider: () -> String = { "justinfan${Random.nextInt(10_000, 100_000)}" },
 ) {
+    private class PersistentSendSession(
+        val cleanToken: String,
+        val nick: String,
+    ) {
+        val authSignal = CompletableDeferred<Unit>()
+        val disconnected = AtomicBoolean(false)
+        val activeRejectionRef = AtomicReference<CompletableDeferred<String>?>(null)
+
+        @Volatile
+        var webSocket: WebSocket? = null
+
+        @Volatile
+        var idleCloseJob: Job? = null
+    }
+
+    private val sendMutex = Mutex()
+    private val idleScope = CoroutineScope(SupervisorJob() + idleDispatcher)
+    private var currentSendSession: PersistentSendSession? = null
 
     fun observeChat(channel: Channel): Flow<ChatMessage> = channelFlow {
         val login = TwitchIrcSendCodec.sanitizeChannelLogin(channel.slug.ifBlank { channel.id })
@@ -205,41 +233,135 @@ internal class TwitchIrcChatClient(
         authToken: PlatformAuthToken,
     ): Result<Unit> = runCatching {
         val params = TwitchIrcSendCodec.validateParams(channel, text, authToken)
-        val authSignal = CompletableDeferred<Unit>()
-        val postSendRejection = CompletableDeferred<String>()
-        val request = buildIrcRequest()
-        val listener = createSendWebSocketListener(params, authSignal, postSendRejection)
-        val webSocket = webSocketFactory.newWebSocket(request, listener)
+        sendMutex.withLock {
+            deliverOverPersistentSocketLocked(params)
+        }
+    }.onFailure { if (it is CancellationException) throw it }
 
+    suspend fun closeSendSession() {
+        sendMutex.withLock {
+            currentSendSession?.let { disposeSendSessionLocked(it, "Twitch send session closed") }
+        }
+    }
+
+    private suspend fun deliverOverPersistentSocketLocked(params: ValidatedIrcSendParams) {
+        val privMsgFrame = TwitchIrcSendCodec.buildPrivMsgFrame(params.login, params.sanitizedText)
+        val reusable = currentSendSession
+            ?.takeIf { !it.disconnected.get() && it.webSocket != null }
+            ?.takeIf { it.cleanToken == params.cleanToken && it.nick == params.nick }
+        if (reusable != null) {
+            reusable.idleCloseJob?.cancel()
+            reusable.idleCloseJob = null
+            val rejection = CompletableDeferred<String>()
+            reusable.activeRejectionRef.set(rejection)
+            if (reusable.webSocket?.send(privMsgFrame) == true) {
+                awaitSendSettleAndRearmLocked(reusable, rejection)
+                return
+            }
+            reusable.activeRejectionRef.set(null)
+            disposeSendSessionLocked(reusable, "Twitch IRC send socket broken")
+        }
+
+        val rejection = CompletableDeferred<String>()
+        val freshSession = openAuthenticatedSendSessionLocked(params, rejection)
+        val ws = freshSession.webSocket
+        if (ws == null || !ws.send(privMsgFrame)) {
+            freshSession.activeRejectionRef.set(null)
+            disposeSendSessionLocked(freshSession, "Twitch IRC send failed")
+            throw IOException("Не удалось отправить сообщение в чат Twitch")
+        }
+        awaitSendSettleAndRearmLocked(freshSession, rejection)
+    }
+
+    private suspend fun openAuthenticatedSendSessionLocked(
+        params: ValidatedIrcSendParams,
+        initialRejection: CompletableDeferred<String>,
+    ): PersistentSendSession {
+        currentSendSession?.let { disposeSendSessionLocked(it, "Twitch IRC re-authenticating") }
+        val session = PersistentSendSession(cleanToken = params.cleanToken, nick = params.nick)
+        session.activeRejectionRef.set(initialRejection)
+        val ws = webSocketFactory.newWebSocket(buildIrcRequest(), createSendWebSocketListener(session))
+        session.webSocket = ws
+        runCatching {
+            withTimeout(authTimeoutMs) {
+                session.authSignal.await()
+            }
+        }.onFailure { err ->
+            val isTimeout = err is TimeoutCancellationException
+            val isCancelled = !isTimeout && err is CancellationException
+            disposeSendSessionLocked(session, "Twitch IRC auth failed", cancelNow = isTimeout || isCancelled)
+            throw if (isTimeout) {
+                IOException("Превышено время ожидания авторизации Twitch IRC", err)
+            } else {
+                err
+            }
+        }
+        currentSendSession = session
+        return session
+    }
+
+    private suspend fun awaitSendSettleAndRearmLocked(
+        session: PersistentSendSession,
+        rejection: CompletableDeferred<String>,
+    ) {
         try {
-            try {
-                withTimeout(authTimeoutMs) {
-                    authSignal.await()
-                }
-            } catch (timeout: TimeoutCancellationException) {
-                throw IOException("Превышено время ожидания авторизации Twitch IRC", timeout)
-            }
-
-            val privMsgFrame = TwitchIrcSendCodec.buildPrivMsgFrame(params.login, params.sanitizedText)
-            if (!webSocket.send(privMsgFrame)) {
-                throw IOException("Не удалось отправить сообщение в чат Twitch")
-            }
             if (sendSettleDelayMs > 0L) {
-                val rejection = withTimeoutOrNull(sendSettleDelayMs) {
-                    postSendRejection.await()
+                val rejectedReason = withTimeoutOrNull(sendSettleDelayMs) {
+                    rejection.await()
                 }
-                if (rejection != null) {
-                    throw IOException(rejection)
+                if (rejectedReason != null) {
+                    throw IOException(rejectedReason)
                 }
             }
         } finally {
+            session.activeRejectionRef.compareAndSet(rejection, null)
             if (!currentCoroutineContext().isActive) {
-                runCatching { webSocket.cancel() }
+                disposeSendSessionLocked(session, "Twitch send cancelled", cancelNow = true)
+            } else if (session.disconnected.get()) {
+                disposeSendSessionLocked(session, "Twitch send disconnected")
             } else {
-                runCatching { webSocket.close(NORMAL_CLOSURE_CODE, "Twitch chat message sent") }
+                scheduleIdleCloseLocked(session)
             }
         }
-    }.onFailure { if (it is CancellationException) throw it }
+    }
+
+    private fun scheduleIdleCloseLocked(session: PersistentSendSession) {
+        session.idleCloseJob?.cancel()
+        if (sendIdleTimeoutMs <= 0L) {
+            disposeSendSessionLocked(session, "Twitch chat message sent")
+            return
+        }
+        session.idleCloseJob = idleScope.launch {
+            delay(sendIdleTimeoutMs)
+            sendMutex.withLock {
+                if (currentSendSession === session) {
+                    disposeSendSessionLocked(session, "Twitch chat send idle timeout")
+                }
+            }
+        }
+    }
+
+    private fun disposeSendSessionLocked(
+        session: PersistentSendSession,
+        reason: String,
+        cancelNow: Boolean = false,
+    ) {
+        session.disconnected.set(true)
+        session.idleCloseJob?.cancel()
+        session.idleCloseJob = null
+        if (currentSendSession === session) {
+            currentSendSession = null
+        }
+        val ws = session.webSocket
+        session.webSocket = null
+        if (ws != null) {
+            if (cancelNow) {
+                runCatching { ws.cancel() }
+            } else {
+                runCatching { ws.close(NORMAL_CLOSURE_CODE, reason) }
+            }
+        }
+    }
 
     private fun buildIrcRequest(): Request = Request.Builder()
         .url(wsUrl)
@@ -314,14 +436,12 @@ internal class TwitchIrcChatClient(
     }
 
     private fun createSendWebSocketListener(
-        params: ValidatedIrcSendParams,
-        authSignal: CompletableDeferred<Unit>,
-        postSendRejection: CompletableDeferred<String>,
+        session: PersistentSendSession,
     ): WebSocketListener = object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
             webSocket.send("CAP REQ :twitch.tv/commands twitch.tv/tags")
-            webSocket.send(TwitchIrcSendCodec.buildPassFrame(params.cleanToken))
-            webSocket.send(TwitchIrcSendCodec.buildNickFrame(params.nick))
+            webSocket.send(TwitchIrcSendCodec.buildPassFrame(session.cleanToken))
+            webSocket.send(TwitchIrcSendCodec.buildNickFrame(session.nick))
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
@@ -331,14 +451,20 @@ internal class TwitchIrcChatClient(
                     line.isEmpty() -> Unit
                     TwitchIrcParser.isPing(line) -> webSocket.send(TwitchIrcParser.buildPongReply(line))
                     TwitchIrcSendCodec.isAuthFailureNotice(line) -> {
-                        authSignal.completeExceptionally(
+                        session.disconnected.set(true)
+                        session.authSignal.completeExceptionally(
                             IOException("Ошибка авторизации Twitch IRC: проверьте OAuth-токен"),
                         )
+                        runCatching { webSocket.close(NORMAL_CLOSURE_CODE, "Auth failed") }
                     }
-                    TwitchIrcSendCodec.isIrcWelcome001(line) -> authSignal.complete(Unit)
+                    TwitchIrcSendCodec.isIrcWelcome001(line) -> session.authSignal.complete(Unit)
+                    line.endsWith(" RECONNECT") || line == "RECONNECT" -> {
+                        session.disconnected.set(true)
+                        runCatching { webSocket.close(NORMAL_CLOSURE_CODE, "Server requested reconnect") }
+                    }
                     else -> {
                         extractTwitchChatRejectionOrNull(line)?.let { reason ->
-                            postSendRejection.complete(reason)
+                            session.activeRejectionRef.get()?.complete(reason)
                         }
                     }
                 }
@@ -346,25 +472,31 @@ internal class TwitchIrcChatClient(
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            session.disconnected.set(true)
+            session.idleCloseJob?.cancel()
             webSocket.close(code, reason)
-            if (!authSignal.isCompleted) {
-                authSignal.completeExceptionally(
+            if (!session.authSignal.isCompleted) {
+                session.authSignal.completeExceptionally(
                     IOException("Соединение с чатом Twitch закрыто ($code)"),
                 )
             }
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-            if (!authSignal.isCompleted) {
-                authSignal.completeExceptionally(
+            session.disconnected.set(true)
+            session.idleCloseJob?.cancel()
+            if (!session.authSignal.isCompleted) {
+                session.authSignal.completeExceptionally(
                     IOException("Соединение с чатом Twitch закрыто ($code)"),
                 )
             }
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-            if (!authSignal.isCompleted) {
-                authSignal.completeExceptionally(
+            session.disconnected.set(true)
+            session.idleCloseJob?.cancel()
+            if (!session.authSignal.isCompleted) {
+                session.authSignal.completeExceptionally(
                     IOException("Ошибка подключения к чату Twitch: ${t.message ?: "WebSocket error"}", t),
                 )
             }
@@ -446,6 +578,7 @@ internal class TwitchIrcChatClient(
         const val DEFAULT_HANDSHAKE_TIMEOUT_MS: Long = 10_000L
         const val DEFAULT_AUTH_TIMEOUT_MS: Long = 8_000L
         const val DEFAULT_SEND_SETTLE_DELAY_MS: Long = 500L
+        const val DEFAULT_SEND_IDLE_TIMEOUT_MS: Long = 90_000L
 
         private const val MAX_SEEN_IDS = 500
         private const val LINE_BUFFER_CAPACITY = 256

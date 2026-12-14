@@ -32,6 +32,7 @@ import tv.streamhub.app.system.OtaUpdateUiState
 import tv.streamhub.core.domain.model.AppSettings
 import tv.streamhub.core.domain.model.BuiltInFamilyProfiles
 import tv.streamhub.core.domain.model.Channel
+import tv.streamhub.core.domain.model.ClipInfo
 import tv.streamhub.core.domain.model.ChatDisplayMode
 import tv.streamhub.core.domain.model.ChatMessage
 import tv.streamhub.core.domain.model.EmotePerformanceMode
@@ -125,6 +126,8 @@ data class PlayerScreenCallbacks(
     val onSwitchToMirrorVideo: (StreamInfo) -> Unit = {},
     val onRestoreOriginalVideo: () -> Unit = {},
     val onOpenChannelFromDrawer: (StreamInfo) -> Unit = {},
+    val onPlaybackEnded: () -> Unit = {},
+    val onOpenMosaicQuad: () -> Unit = {},
     val onRetry: () -> Unit,
     val onClose: () -> Unit,
 )
@@ -213,6 +216,18 @@ class StreamHubViewModel(
     internal var lastVodHeatmapBufferVersion: Long = -1L
     internal var previousPlayback: ActivePlaybackState? = null
     internal var preOffloadChatMode: ChatDisplayMode = ChatDisplayMode.OVERLAY
+    internal var clipQueue: List<ClipInfo> = emptyList()
+    internal var clipQueueIndex: Int = -1
+    internal var lastLiveFavoriteKeys: Set<String>? = null
+    internal var liveWatcherJob: Job? = null
+    internal var liveToastClearJob: Job? = null
+    internal var undoRemovalJob: Job? = null
+    internal val mutablePendingUndoFavorite = MutableStateFlow<FavoriteChannel?>(null)
+    val pendingUndoFavorite: StateFlow<FavoriteChannel?> = mutablePendingUndoFavorite.asStateFlow()
+    internal val mutableLiveFavoriteToast = MutableStateFlow<StreamInfo?>(null)
+    val liveFavoriteToast: StateFlow<StreamInfo?> = mutableLiveFavoriteToast.asStateFlow()
+    internal val mutableMosaicQuadState = MutableStateFlow<MosaicQuadState?>(null)
+    val mosaicQuadState: StateFlow<MosaicQuadState?> = mutableMosaicQuadState.asStateFlow()
 
     private val selectedDestination = MutableStateFlow(TvDestination.LIVE)
     private val selectedHomePlatform = MutableStateFlow<Platform?>(null)
@@ -368,15 +383,19 @@ class StreamHubViewModel(
             selectedLanguage = filters.homeLanguage,
             sortMode = effectiveSettings.homeSortMode,
         ).filter { FamilyProfileFilter.isStreamAllowed(it, activeProfile) }
+        val pinnedKeys = effectiveSettings.pinnedFavoriteKeys
+        val sortedFavorites = sortFavoritesWithPinnedFirst(favorites, pinnedKeys)
+        val sortedFavLive = sortStreamsWithPinnedFirst(
+            state.catalog.favoriteLiveStreams.filter { FamilyProfileFilter.isStreamAllowed(it, activeProfile) },
+            pinnedKeys,
+        )
         StreamHubUiState(
             selectedDestination = state.destination,
             selectedHomePlatform = filters.homePlatform,
             selectedHomeLanguage = filters.homeLanguage,
             liveStreams = filtered,
-            favoriteLiveStreams = state.catalog.favoriteLiveStreams.filter {
-                FamilyProfileFilter.isStreamAllowed(it, activeProfile)
-            },
-            favorites = favorites,
+            favoriteLiveStreams = sortedFavLive,
+            favorites = sortedFavorites,
             search = state.search,
             settings = effectiveSettings,
             isRefreshing = state.catalog.isRefreshing || filters.isCategoryLoading,
@@ -741,7 +760,8 @@ class StreamHubViewModel(
 
     fun cycleChatDisplayMode() {
         val next = when (uiState.value.settings.chatDisplayMode) {
-            ChatDisplayMode.OVERLAY -> ChatDisplayMode.SIDEBAR
+            ChatDisplayMode.OVERLAY -> ChatDisplayMode.FLOATING_OUTLINED
+            ChatDisplayMode.FLOATING_OUTLINED -> ChatDisplayMode.SIDEBAR
             ChatDisplayMode.SIDEBAR -> ChatDisplayMode.HIDDEN
             ChatDisplayMode.HIDDEN -> ChatDisplayMode.OVERLAY
         }

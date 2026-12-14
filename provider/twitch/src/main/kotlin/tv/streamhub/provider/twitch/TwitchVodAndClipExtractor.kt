@@ -2,12 +2,14 @@ package tv.streamhub.provider.twitch
 
 import java.net.URLEncoder
 import java.util.Locale
+import kotlin.math.roundToInt
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -16,6 +18,8 @@ import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.ChatBadge
 import tv.streamhub.core.domain.model.ChatMessage
 import tv.streamhub.core.domain.model.ClipInfo
+import tv.streamhub.core.domain.model.Emote
+import tv.streamhub.core.domain.model.EmoteProvider
 import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.PlaybackSource
 import tv.streamhub.core.domain.model.StreamProtocol
@@ -64,7 +68,7 @@ internal object TwitchVodAndClipExtractor {
                   message {
                     userColor
                     userBadges { setID }
-                    fragments { text }
+                    fragments { text emoticon { emoticonID } }
                   }
                 }
               }
@@ -86,7 +90,7 @@ internal object TwitchVodAndClipExtractor {
                   message {
                     userColor
                     userBadges { setID }
-                    fragments { text }
+                    fragments { text emoticon { emoticonID } }
                   }
                 }
               }
@@ -160,7 +164,7 @@ internal object TwitchVodAndClipExtractor {
     )
 
     fun parseChannelVods(channel: Channel, rawJson: String): List<VodInfo> {
-        val root = parseObjectOrNull(rawJson) ?: return emptyList()
+        val root = parseJsonObjectOrNull(rawJson) ?: return emptyList()
         val edges = root.obj("data")?.obj("user")?.obj("videos")?.arr("edges") ?: return emptyList()
         return edges.mapNotNull { edge ->
             val node = (edge as? JsonObject)?.obj("node") ?: return@mapNotNull null
@@ -203,7 +207,7 @@ internal object TwitchVodAndClipExtractor {
         usherBaseUrl: String,
         supportedCodecs: String = TwitchParsers.DEFAULT_SUPPORTED_CODECS,
     ): PlaybackSource? {
-        val tokenObj = parseObjectOrNull(rawJson)?.obj("data")?.obj("videoPlaybackAccessToken")
+        val tokenObj = parseJsonObjectOrNull(rawJson)?.obj("data")?.obj("videoPlaybackAccessToken")
         val value = tokenObj?.str("value")?.takeIf { it.isNotBlank() }
         val sig = tokenObj?.str("signature")?.takeIf { it.isNotBlank() }
         if (value == null || sig == null) return null
@@ -219,13 +223,13 @@ internal object TwitchVodAndClipExtractor {
             url = url,
             protocol = StreamProtocol.HLS,
             qualityLabel = "Twitch VOD HLS",
-            headers = mapOf("Referer" to "https://www.twitch.tv/", "Origin" to "https://www.twitch.tv"),
+            headers = TWITCH_PLAYBACK_HEADERS,
             isLowLatency = false,
         )
     }
 
     fun parseVodChatChunk(vod: VodInfo, rawJson: String): VodChatChunk {
-        val root = parseObjectOrNull(rawJson) ?: return VodChatChunk(emptyList())
+        val root = parseJsonObjectOrNull(rawJson) ?: return VodChatChunk(emptyList())
         val commentsObj = root.obj("data")?.obj("video")?.obj("comments") ?: return VodChatChunk(emptyList())
         val edges = commentsObj.arr("edges") ?: return VodChatChunk(emptyList())
         val hasNext = commentsObj.obj("pageInfo")?.get("hasNextPage")?.jsonPrimitive?.contentOrNull == "true"
@@ -241,13 +245,47 @@ internal object TwitchVodAndClipExtractor {
         )
     }
 
-    fun parseChannelClips(channel: Channel, rawJson: String): List<ClipInfo> {
-        val root = parseObjectOrNull(rawJson) ?: return emptyList()
-        val edges = root.obj("data")?.obj("user")?.obj("clips")?.arr("edges") ?: return emptyList()
-        return edges.mapNotNull { edgeEl ->
+    fun parseChannelClips(channel: Channel, rawJson: String): List<ClipInfo> =
+        TwitchClipPlaybackExtractor.parseChannelClipsWithSources(channel, rawJson).first
+
+    fun resolveClipPlaybackSources(node: JsonObject): List<PlaybackSource> =
+        TwitchClipPlaybackExtractor.resolveClipPlaybackSources(node)
+}
+
+internal object TwitchClipPlaybackExtractor {
+    private const val CLIP_PLAYBACK_GQL = """
+        query(${'$'}slug: ID!) {
+          clip(slug: ${'$'}slug) {
+            id slug
+            videoQualities { sourceURL quality frameRate }
+            playbackAccessToken(params: { platform: "web", playerType: "site" }) {
+              signature value
+            }
+          }
+        }
+    """
+
+    fun buildClipPlaybackBody(slug: String): String = extractorJson.encodeToString(
+        TwitchGqlRequest(
+            query = CLIP_PLAYBACK_GQL.trimIndent(),
+            variables = mapOf("slug" to JsonPrimitive(slug)),
+        ),
+    )
+
+    fun parseChannelClipsWithSources(
+        channel: Channel,
+        rawJson: String,
+    ): Pair<List<ClipInfo>, Map<String, List<PlaybackSource>>> {
+        val root = parseJsonObjectOrNull(rawJson) ?: return emptyList<ClipInfo>() to emptyMap()
+        val edges = root.obj("data")?.obj("user")?.obj("clips")?.arr("edges")
+            ?: return emptyList<ClipInfo>() to emptyMap()
+        val sourcesByClipId = LinkedHashMap<String, List<PlaybackSource>>()
+        val clips = edges.mapNotNull { edgeEl ->
             val node = (edgeEl as? JsonObject)?.obj("node") ?: return@mapNotNull null
             val id = node.str("slug") ?: node.str("id") ?: return@mapNotNull null
-            val playbackUrl = resolveSignedClipUrl(node)
+            val sources = resolveClipPlaybackSources(node)
+            val bestUrl = sources.firstOrNull()?.url ?: return@mapNotNull null
+            sourcesByClipId[id] = sources
             ClipInfo(
                 id = id,
                 platform = Platform.TWITCH,
@@ -258,22 +296,121 @@ internal object TwitchVodAndClipExtractor {
                 durationSec = node.int("durationSeconds") ?: 0,
                 viewCount = node.int("viewCount") ?: 0,
                 createdAtLabel = node.str("createdAt").orEmpty().take(10),
-                playbackUrl = playbackUrl,
+                playbackUrl = bestUrl,
             )
-        }.filter { !it.playbackUrl.isNullOrBlank() }
+        }
+        return clips to sourcesByClipId
     }
 
-    private fun parseObjectOrNull(raw: String): JsonObject? =
-        runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+    fun parseClipPlaybackSources(rawJson: String): List<PlaybackSource> {
+        val clipNode = parseJsonObjectOrNull(rawJson)?.obj("data")?.obj("clip") ?: return emptyList()
+        return resolveClipPlaybackSources(clipNode)
+    }
+
+    fun resolveClipPlaybackSources(node: JsonObject): List<PlaybackSource> {
+        val tokenObj = node.obj("playbackAccessToken")
+        val sig = tokenObj?.str("signature")?.takeIf { it.isNotBlank() }
+        val token = tokenObj?.str("value")?.takeIf { it.isNotBlank() }
+        val candidates = node.arr("videoQualities")?.mapNotNull { el ->
+            parseClipQualityCandidate(el as? JsonObject, sig = sig, token = token)
+        }.orEmpty()
+        return candidates
+            .sortedWith(
+                compareByDescending<ClipQualityCandidate> { it.height }
+                    .thenByDescending { it.fps },
+            )
+            .distinctBy { it.signedUrl }
+            .map { candidate ->
+                val protocol = if (candidate.rawUrl.contains(".m3u8", ignoreCase = true)) {
+                    StreamProtocol.HLS
+                } else {
+                    StreamProtocol.MP4
+                }
+                PlaybackSource(
+                    url = candidate.signedUrl,
+                    protocol = protocol,
+                    qualityLabel = candidate.label,
+                    headers = TWITCH_PLAYBACK_HEADERS,
+                    isLowLatency = false,
+                )
+            }
+    }
+
+    fun resolveSignedClipUrl(node: JsonObject): String? =
+        resolveClipPlaybackSources(node).firstOrNull()?.url
+}
+
+private val extractorJson: Json = NetworkClientFactory.defaultJson
+
+private fun parseJsonObjectOrNull(raw: String): JsonObject? =
+    runCatching { extractorJson.parseToJsonElement(raw).jsonObject }.getOrNull()
+
+private data class ClipQualityCandidate(
+    val rawUrl: String,
+    val signedUrl: String,
+    val height: Int,
+    val fps: Int,
+    val label: String,
+)
+
+private val TWITCH_PLAYBACK_HEADERS = mapOf(
+    "Referer" to "https://www.twitch.tv/",
+    "Origin" to "https://www.twitch.tv",
+)
+
+private fun parseClipQualityCandidate(
+    qualityObj: JsonObject?,
+    sig: String?,
+    token: String?,
+): ClipQualityCandidate? {
+    val sourceUrl = qualityObj?.str("sourceURL")?.trim()?.takeIf { it.startsWith("https://") } ?: return null
+    val rawQuality = qualityObj.str("quality")?.trim().orEmpty()
+    val height = rawQuality.filter(Char::isDigit).toIntOrNull() ?: 0
+    val fps = qualityObj.double("frameRate")?.roundToInt()?.coerceAtLeast(0) ?: 0
+    val label = when {
+        height > 0 && fps >= 50 -> "${height}p$fps"
+        height > 0 -> "${height}p"
+        rawQuality.isNotEmpty() -> rawQuality
+        else -> "Clip MP4"
+    }
+    val signedUrl = if (sig != null && token != null) {
+        val sep = if ('?' in sourceUrl) "&" else "?"
+        "$sourceUrl${sep}sig=${URLEncoder.encode(sig, "UTF-8")}&token=${URLEncoder.encode(token, "UTF-8")}"
+    } else {
+        sourceUrl
+    }
+    return ClipQualityCandidate(
+        rawUrl = sourceUrl,
+        signedUrl = signedUrl,
+        height = height,
+        fps = fps,
+        label = label,
+    )
 }
 
 private fun parseVodCommentNode(vod: VodInfo, node: JsonObject?): VodChatMessage? {
     val id = node?.str("id")?.takeIf { it.isNotBlank() }
     val offsetSec = node?.long("contentOffsetSeconds")
     val msgObj = node?.obj("message")
-    val text = msgObj?.arr("fragments")?.joinToString("") { frag ->
-        (frag as? JsonObject)?.str("text").orEmpty()
-    }?.trim().orEmpty()
+    val fragments = msgObj?.arr("fragments")
+    val discoveredEmotes = LinkedHashMap<String, Emote>()
+    val textBuilder = StringBuilder()
+    fragments?.forEach { fragEl ->
+        val fragObj = fragEl as? JsonObject ?: return@forEach
+        val rawPart = fragObj.str("text").orEmpty()
+        textBuilder.append(rawPart)
+        val code = rawPart.trim()
+        val emoteId = fragObj.obj("emoticon")?.str("emoticonID")?.trim().orEmpty()
+        if (code.isNotEmpty() && emoteId.isNotEmpty() && code !in discoveredEmotes) {
+            discoveredEmotes[code] = Emote(
+                id = emoteId,
+                code = code,
+                provider = EmoteProvider.NATIVE,
+                imageUrl = "https://static-cdn.jtvnw.net/emoticons/v2/$emoteId/default/dark/2.0",
+            )
+        }
+    }
+    val text = textBuilder.toString().trim()
     if (id == null || offsetSec == null || text.isEmpty()) return null
     val author = node.obj("commenter")?.str("displayName")?.takeIf { it.isNotBlank() } ?: "Зритель"
     val colorHex = parseHexColor(msgObj?.str("userColor"))
@@ -291,24 +428,10 @@ private fun parseVodCommentNode(vod: VodInfo, node: JsonObject?): VodChatMessage
             authorColorHex = colorHex,
             badges = badges,
             text = text,
+            emotes = discoveredEmotes.values.toList(),
             timestampEpochMs = offsetSec * 1_000L,
         ),
     )
-}
-
-private fun resolveSignedClipUrl(node: JsonObject): String? {
-    val sourceUrl = node.arr("videoQualities")?.firstNotNullOfOrNull { q ->
-        (q as? JsonObject)?.str("sourceURL")?.takeIf { it.startsWith("https://") }
-    } ?: return null
-    val tokenObj = node.obj("playbackAccessToken")
-    val sig = tokenObj?.str("signature")?.takeIf { it.isNotBlank() }
-    val token = tokenObj?.str("value")?.takeIf { it.isNotBlank() }
-    return if (sig != null && token != null) {
-        val sep = if ('?' in sourceUrl) "&" else "?"
-        "$sourceUrl${sep}sig=${URLEncoder.encode(sig, "UTF-8")}&token=${URLEncoder.encode(token, "UTF-8")}"
-    } else {
-        sourceUrl
-    }
 }
 
 private fun normalizeTwitchThumb(url: String?): String? =
@@ -336,3 +459,4 @@ private fun JsonObject.arr(key: String): JsonArray? = this[key] as? JsonArray
 private fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull
 private fun JsonObject.int(key: String): Int? = (this[key] as? JsonPrimitive)?.intOrNull
 private fun JsonObject.long(key: String): Long? = (this[key] as? JsonPrimitive)?.longOrNull
+private fun JsonObject.double(key: String): Double? = (this[key] as? JsonPrimitive)?.doubleOrNull

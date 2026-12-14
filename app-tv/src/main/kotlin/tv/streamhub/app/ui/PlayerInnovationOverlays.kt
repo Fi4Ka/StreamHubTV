@@ -143,7 +143,7 @@ internal fun PlayerTopCenterBanner(
             PlayerStatusBadge(text = adText, modifier = modifier)
         }
         controlsModel.privateListeningActive ->
-            PlayerStatusBadge(text = "🎧 Ночной режим • звук передаётся на телефон", modifier = modifier)
+            PlayerStatusBadge(text = "🎧 Ночной режим • 24 кГц ADPCM в телефон", modifier = modifier)
         controlsModel.toastMessage != null -> PlayerStatusBadge(text = controlsModel.toastMessage, modifier = modifier)
     }
 }

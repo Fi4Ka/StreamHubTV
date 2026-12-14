@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -40,9 +39,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -51,8 +48,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
-import androidx.tv.material3.Button
-import androidx.tv.material3.Text
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -74,6 +69,7 @@ import tv.streamhub.core.player.PlayerUiState
 import tv.streamhub.core.player.StreamPlayerController
 import tv.streamhub.core.player.VideoResizeMode
 import tv.streamhub.feature.companion.CompanionPlayerAction
+import tv.streamhub.feature.companion.CompanionServerController
 
 internal enum class PlayerSubBar {
     NONE,
@@ -150,6 +146,7 @@ private const val HUD_AUTO_HIDE_MS = 5_000L
 
 data class PlayerRuntimeHooks(
     val httpClient: OkHttpClient? = null,
+    val companionController: CompanionServerController? = null,
     val networkReconnectEvents: SharedFlow<Unit>? = null,
     val remotePlayerActions: SharedFlow<CompanionPlayerAction>? = null,
     val toastMessageFlow: StateFlow<String?>? = null,
@@ -164,6 +161,8 @@ data class PlayerRuntimeHooks(
     val multistreamCandidates: List<StreamInfo> = emptyList(),
     val favoriteLiveStreams: List<StreamInfo> = emptyList(),
     val watchHistory: List<WatchHistoryEntry> = emptyList(),
+    val onToggleClockOverlay: () -> Unit = {},
+    val onCycleVideoRenderSurfaceMode: () -> Unit = {},
 )
 
 @Composable
@@ -224,6 +223,7 @@ fun PlayerScreen(
     callbacks: PlayerScreenCallbacks,
     modifier: Modifier = Modifier,
     hooks: PlayerRuntimeHooks = PlayerRuntimeHooks(),
+    isInPipMode: Boolean = false,
 ) {
     val context = LocalContext.current
     val settings = chat.settings
@@ -235,13 +235,16 @@ fun PlayerScreen(
     val quickEmoteCodes = remember(emoteRevision) {
         chat.emoteRegistry.listAvailableEmotes(limit = 10).map { it.code }
     }
-    val toastMessage = hooks.toastMessageFlow?.collectAsStateWithLifecycle()?.value
+    val extras = rememberPlayerExtras(controller, hooks, callbacks, settings.pipOnHomeEnabled, isInPipMode)
+    val remoteToast = hooks.toastMessageFlow?.collectAsStateWithLifecycle()?.value
+    var localToast by remember { mutableStateOf<String?>(null) }
     val activeRaidAlert = hooks.activeRaidAlertFlow?.collectAsStateWithLifecycle()?.value
     val interactiveEventPill = hooks.interactiveEventPillFlow?.collectAsStateWithLifecycle()?.value
     val hasPreviousChannel = hooks.hasPreviousChannelFlow?.collectAsStateWithLifecycle()?.value ?: false
     val liveHypeMoments = hooks.liveHypeMomentsFlow?.collectAsStateWithLifecycle()?.value.orEmpty()
     val vodHypeHeatmap = hooks.vodHypeHeatmapFlow?.collectAsStateWithLifecycle()?.value.orEmpty()
-    val privateListeningActive = hooks.privateListeningActiveFlow?.collectAsStateWithLifecycle()?.value ?: false
+    val companionPrivate = hooks.privateListeningActiveFlow?.collectAsStateWithLifecycle()?.value ?: false
+    val privateListeningActive = companionPrivate || extras.phoneAudioActive
     val multistream = rememberMultistreamUiState(controller, hooks, playerState.programDateTimeMs)
     val afrApplier = remember(context) { context.findActivity()?.window?.let(::AutoFrameRateApplier) }
     var appliedDisplayHz by remember { mutableStateOf<Float?>(null) }
@@ -257,11 +260,12 @@ fun PlayerScreen(
     val useTextureView = rememberEffectiveUseTextureView(
         controller, playerState, settings.videoRenderSurfaceMode, settings.tunneledPlaybackEnabled,
     )
+    val effectiveControlsVisible = controlsVisible && !extras.isInPipMode
     val controlsModel = PlayerControlsModel(
         playback, playerState, isFavorite, settings.showStatsForNerds,
         settings.chatDisplayMode, settings.autoFrameRateEnabled, appliedDisplayHz,
-        settings.bufferProfile, controlsVisible, settings.audioBoostDb,
-        settings.showClockOverlay, sleepDeadlineEpochMs, quickEmoteCodes, toastMessage,
+        settings.bufferProfile, effectiveControlsVisible, settings.audioBoostDb,
+        settings.showClockOverlay, sleepDeadlineEpochMs, quickEmoteCodes, localToast ?: remoteToast,
         activeRaidAlert, interactiveEventPill, hasPreviousChannel, multistream,
         hooks.multistreamCandidates, hooks.favoriteLiveStreams, hooks.watchHistory,
         hooks.httpClient, activeSubBar, resizeMode, settings.adBreakBehavior,
@@ -271,34 +275,71 @@ fun PlayerScreen(
         { resizeMode = VideoResizeMode.entries[(resizeMode.ordinal + 1) % VideoResizeMode.entries.size] },
     ) { sleepDeadlineEpochMs = cycleSleepDeadlineEpochMs(sleepDeadlineEpochMs) }
     val effectiveTunneling = settings.tunneledPlaybackEnabled &&
-        !useTextureView && multistream.secondaryPlayback == null && settings.audioBoostDb == 0
+        !useTextureView && multistream.secondaryPlayback == null && settings.audioBoostDb == 0 &&
+        !extras.phoneAudioActive
     BindPlayerSideEffects(
-        controller, controlsModel, effectiveTunneling, hooks, afrApplier, sleepDeadlineEpochMs,
-        controlsVisible, lastInteractionNonce, hasError, primaryControlFocus, rootFocusRequester,
-        callbacks, { appliedDisplayHz = it }, { isReconnecting = it },
+        controller, controlsModel, extras, effectiveTunneling, hooks, afrApplier, sleepDeadlineEpochMs,
+        effectiveControlsVisible, lastInteractionNonce, hasError, primaryControlFocus, rootFocusRequester,
+        callbacks, { appliedDisplayHz = it }, { isReconnecting = it }, { localToast = it },
         { activeSubBar = PlayerSubBar.NONE }, { controlsVisible = false },
     )
-    val isVodOrClip = playback.contentKind != PlaybackContentKind.LIVE
+    val rootModifier = buildPlayerRootModifier(
+        modifier = modifier,
+        useTextureView = useTextureView,
+        rootFocusRequester = rootFocusRequester,
+        controlsModel = controlsModel,
+        extras = extras,
+        controller = controller,
+        callbacks = callbacks,
+        onInteraction = { lastInteractionNonce++ },
+        onRevealControls = { controlsVisible = true },
+        onOpenChannelSwitcher = { activeSubBar = PlayerSubBar.CHANNEL_SWITCHER },
+    )
+    PlayerScreenLayout(
+        controller, chat, controlsModel, extras, primaryControlFocus, callbacks,
+        { activeSubBar = PlayerSubBar.NONE; controlsVisible = false }, rootModifier,
+    )
+}
+
+@Composable
+@Suppress("LongParameterList")
+private fun buildPlayerRootModifier(
+    modifier: Modifier,
+    useTextureView: Boolean,
+    rootFocusRequester: FocusRequester,
+    controlsModel: PlayerControlsModel,
+    extras: PlayerExtrasModel,
+    controller: StreamPlayerController,
+    callbacks: PlayerScreenCallbacks,
+    onInteraction: () -> Unit,
+    onRevealControls: () -> Unit,
+    onOpenChannelSwitcher: () -> Unit,
+): Modifier {
+    val isVodOrClip = controlsModel.playback.contentKind != PlaybackContentKind.LIVE
     val keyHandlers = buildPlayerKeyHandlers(
         isVodOrClip = isVodOrClip,
         controller = controller,
-        multistream = multistream,
-        onReveal = { controlsVisible = true },
+        multistream = controlsModel.multistream,
+        scrubber = extras.scrubber,
+        onReveal = onRevealControls,
         onOpenDrawer = {
-            controlsVisible = true
-            if (!isVodOrClip) activeSubBar = PlayerSubBar.CHANNEL_SWITCHER
+            onRevealControls()
+            if (!isVodOrClip) onOpenChannelSwitcher()
         },
     )
-    val rootModifier = modifier.fillMaxSize().background(if (useTextureView) Color.Black else Color.Transparent)
-        .focusRequester(rootFocusRequester).focusable()
+    return modifier
+        .fillMaxSize()
+        .background(if (useTextureView) Color.Black else Color.Transparent)
+        .focusRequester(rootFocusRequester)
+        .focusable()
         .onPreviewKeyEvent { keyEvent ->
-            if (keyEvent.type == KeyEventType.KeyDown) lastInteractionNonce++
-            handlePlayerKeyEvent(controlsVisible, keyEvent, keyHandlers, callbacks)
+            if (keyEvent.type == KeyEventType.KeyDown) onInteraction()
+            if (extras.phoneAudio?.dialogVisible == true) {
+                false
+            } else {
+                handlePlayerKeyEvent(controlsModel.controlsVisible, keyEvent, keyHandlers, callbacks)
+            }
         }
-    PlayerScreenLayout(
-        controller, chat, controlsModel, primaryControlFocus, callbacks,
-        { activeSubBar = PlayerSubBar.NONE; controlsVisible = false }, rootModifier,
-    )
 }
 
 @Composable
@@ -306,6 +347,7 @@ fun PlayerScreen(
 private fun BindPlayerSideEffects(
     controller: StreamPlayerController,
     controlsModel: PlayerControlsModel,
+    extras: PlayerExtrasModel,
     effectiveTunneling: Boolean,
     hooks: PlayerRuntimeHooks,
     afrApplier: AutoFrameRateApplier?,
@@ -318,6 +360,7 @@ private fun BindPlayerSideEffects(
     callbacks: PlayerScreenCallbacks,
     onAppliedHzChange: (Float?) -> Unit,
     onReconnectingChange: (Boolean) -> Unit,
+    onLocalToastChange: (String?) -> Unit,
     onClearSubBar: () -> Unit,
     onHideControls: () -> Unit,
 ) {
@@ -337,19 +380,35 @@ private fun BindPlayerSideEffects(
         onReconnectingChange = onReconnectingChange,
         onRetryFetchSources = callbacks.onRetry,
     )
+    BindPlaybackEnded(
+        playback = controlsModel.playback,
+        playbackState = controlsModel.playerState.playbackState,
+        onShowLocalToast = onLocalToastChange,
+        onPlaybackEnded = callbacks.onPlaybackEnded,
+    )
     BindPlayerLifecycle(
-        controller, controlsModel, controlsVisible, lastInteractionNonce, primaryControlFocus, rootFocusRequester,
+        controller = controller,
+        controlsModel = controlsModel,
+        extras = extras,
+        lastInteractionNonce = lastInteractionNonce,
+        primaryControlFocus = primaryControlFocus,
+        rootFocusRequester = rootFocusRequester,
     ) { onClearSubBar(); onHideControls() }
     BindPlayerBackHandler(
-        controlsModel.activeSubBar, controlsVisible, hasError, primaryControlFocus,
-        onClearSubBar, onHideControls, callbacks.onClose,
+        controlsModel = controlsModel,
+        phoneAudio = extras.phoneAudio,
+        hasError = hasError,
+        primaryControlFocus = primaryControlFocus,
+        onClearSubBar = onClearSubBar,
+        onHideControls = onHideControls,
+        onClosePlayer = callbacks.onClose,
     )
 }
 
 @Composable
 private fun BindPlayerBackHandler(
-    activeSubBar: PlayerSubBar,
-    controlsVisible: Boolean,
+    controlsModel: PlayerControlsModel,
+    phoneAudio: PhoneAudioController?,
     hasError: Boolean,
     primaryControlFocus: FocusRequester,
     onClearSubBar: () -> Unit,
@@ -357,10 +416,13 @@ private fun BindPlayerBackHandler(
     onClosePlayer: () -> Unit,
 ) {
     BackHandler {
-        if (activeSubBar != PlayerSubBar.NONE) {
+        if (phoneAudio?.dialogVisible == true) {
+            phoneAudio.hideDialog()
+            runCatching { primaryControlFocus.requestFocus() }
+        } else if (controlsModel.activeSubBar != PlayerSubBar.NONE) {
             onClearSubBar()
             runCatching { primaryControlFocus.requestFocus() }
-        } else if (controlsVisible && !hasError) {
+        } else if (controlsModel.controlsVisible && !hasError) {
             onHideControls()
         } else {
             onClosePlayer()
@@ -412,14 +474,16 @@ private fun PlayerScreenLayout(
     controller: StreamPlayerController,
     chat: PlayerChatModel,
     controlsModel: PlayerControlsModel,
+    extras: PlayerExtrasModel,
     primaryControlFocus: FocusRequester,
     callbacks: PlayerScreenCallbacks,
     onHideControls: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val hideSpoilerChat = controlsModel.spoilerFreeVodMode &&
-        controlsModel.playback.contentKind != PlaybackContentKind.LIVE
-    val displayMode = if (hideSpoilerChat) ChatDisplayMode.HIDDEN else chat.settings.chatDisplayMode
+    val hideChat = extras.isInPipMode ||
+        (controlsModel.spoilerFreeVodMode && controlsModel.playback.contentKind != PlaybackContentKind.LIVE)
+    val displayMode = if (hideChat) ChatDisplayMode.HIDDEN else chat.settings.chatDisplayMode
+    val isOverlayChat = displayMode == ChatDisplayMode.OVERLAY || displayMode == ChatDisplayMode.FLOATING_OUTLINED
     val chatWidth = chat.settings.chatWidthDp.coerceIn(280, 480).dp
     val chatOnLeft = chat.settings.chatPosition == ChatPanelPosition.LEFT
     val showPlatformTag = controlsModel.secondaryPlayback != null &&
@@ -443,34 +507,20 @@ private fun PlayerScreenLayout(
             PlayerVideoContainer(
                 controller = controller,
                 controlsModel = controlsModel,
+                extras = extras,
                 primaryControlFocus = primaryControlFocus,
                 callbacks = callbacks,
                 onHideControls = onHideControls,
                 modifier = Modifier.fillMaxSize(),
             )
-            if (displayMode == ChatDisplayMode.OVERLAY) {
-                val isPipActive = controlsModel.secondaryPlayback != null &&
-                    controlsModel.multistream.layoutMode == MultistreamLayoutMode.PIP_80_20
-                val hudVisible = controlsModel.controlsVisible
-                val (chatAlignment, bottomPad, heightFraction) = computeOverlayChatPlacement(
-                    controlsVisible = hudVisible,
-                    isPipActive = isPipActive,
-                    chatPosition = chat.settings.chatPosition,
-                )
-                LiveChatPanelHost(
+            if (isOverlayChat) {
+                PlayerOverlayChatBox(
                     chat = chat,
-                    displayMode = ChatDisplayMode.OVERLAY,
+                    displayMode = displayMode,
+                    controlsModel = controlsModel,
                     showPlatformTag = showPlatformTag,
-                    modifier = Modifier
-                        .align(chatAlignment)
-                        .padding(
-                            top = if (hudVisible) 76.dp else 0.dp,
-                            start = if (chatOnLeft) 24.dp else 0.dp,
-                            end = if (chatOnLeft) 0.dp else 24.dp,
-                            bottom = bottomPad,
-                        )
-                        .width(chatWidth)
-                        .fillMaxHeight(heightFraction),
+                    chatWidth = chatWidth,
+                    chatOnLeft = chatOnLeft,
                 )
             }
         }
@@ -501,6 +551,7 @@ private fun LiveChatPanelHost(
         settings.chatFontScale,
         settings.hideChatBots,
         settings.hideChatCommands,
+        settings.floatingChatAutoFade,
         chat.highlightNickname,
         showPlatformTag,
     ) {
@@ -511,6 +562,7 @@ private fun LiveChatPanelHost(
             hideCommands = settings.hideChatCommands,
             highlightNickname = chat.highlightNickname,
             showPlatformTag = showPlatformTag,
+            autoFadeWhenQuiet = settings.floatingChatAutoFade,
         )
     }
     ChatOverlayPanel(
@@ -520,6 +572,7 @@ private fun LiveChatPanelHost(
         displayMode = displayMode,
         options = panelOptions,
         imageLoader = chat.imageLoader,
+        autoFadeWhenQuiet = settings.floatingChatAutoFade,
         modifier = modifier,
     )
 }
@@ -581,6 +634,7 @@ private fun BindPlayerHardwareAndSleep(
 private fun PlayerVideoContainer(
     controller: StreamPlayerController,
     controlsModel: PlayerControlsModel,
+    extras: PlayerExtrasModel,
     primaryControlFocus: FocusRequester,
     callbacks: PlayerScreenCallbacks,
     onHideControls: () -> Unit,
@@ -588,65 +642,9 @@ private fun PlayerVideoContainer(
 ) {
     Box(modifier = modifier) {
         PlayerVideoRow(controller = controller, controlsModel = controlsModel)
+        if (extras.isInPipMode) return@Box
 
-        val showAdCurtain = controlsModel.adBreakBehavior == AdBreakBehavior.DIM_VIDEO_AND_MUTE &&
-            controlsModel.playerState.isAdBreakActive &&
-            controlsModel.secondaryPlayback == null
-        if (showAdCurtain) {
-            val mirror = controlsModel.playback.crossPlatformMirror
-                ?.takeIf { controlsModel.playback.hybridOriginalVideoChannel == null }
-            AdBreakNightCurtainOverlay(
-                platformName = controlsModel.playback.channel.platform.displayName,
-                remainingSec = controlsModel.playerState.adBreakRemainingSec,
-                mirror = mirror,
-                onSwitchToMirror = callbacks.onSwitchToMirrorVideo,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
-
-        if (controlsModel.showStatsForNerds) {
-            val activeSource = controlsModel.playerState.availableSources
-                .getOrNull(controlsModel.playerState.activeSourceIndex)
-            StatsForNerdsOverlay(
-                stats = controlsModel.playerState.stats,
-                bufferProfile = controlsModel.bufferProfile,
-                sourceLabel = controlsModel.playerState.activeSourceLabel,
-                autoFrameRateEnabled = controlsModel.autoFrameRateEnabled,
-                appliedDisplayHz = controlsModel.appliedDisplayHz,
-                authStatusNote = activeSource?.authStatusNote,
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(24.dp),
-            )
-        }
-
-        if (controlsModel.showClockOverlay || controlsModel.sleepDeadlineEpochMs != null) {
-            PlayerTopRightBadges(
-                showClock = controlsModel.showClockOverlay,
-                sleepDeadlineEpochMs = controlsModel.sleepDeadlineEpochMs,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(24.dp),
-            )
-        }
-
-        Column(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .widthIn(max = 480.dp)
-                .padding(
-                    top = if (controlsModel.showStatsForNerds) 144.dp else 20.dp,
-                    start = 16.dp,
-                    end = 16.dp,
-                ),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            PlayerTopCenterBanner(controlsModel = controlsModel)
-            controlsModel.interactiveEventPill?.let { pillText ->
-                InteractiveEventPill(text = pillText)
-            }
-        }
+        PlayerVideoOverlaysHeader(controlsModel = controlsModel, callbacks = callbacks)
 
         PlayerCenterStatusOverlay(
             playback = controlsModel.playback,
@@ -656,9 +654,26 @@ private fun PlayerVideoContainer(
             modifier = Modifier.align(Alignment.Center),
         )
 
+        extras.scrubber?.takeIf { !controlsModel.controlsVisible }?.let { scrubber ->
+            VodScrubTargetBadge(
+                scrubber = scrubber,
+                durationMs = controlsModel.playerState.durationMs,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+        }
+
+        extras.phoneAudio?.let { phoneAudio ->
+            PhoneAudioDialog(
+                phoneAudio = phoneAudio,
+                companion = extras.companion,
+                modifier = Modifier.align(Alignment.Center),
+            )
+        }
+
         if (controlsModel.controlsVisible) {
             PlayerControlsOverlay(
                 model = controlsModel,
+                extras = extras,
                 primaryControlFocus = primaryControlFocus,
                 controller = controller,
                 callbacks = callbacks,
@@ -666,6 +681,92 @@ private fun PlayerVideoContainer(
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
+    }
+}
+
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.PlayerOverlayChatBox(
+    chat: PlayerChatModel,
+    displayMode: ChatDisplayMode,
+    controlsModel: PlayerControlsModel,
+    showPlatformTag: Boolean,
+    chatWidth: androidx.compose.ui.unit.Dp,
+    chatOnLeft: Boolean,
+) {
+    val isPipActive = controlsModel.secondaryPlayback != null &&
+        controlsModel.multistream.layoutMode == MultistreamLayoutMode.PIP_80_20
+    val hudVisible = controlsModel.controlsVisible
+    val (chatAlignment, bottomPad, heightFraction) = computeOverlayChatPlacement(
+        controlsVisible = hudVisible,
+        isPipActive = isPipActive,
+        chatPosition = chat.settings.chatPosition,
+    )
+    LiveChatPanelHost(
+        chat = chat,
+        displayMode = displayMode,
+        showPlatformTag = showPlatformTag,
+        modifier = Modifier
+            .align(chatAlignment)
+            .padding(
+                top = if (hudVisible) 76.dp else 0.dp,
+                start = if (chatOnLeft) 24.dp else 0.dp,
+                end = if (chatOnLeft) 0.dp else 24.dp,
+                bottom = bottomPad,
+            )
+            .width(chatWidth)
+            .fillMaxHeight(heightFraction),
+    )
+}
+
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.PlayerVideoOverlaysHeader(
+    controlsModel: PlayerControlsModel,
+    callbacks: PlayerScreenCallbacks,
+) {
+    val showAdCurtain = controlsModel.adBreakBehavior == AdBreakBehavior.DIM_VIDEO_AND_MUTE &&
+        controlsModel.playerState.isAdBreakActive &&
+        controlsModel.secondaryPlayback == null
+    if (showAdCurtain) {
+        val mirror = controlsModel.playback.crossPlatformMirror
+            ?.takeIf { controlsModel.playback.hybridOriginalVideoChannel == null }
+        AdBreakNightCurtainOverlay(
+            platformName = controlsModel.playback.channel.platform.displayName,
+            remainingSec = controlsModel.playerState.adBreakRemainingSec,
+            mirror = mirror,
+            onSwitchToMirror = callbacks.onSwitchToMirrorVideo,
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+    if (controlsModel.showStatsForNerds) {
+        val activeSource = controlsModel.playerState.availableSources
+            .getOrNull(controlsModel.playerState.activeSourceIndex)
+        StatsForNerdsOverlay(
+            stats = controlsModel.playerState.stats,
+            bufferProfile = controlsModel.bufferProfile,
+            sourceLabel = controlsModel.playerState.activeSourceLabel,
+            autoFrameRateEnabled = controlsModel.autoFrameRateEnabled,
+            appliedDisplayHz = controlsModel.appliedDisplayHz,
+            authStatusNote = activeSource?.authStatusNote,
+            modifier = Modifier.align(Alignment.TopStart).padding(24.dp),
+        )
+    }
+    if (controlsModel.showClockOverlay || controlsModel.sleepDeadlineEpochMs != null) {
+        PlayerTopRightBadges(
+            showClock = controlsModel.showClockOverlay,
+            sleepDeadlineEpochMs = controlsModel.sleepDeadlineEpochMs,
+            modifier = Modifier.align(Alignment.TopEnd).padding(24.dp),
+        )
+    }
+    Column(
+        modifier = Modifier
+            .align(Alignment.TopCenter)
+            .widthIn(max = 480.dp)
+            .padding(top = if (controlsModel.showStatsForNerds) 144.dp else 20.dp, start = 16.dp, end = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        PlayerTopCenterBanner(controlsModel = controlsModel)
+        controlsModel.interactiveEventPill?.let { pillText -> InteractiveEventPill(text = pillText) }
     }
 }
 
@@ -726,7 +827,7 @@ private fun PlayerVideoRow(
 private fun BindPlayerLifecycle(
     controller: StreamPlayerController,
     controlsModel: PlayerControlsModel,
-    controlsVisible: Boolean,
+    extras: PlayerExtrasModel,
     lastInteractionNonce: Int,
     primaryControlFocus: FocusRequester,
     rootFocusRequester: FocusRequester,
@@ -736,6 +837,8 @@ private fun BindPlayerLifecycle(
     val isPlaying = controlsModel.playerState.isPlaying
     val hasError = (playback.errorMessage ?: controlsModel.playerState.errorMessage) != null
     val showStatsForNerds = controlsModel.showStatsForNerds
+    val controlsVisible = controlsModel.controlsVisible
+    val isInPipMode = extras.isInPipMode
 
     val isLiveContent = playback.contentKind == PlaybackContentKind.LIVE
     LaunchedEffect(controller, playback.sources, playback.startPositionMs, isLiveContent) {
@@ -767,17 +870,24 @@ private fun BindPlayerLifecycle(
             runCatching { rootFocusRequester.requestFocus() }
         }
     }
-    BindControllerActivityLifecycle(controller = controller)
+    BindControllerActivityLifecycle(controller = controller, isInPipMode = isInPipMode)
 }
 
 @Composable
-private fun BindControllerActivityLifecycle(controller: StreamPlayerController) {
+private fun BindControllerActivityLifecycle(
+    controller: StreamPlayerController,
+    isInPipMode: Boolean,
+) {
+    val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val currentPip by androidx.compose.runtime.rememberUpdatedState(isInPipMode)
     var pausedByLifecycle by remember(controller) { mutableStateOf(false) }
     DisposableEffect(lifecycleOwner, controller) {
         val observer = LifecycleEventObserver { _, event ->
+            val activityInPip = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N &&
+                context.findActivity()?.isInPictureInPictureMode == true
             when (event) {
-                Lifecycle.Event.ON_STOP -> {
+                Lifecycle.Event.ON_STOP -> if (!currentPip && !activityInPip) {
                     pausedByLifecycle = controller.exoPlayer.playWhenReady
                     controller.pause()
                 }
@@ -798,45 +908,7 @@ private fun BindControllerActivityLifecycle(controller: StreamPlayerController) 
     }
 }
 
-@Composable
-private fun BindAutoFrameRate(
-    afrApplier: AutoFrameRateApplier?,
-    streamKey: String,
-    autoFrameRateEnabled: Boolean,
-    videoFrameRateRaw: Float,
-    onAppliedHzChange: (Float?) -> Unit,
-) {
-    var lockedStreamKey by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(afrApplier, streamKey, autoFrameRateEnabled) {
-        if (afrApplier == null || !autoFrameRateEnabled) {
-            afrApplier?.restore()
-            lockedStreamKey = null
-            onAppliedHzChange(null)
-        } else if (lockedStreamKey != null && lockedStreamKey != streamKey) {
-            afrApplier.restore()
-            lockedStreamKey = null
-            onAppliedHzChange(null)
-        }
-    }
-
-    LaunchedEffect(afrApplier, streamKey, autoFrameRateEnabled, videoFrameRateRaw) {
-        val shouldApply = afrApplier != null && autoFrameRateEnabled && videoFrameRateRaw > 1f
-        if (shouldApply && lockedStreamKey != streamKey) {
-            lockedStreamKey = streamKey
-            onAppliedHzChange(afrApplier!!.applyForVideoFps(videoFrameRateRaw))
-        }
-    }
-
-    DisposableEffect(afrApplier) {
-        onDispose {
-            afrApplier?.restore()
-            onAppliedHzChange(null)
-        }
-    }
-}
-
-private tailrec fun Context.findActivity(): Activity? = when (this) {
+internal tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
@@ -917,6 +989,7 @@ private fun PlayerCenterStatusOverlay(
 @Composable
 private fun PlayerControlsOverlay(
     model: PlayerControlsModel,
+    extras: PlayerExtrasModel,
     primaryControlFocus: FocusRequester,
     controller: StreamPlayerController,
     callbacks: PlayerScreenCallbacks,
@@ -946,10 +1019,12 @@ private fun PlayerControlsOverlay(
                 durationMs = model.playerState.durationMs,
                 heatmapBuckets = model.vodHypeHeatmap,
                 spoilerFree = model.spoilerFreeVodMode,
+                scrubber = extras.scrubber,
             )
         }
         PlayerHudButtonsRow(
             model = model,
+            extras = extras,
             primaryControlFocus = primaryControlFocus,
             controller = controller,
             callbacks = callbacks,

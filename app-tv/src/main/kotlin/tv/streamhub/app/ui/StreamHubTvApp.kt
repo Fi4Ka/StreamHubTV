@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,7 +53,7 @@ import tv.streamhub.core.domain.model.FamilyProfile
 import tv.streamhub.core.network.AppVersionConstants
 
 private const val EXIT_CONFIRM_TIMEOUT_MS = 2_500L
-private const val TAB_FOCUS_DEBOUNCE_MS = 120L
+private const val TAB_FOCUS_DEBOUNCE_MS = 260L
 
 @Composable
 fun StreamHubTvApp(
@@ -73,51 +74,141 @@ fun StreamHubTvApp(
         viewModel.openChannel(target)
     }
     val activePlayback = state.activePlayback
+    val activeMosaic = viewModel.mosaicQuadState.collectAsStateWithLifecycle().value
+    val activeProfile = channelProfile
+    val pendingUndoFavorite by viewModel.pendingUndoFavorite.collectAsStateWithLifecycle()
+    val liveFavoriteToast by viewModel.liveFavoriteToast.collectAsStateWithLifecycle()
+    var contextMenuTarget by remember { mutableStateOf<ChannelContextMenuTarget?>(null) }
     val liveHubListState = rememberLazyListState()
     val categoriesGridState = rememberLazyGridState()
     val tabFocusRequesters = remember { List(TvDestination.entries.size) { FocusRequester() } }
-
-    if (activePlayback != null) {
-        ActivePlayerHost(
-            activePlayback = activePlayback,
-            state = state,
-            viewModel = viewModel,
-            chatImageLoaders = chatImageLoaders,
-            httpClient = httpClient,
-            highlightNickname = configuredNicknames[activePlayback.chatChannel.platform]
-                ?.takeUnless { it == StreamHubViewModel.CONNECTED_NO_USERNAME_LABEL },
-            modifier = modifier,
-        )
-        return
+    LaunchedEffect(viewModel) {
+        viewModel.runForegroundFavoriteLiveWatcher()
     }
 
-    val activeProfile = channelProfile
-    if (activeProfile != null) {
-        ChannelProfileScreen(
-            profile = activeProfile,
-            isFavorite = activeProfile.channel.compositeKey in state.favoriteKeys,
-            spoilerFreeVodMode = state.settings.spoilerFreeVodMode,
-            callbacks = ChannelProfileCallbacks(
-                onWatchLive = { viewModel.openChannel(it) },
-                onToggleFavorite = viewModel::toggleFavorite,
-                onToggleSpoilerFreeVod = viewModel::toggleSpoilerFreeVodMode,
-                onOpenVod = viewModel::openVod,
-                onOpenClip = viewModel::openClip,
-                onClose = viewModel::closeChannelProfile,
+    CompositionLocalProvider(
+        LocalOpenChannelContextMenu provides { target -> contextMenuTarget = target },
+    ) {
+        Box(modifier = modifier.fillMaxSize()) {
+            when {
+                activePlayback != null -> ActivePlayerHost(
+                    activePlayback = activePlayback,
+                    state = state,
+                    viewModel = viewModel,
+                    chatImageLoaders = chatImageLoaders,
+                    httpClient = httpClient,
+                    highlightNickname = configuredNicknames[activePlayback.chatChannel.platform]
+                        ?.takeUnless { it == StreamHubViewModel.CONNECTED_NO_USERNAME_LABEL },
+                    modifier = Modifier.fillMaxSize(),
+                )
+                activeMosaic != null -> MosaicQuadHost(
+                    mosaicState = activeMosaic,
+                    state = state,
+                    viewModel = viewModel,
+                    httpClient = httpClient,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                activeProfile != null -> ChannelProfileScreen(
+                    profile = activeProfile,
+                    isFavorite = activeProfile.channel.compositeKey in state.favoriteKeys,
+                    spoilerFreeVodMode = state.settings.spoilerFreeVodMode,
+                    callbacks = ChannelProfileCallbacks(
+                        onWatchLive = { viewModel.openChannel(it) },
+                        onToggleFavorite = viewModel::toggleFavoriteWithUndo,
+                        onToggleSpoilerFreeVod = viewModel::toggleSpoilerFreeVodMode,
+                        onOpenVod = viewModel::openVod,
+                        onOpenClip = viewModel::openClip,
+                        onClose = viewModel::closeChannelProfile,
+                    ),
+                    modifier = Modifier.fillMaxSize(),
+                )
+                else -> StreamHubBrowseShell(
+                    state = state,
+                    viewModel = viewModel,
+                    liveHubListState = liveHubListState,
+                    categoriesGridState = categoriesGridState,
+                    tabFocusRequesters = tabFocusRequesters,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            StreamHubGlobalOverlays(
+                state = state,
+                viewModel = viewModel,
+                contextMenuTarget = contextMenuTarget,
+                pendingUndoFavorite = pendingUndoFavorite,
+                liveFavoriteToast = liveFavoriteToast,
+                onDismissContextMenu = { contextMenuTarget = null },
+            )
+        }
+    }
+}
+
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.StreamHubGlobalOverlays(
+    state: StreamHubUiState,
+    viewModel: StreamHubViewModel,
+    contextMenuTarget: ChannelContextMenuTarget?,
+    pendingUndoFavorite: tv.streamhub.core.domain.model.FavoriteChannel?,
+    liveFavoriteToast: tv.streamhub.core.domain.model.StreamInfo?,
+    onDismissContextMenu: () -> Unit,
+) {
+    if (liveFavoriteToast != null) {
+        LiveFavoriteOnlineToast(
+            stream = liveFavoriteToast,
+            canOpenSecondary = state.activePlayback != null,
+            onSwitchNow = { stream ->
+                viewModel.dismissLiveFavoriteNotification()
+                viewModel.openStream(stream)
+            },
+            onOpenSecondWindow = { stream ->
+                viewModel.dismissLiveFavoriteNotification()
+                viewModel.openSecondaryStream(stream)
+            },
+            onDismiss = viewModel::dismissLiveFavoriteNotification,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 24.dp, end = 24.dp),
+        )
+    }
+    if (pendingUndoFavorite != null) {
+        FavoriteUndoRemovalBanner(
+            removed = pendingUndoFavorite,
+            onUndo = viewModel::undoRemoveFavorite,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 28.dp),
+        )
+    }
+    if (contextMenuTarget != null) {
+        val key = contextMenuTarget.channel.compositeKey
+        ChannelContextMenuDialog(
+            state = ChannelContextMenuState(
+                target = contextMenuTarget,
+                isFavorite = key in state.favoriteKeys,
+                isPinned = key in state.settings.pinnedFavoriteKeys,
+                canOpenSecondary = true,
             ),
-            modifier = modifier,
+            callbacks = ChannelContextMenuCallbacks(
+                onOpenSecondary = { target ->
+                    onDismissContextMenu()
+                    viewModel.openAsSecondWindowFromContext(target)
+                },
+                onTogglePin = { channel ->
+                    onDismissContextMenu()
+                    viewModel.togglePinFavorite(channel)
+                },
+                onOpenProfile = { channel ->
+                    onDismissContextMenu()
+                    viewModel.openChannelProfile(channel)
+                },
+                onToggleFavorite = { channel ->
+                    onDismissContextMenu()
+                    viewModel.toggleFavoriteWithUndo(channel)
+                },
+                onDismiss = onDismissContextMenu,
+            ),
         )
-        return
     }
-
-    StreamHubBrowseShell(
-        state = state,
-        viewModel = viewModel,
-        liveHubListState = liveHubListState,
-        categoriesGridState = categoriesGridState,
-        tabFocusRequesters = tabFocusRequesters,
-        modifier = modifier,
-    )
 }
 
 @Composable
@@ -144,9 +235,12 @@ private fun ActivePlayerHost(
         )
     }
     val callbacks = rememberPlayerScreenCallbacks(viewModel = viewModel, activePlayback = activePlayback)
+    val pipActive = (androidx.compose.ui.platform.LocalContext.current.findActivity() as? tv.streamhub.app.MainActivity)
+        ?.pipActive?.value == true
     val hooks = remember(viewModel, httpClient, multistreamCandidates, state.favoriteLiveStreams, watchHistory) {
         PlayerRuntimeHooks(
             httpClient = httpClient,
+            companionController = viewModel.companionController,
             networkReconnectEvents = viewModel.networkReconnectEvents,
             remotePlayerActions = viewModel.remotePlayerActions,
             toastMessageFlow = viewModel.playerToastMessage,
@@ -161,6 +255,8 @@ private fun ActivePlayerHost(
             multistreamCandidates = multistreamCandidates,
             favoriteLiveStreams = state.favoriteLiveStreams,
             watchHistory = watchHistory,
+            onToggleClockOverlay = viewModel::toggleClockOverlay,
+            onCycleVideoRenderSurfaceMode = viewModel::cycleVideoRenderSurfaceMode,
         )
     }
     PlayerScreen(
@@ -169,6 +265,7 @@ private fun ActivePlayerHost(
         isFavorite = activePlayback.channel.compositeKey in state.favoriteKeys,
         callbacks = callbacks,
         hooks = hooks,
+        isInPipMode = pipActive,
         modifier = modifier,
     )
 }
@@ -204,6 +301,8 @@ private fun rememberPlayerScreenCallbacks(
         onSwitchToMirrorVideo = viewModel::switchToCrossPlatformMirrorVideo,
         onRestoreOriginalVideo = viewModel::restoreOriginalVideoFromHybrid,
         onOpenChannelFromDrawer = { stream -> viewModel.openStream(stream) },
+        onPlaybackEnded = viewModel::playNextClip,
+        onOpenMosaicQuad = viewModel::openMosaicQuad,
         onRetry = {
             val vod = activePlayback.vodInfo
             if (vod != null) {
@@ -367,9 +466,9 @@ private fun StreamHubDestinationContent(
                 favorites = state.favorites,
                 favoriteLiveStreams = state.favoriteLiveStreams,
                 liveKeys = liveKeys,
+                pinnedKeys = state.settings.pinnedFavoriteKeys,
                 onWatchChannel = { viewModel.openChannel(it) },
                 onOpenChannelProfile = viewModel::openChannelProfile,
-                onRemoveFavorite = viewModel::removeFavorite,
             )
         }
 
@@ -384,7 +483,11 @@ private fun StreamHubDestinationContent(
                 onSelectPlatform = viewModel::selectSearchPlatform,
                 onOpenChannel = { viewModel.openChannel(it) },
                 onOpenChannelProfile = viewModel::openChannelProfile,
-                onToggleFavorite = viewModel::toggleFavorite,
+                onToggleFavorite = viewModel::toggleFavoriteWithUndo,
+                onOpenCategory = { categoryName ->
+                    viewModel.selectHomeCategory(categoryName)
+                    viewModel.selectDestination(TvDestination.LIVE)
+                },
                 onOpenSettings = { viewModel.selectDestination(TvDestination.SETTINGS) },
             ),
         )
@@ -436,6 +539,7 @@ private fun LiveDestinationHost(
             onSelectHomeCategory = viewModel::selectHomeCategory,
             onCycleSortMode = viewModel::cycleHomeSortMode,
             onResetFilters = viewModel::resetHomeFilters,
+            onOpenMosaicQuad = viewModel::openMosaicQuad,
             onOpenCategoriesTab = { viewModel.selectDestination(TvDestination.CATEGORIES) },
             onLoadMore = viewModel::loadMoreHomeStreams,
             onOpenStream = { viewModel.openStream(it) },
@@ -529,6 +633,8 @@ private fun SettingsDestinationHost(
             onTestCustomHlsRelay = viewModel::testCustomHlsRelayConnection,
             onClearCustomHlsRelay = viewModel::clearCustomHlsRelayUrl,
             onToggleSpoilerFreeVod = viewModel::toggleSpoilerFreeVodMode,
+            onTogglePipOnHome = viewModel::togglePipOnHome,
+            onToggleFloatingChatAutoFade = viewModel::toggleFloatingChatAutoFade,
             onCycleFamilyProfile = viewModel::cycleActiveFamilyProfile,
             onToggleCompanionServer = viewModel::toggleCompanionServer,
             onCheckOtaUpdate = {

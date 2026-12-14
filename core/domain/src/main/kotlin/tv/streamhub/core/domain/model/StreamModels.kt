@@ -39,6 +39,9 @@ data class Channel(
     val previewImageUrl: String? = null,
     val isLive: Boolean = false,
     val externalUserId: String? = null,
+    val liveTitle: String? = null,
+    val liveCategoryName: String? = null,
+    val liveViewerCount: Int? = null,
 ) {
     val canonicalId: String
         get() = slug.ifBlank { id }.trim().lowercase()

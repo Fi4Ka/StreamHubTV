@@ -118,7 +118,10 @@ class AppContainer(application: Application) {
     )
 
     val providers: List<StreamPlatformProvider> = listOf(
-        VkVideoLiveProvider(httpClient = sharedHttpClient),
+        VkVideoLiveProvider(
+            httpClient = sharedHttpClient,
+            authTokenProvider = { authTokenRefresher.getFreshToken(Platform.VK_VIDEO) },
+        ),
         TwitchProvider(
             httpClient = sharedHttpClient,
             authTokenProvider = { authTokenRefresher.getFreshToken(Platform.TWITCH) },
@@ -126,7 +129,10 @@ class AppContainer(application: Application) {
                 deviceCodecCapabilities.resolveTwitchSupportedCodecs(videoCodecPreference)
             },
         ),
-        KickProvider(httpClient = sharedHttpClient),
+        KickProvider(
+            httpClient = sharedHttpClient,
+            authTokenProvider = { authTokenRefresher.getFreshToken(Platform.KICK) },
+        ),
     )
 
     val networkMonitor: NetworkConnectivityMonitor = NetworkConnectivityMonitor(application)
@@ -218,8 +224,17 @@ class AppContainer(application: Application) {
                     codeVerifier = verifier,
                 ).map { token ->
                     authTokenRepository.saveToken(token)
-                    diagnostics.record("Kick OAuth PKCE connected as ${token.username}")
-                    CompanionPkceCompletionResult(username = token.username.ifBlank { "Kick" })
+                    val kickFollows = providers.filterIsInstance<KickProvider>().firstOrNull()
+                        ?.getFollowedChannels(accessToken = token.token)?.getOrDefault(emptyList())
+                        .orEmpty()
+                    if (kickFollows.isNotEmpty()) {
+                        favoritesRepository.addFavorites(kickFollows)
+                    }
+                    diagnostics.record("Kick OAuth PKCE connected as ${token.username} (${kickFollows.size} follows)")
+                    CompanionPkceCompletionResult(
+                        username = token.username.ifBlank { "Kick" },
+                        importedCount = kickFollows.size,
+                    )
                 }
                 Platform.VK_VIDEO -> vkIdOAuthClient.exchangeAuthorizationCode(
                     clientId = clientId,

@@ -5,6 +5,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import tv.streamhub.core.domain.model.Channel
+import tv.streamhub.core.domain.model.EmoteProvider
 import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.StreamProtocol
 
@@ -72,6 +73,14 @@ class TwitchVodAndClipExtractorTest {
             cursor = null,
         )
         assertTrue(overflowOffsetBody.contains("\"offset\":${Int.MAX_VALUE}"))
+        assertTrue(overflowOffsetBody.contains("emoticon { emoticonID }"))
+
+        val cursorBody = TwitchVodAndClipExtractor.buildVodChatChunkBody(
+            vodId = "2233445566",
+            offsetSeconds = 0L,
+            cursor = "cur_next",
+        )
+        assertTrue(cursorBody.contains("emoticon { emoticonID }"))
 
         val chatJson = """
             {
@@ -88,7 +97,11 @@ class TwitchVodAndClipExtractorTest {
                           "message": {
                             "userColor": "#FF5500",
                             "userBadges": [{ "setID": "subscriber" }],
-                            "fragments": [{ "text": "PogChamp " }, { "text": "insane shot!" }]
+                            "fragments": [
+                              { "text": "PogChamp", "emoticon": { "emoticonID": "305954156" } },
+                              { "text": " insane shot! " },
+                              { "text": "Kappa", "emoticon": { "emoticonID": "25" } }
+                            ]
                           }
                         }
                       }
@@ -102,10 +115,21 @@ class TwitchVodAndClipExtractorTest {
         val chunk = TwitchVodAndClipExtractor.parseVodChatChunk(vods.first(), chatJson)
         assertEquals(1, chunk.messages.size)
         assertEquals("cur_1", chunk.nextCursor)
-        assertEquals(42L, chunk.messages.first().offsetSeconds)
-        assertEquals("Alice", chunk.messages.first().message.authorName)
-        assertEquals("PogChamp insane shot!", chunk.messages.first().message.text)
-        assertEquals("SUB", chunk.messages.first().message.badges.first().title)
+        val firstVodMsg = chunk.messages.first()
+        assertEquals(42L, firstVodMsg.offsetSeconds)
+        assertEquals("Alice", firstVodMsg.message.authorName)
+        assertEquals("PogChamp insane shot! Kappa", firstVodMsg.message.text)
+        assertEquals("SUB", firstVodMsg.message.badges.first().title)
+        assertEquals(2, firstVodMsg.message.emotes.size)
+        assertEquals("305954156", firstVodMsg.message.emotes[0].id)
+        assertEquals("PogChamp", firstVodMsg.message.emotes[0].code)
+        assertEquals(EmoteProvider.NATIVE, firstVodMsg.message.emotes[0].provider)
+        assertEquals(
+            "https://static-cdn.jtvnw.net/emoticons/v2/305954156/default/dark/2.0",
+            firstVodMsg.message.emotes[0].imageUrl,
+        )
+        assertEquals("25", firstVodMsg.message.emotes[1].id)
+        assertEquals("Kappa", firstVodMsg.message.emotes[1].code)
 
         val clipsJson = """
             {
@@ -123,7 +147,23 @@ class TwitchVodAndClipExtractorTest {
                           "createdAt": "2026-12-02T12:00:00Z",
                           "thumbnailURL": "https://clips-media-assets2.twitch.tv/thumb.jpg",
                           "curator": { "displayName": "ClipMaster" },
-                          "videoQualities": [{ "sourceURL": "https://production.assets.clips.twitchcdn.net/ace.mp4" }],
+                          "videoQualities": [
+                            {
+                              "sourceURL": "https://production.assets.clips.twitchcdn.net/ace-360.mp4",
+                              "quality": "360",
+                              "frameRate": 30
+                            },
+                            {
+                              "sourceURL": "https://production.assets.clips.twitchcdn.net/ace-1080.mp4",
+                              "quality": "1080",
+                              "frameRate": 60
+                            },
+                            {
+                              "sourceURL": "https://production.assets.clips.twitchcdn.net/ace-720.mp4",
+                              "quality": "720",
+                              "frameRate": 60
+                            }
+                          ],
                           "playbackAccessToken": { "signature": "sig123", "value": "tok456" }
                         }
                       }
@@ -133,10 +173,13 @@ class TwitchVodAndClipExtractorTest {
               }
             }
         """.trimIndent()
-        val clips = TwitchVodAndClipExtractor.parseChannelClips(channel, clipsJson)
+        val (clips, sourcesByClip) = TwitchClipPlaybackExtractor.parseChannelClipsWithSources(channel, clipsJson)
         assertEquals(1, clips.size)
         assertEquals("InsaneAceClip", clips.first().id)
         assertEquals(28, clips.first().durationSec)
-        assertTrue(clips.first().playbackUrl!!.contains("sig=sig123&token=tok456"))
+        assertTrue(clips.first().playbackUrl!!.contains("ace-1080.mp4?sig=sig123&token=tok456"))
+        val clipSources = sourcesByClip.getValue("InsaneAceClip")
+        assertEquals(listOf("1080p60", "720p60", "360p"), clipSources.map { it.qualityLabel })
+        assertTrue(clipSources.all { it.protocol == StreamProtocol.MP4 && it.url.contains("sig=sig123") })
     }
 }

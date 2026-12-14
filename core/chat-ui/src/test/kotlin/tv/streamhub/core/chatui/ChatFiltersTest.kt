@@ -1,10 +1,15 @@
 package tv.streamhub.core.chatui
 
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import tv.streamhub.core.domain.model.ChatDisplayMode
 import tv.streamhub.core.domain.model.ChatMessage
 import tv.streamhub.core.domain.model.EmotePerformanceMode
 import tv.streamhub.core.domain.model.Platform
@@ -73,6 +78,59 @@ class ChatFiltersTest {
         assertSame(inlineRef, base.inlineContent)
         assertEquals("viewer1: KEKW ×2", text2.text)
         assertEquals("viewer1: KEKW ×3", text3.text)
+    }
+
+    @Test
+    fun `FLOATING_OUTLINED uses transparent background, crisp dark text shadow, and 15s quiet auto-fade`() {
+        assertEquals(Color.Transparent, resolveChatBackgroundColor(ChatDisplayMode.FLOATING_OUTLINED, opacity = 0.72f))
+        assertNull(resolveChatTextShadow(ChatDisplayMode.OVERLAY))
+        assertNull(resolveChatTextShadow(ChatDisplayMode.SIDEBAR))
+
+        val shadow = resolveChatTextShadow(ChatDisplayMode.FLOATING_OUTLINED)
+        assertNotNull(shadow)
+        assertEquals(Color(0xEE000000), shadow?.color)
+        assertEquals(Offset(1.5f, 1.5f), shadow?.offset)
+        assertEquals(4f, shadow?.blurRadius ?: 0f, 0.001f)
+
+        val msg = sampleMessage(author = "viewer1", text = "Светлый фон")
+        val rendered = buildBaseRenderedMessage(
+            message = msg,
+            tokens = listOf(ChatToken.Text("Светлый фон")),
+            emoteMode = EmotePerformanceMode.ANIMATED,
+            imageLoader = null,
+            fontScale = 1.0f,
+            textShadow = shadow,
+        )
+        assertTrue(rendered.annotatedText.spanStyles.all { it.item.shadow == shadow })
+
+        assertFalse(
+            shouldFadeFloatingChat(
+                displayMode = ChatDisplayMode.FLOATING_OUTLINED,
+                autoFadeWhenQuiet = false,
+                quietDurationMs = 20_000L,
+            ),
+        )
+        assertFalse(
+            shouldFadeFloatingChat(
+                displayMode = ChatDisplayMode.OVERLAY,
+                autoFadeWhenQuiet = true,
+                quietDurationMs = 20_000L,
+            ),
+        )
+        assertFalse(
+            shouldFadeFloatingChat(
+                displayMode = ChatDisplayMode.FLOATING_OUTLINED,
+                autoFadeWhenQuiet = true,
+                quietDurationMs = 15_000L,
+            ),
+        )
+        assertTrue(
+            shouldFadeFloatingChat(
+                displayMode = ChatDisplayMode.FLOATING_OUTLINED,
+                autoFadeWhenQuiet = true,
+                quietDurationMs = 15_001L,
+            ),
+        )
     }
 
     private fun sampleMessage(author: String, text: String, ts: Long = 1L): ChatMessage = ChatMessage(

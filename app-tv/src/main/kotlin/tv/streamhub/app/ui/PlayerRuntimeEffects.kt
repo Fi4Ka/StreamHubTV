@@ -29,33 +29,46 @@ private val RevealControlsKeys = setOf(
 internal val RECONNECT_BACKOFF_DELAYS_MS = longArrayOf(2_000L, 5_000L, 10_000L)
 private const val VIDEO_FRAME_WATCHDOG_MS = 3_500L
 private const val TUNNELING_DISABLE_SETTLE_MS = 50L
+private const val NEXT_CLIP_TOAST_MS = 1_800L
 
 internal data class PlayerKeyHandlers(
+    val isVodOrClip: Boolean,
     val onRevealControls: () -> Unit,
     val onOpenChannelDrawer: () -> Unit,
     val onTogglePlayPause: () -> Unit,
     val onToggleMultistreamAudio: () -> Unit,
-    val onRewind30s: () -> Unit,
+    val onRewind: () -> Unit,
+    val onFastForward: () -> Unit,
 )
 
 internal fun buildPlayerKeyHandlers(
     isVodOrClip: Boolean,
     controller: StreamPlayerController,
     multistream: MultistreamStateModel,
+    scrubber: VodScrubber?,
     onReveal: () -> Unit,
     onOpenDrawer: () -> Unit,
 ): PlayerKeyHandlers = PlayerKeyHandlers(
+    isVodOrClip = isVodOrClip,
     onRevealControls = onReveal,
     onOpenChannelDrawer = onOpenDrawer,
     onTogglePlayPause = controller::togglePlayPause,
     onToggleMultistreamAudio = {
-        when {
-            isVodOrClip -> controller.seekByMs(-10_000L)
-            multistream.secondaryPlayback != null -> multistream.onToggleAudioFocus()
+        if (multistream.secondaryPlayback != null) multistream.onToggleAudioFocus()
+    },
+    onRewind = {
+        if (isVodOrClip) {
+            scrubber?.step(-1) ?: controller.seekByMs(-10_000L)
+        } else {
+            controller.rewindLive30s()
         }
     },
-    onRewind30s = {
-        if (isVodOrClip) controller.seekByMs(10_000L) else controller.rewindLive30s()
+    onFastForward = {
+        if (isVodOrClip) {
+            scrubber?.step(1) ?: controller.seekByMs(10_000L)
+        } else {
+            controller.returnToLiveEdge()
+        }
     },
 )
 
@@ -89,7 +102,11 @@ private fun handleGlobalMediaKey(
         true
     }
     Key.MediaRewind -> {
-        handlers.onRewind30s()
+        handlers.onRewind()
+        true
+    }
+    Key.MediaFastForward -> {
+        handlers.onFastForward()
         true
     }
     Key.Info -> {
@@ -113,11 +130,11 @@ private fun handleHiddenHudKey(
         true
     }
     Key.DirectionRight -> {
-        callbacks.onCycleChatDisplayMode()
+        if (handlers.isVodOrClip) handlers.onFastForward() else callbacks.onCycleChatDisplayMode()
         true
     }
     Key.DirectionLeft -> {
-        handlers.onToggleMultistreamAudio()
+        if (handlers.isVodOrClip) handlers.onRewind() else handlers.onToggleMultistreamAudio()
         true
     }
     else -> false
@@ -201,7 +218,36 @@ internal fun BindSmartAutoReconnect(
         } else {
             val isLive = playback.contentKind == PlaybackContentKind.LIVE
             val resumePos = if (isLive) 0L else playerState.currentPositionMs.coerceAtLeast(playback.startPositionMs)
-            controller.play(playback.sources, startPositionMs = resumePos, isLive = isLive)
+            controller.play(
+                playbackSources = playback.sources,
+                startPositionMs = resumePos,
+                isLive = isLive,
+                preserveManualQuality = true,
+            )
+        }
+    }
+}
+
+/** Fires [onPlaybackEnded] once on [Player.STATE_ENDED] for VOD/clip content and surfaces a brief toast. */
+@Composable
+internal fun BindPlaybackEnded(
+    playback: ActivePlaybackState,
+    playbackState: Int,
+    onShowLocalToast: (String?) -> Unit,
+    onPlaybackEnded: () -> Unit,
+) {
+    val itemKey = playback.vodInfo?.compositeKey ?: playback.sources.firstOrNull()?.url
+    var fired by remember(playback.channel.compositeKey, itemKey) { mutableStateOf(false) }
+    LaunchedEffect(playback.contentKind, itemKey, playbackState) {
+        if (playback.contentKind == PlaybackContentKind.LIVE) return@LaunchedEffect
+        if (playbackState == Player.STATE_ENDED && !fired) {
+            fired = true
+            if (playback.contentKind == PlaybackContentKind.CLIP) {
+                onShowLocalToast("Следующий клип...")
+            }
+            onPlaybackEnded()
+            delay(NEXT_CLIP_TOAST_MS)
+            onShowLocalToast(null)
         }
     }
 }

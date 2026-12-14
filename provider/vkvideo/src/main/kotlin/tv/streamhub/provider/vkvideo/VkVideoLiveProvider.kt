@@ -29,7 +29,6 @@ import tv.streamhub.core.domain.model.ClipInfo
 import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.PlatformAuthToken
 import tv.streamhub.core.domain.model.PlaybackSource
-import tv.streamhub.core.domain.model.StreamCategoryMatcher
 import tv.streamhub.core.domain.model.StreamInfo
 import tv.streamhub.core.domain.model.StreamPage
 import tv.streamhub.core.domain.model.VodInfo
@@ -99,7 +98,15 @@ class VkVideoLiveProvider(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val baseUrl: String = DEFAULT_BASE_URL,
     webSocketFactory: WebSocket.Factory = httpClient,
+    private val authTokenProvider: suspend () -> PlatformAuthToken? = { null },
 ) : StreamPlatformProvider, CatalogFilterCapableProvider, CatalogBrowseCapableProvider {
+
+    private val categoryResolver = VkCategoryStreamResolver(
+        baseUrl = baseUrl,
+        ioDispatcher = ioDispatcher,
+        maxLimit = MAX_LIMIT,
+        fetchBody = { url -> executeGet(url) },
+    )
 
     private val chatClient = VkVideoChatClient(
         httpClient = httpClient,
@@ -113,11 +120,13 @@ class VkVideoLiveProvider(
     override suspend fun getTopStreams(limit: Int): Result<List<StreamInfo>> = runCatching {
         val safeLimit = limit.coerceIn(1, MAX_LIMIT)
         val topBody = executeGet("$baseUrl/catalog/public_video_streams/top/?limit=$safeLimit")
+        categoryResolver.rememberRawStreamsCategories(topBody)
         val parsedTop = VkVideoParser.parseTopStreams(topBody)
         if (parsedTop.isNotEmpty()) {
             parsedTop
         } else {
             val activeBody = executeGet("$baseUrl/catalog/public_video_streams/active/?limit=$safeLimit")
+            categoryResolver.rememberRawStreamsCategories(activeBody)
             VkVideoParser.parseTopStreams(activeBody)
         }
     }.onFailure { if (it is CancellationException) throw it }
@@ -153,29 +162,12 @@ class VkVideoLiveProvider(
         }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
 
         if (directCategories.isNotEmpty()) {
+            categoryResolver.rememberCategories(directCategories)
             val page = directCategories.take(safeLimit)
             val nextCursor = if (directCategories.size >= safeLimit) (offset + page.size).toString() else null
             CategoryPage(categories = page, nextCursor = nextCursor)
         } else {
-            val (topRaw, activeRaw) = coroutineScope {
-                val topDef = async(ioDispatcher) {
-                    runCatching {
-                        executeGet("${baseUrl.trimEnd('/')}/catalog/public_video_streams/top/?limit=$MAX_LIMIT")
-                    }.onFailure { if (it is CancellationException) throw it }.getOrNull()
-                }
-                val activeDef = async(ioDispatcher) {
-                    runCatching {
-                        executeGet("${baseUrl.trimEnd('/')}/catalog/public_video_streams/active/?limit=$MAX_LIMIT")
-                    }.onFailure { if (it is CancellationException) throw it }.getOrNull()
-                }
-                topDef.await() to activeDef.await()
-            }
-            if (topRaw == null && activeRaw == null) {
-                throw IOException("Не удалось загрузить каталог категорий VK Видео Live")
-            }
-            val allAggregated = VkVideoParser.aggregateCategoriesFromTopStreams(
-                listOfNotNull(topRaw, activeRaw),
-            )
+            val allAggregated = categoryResolver.loadAggregatedFallbackCategories()
             val page = allAggregated.drop(offset).take(safeLimit)
             val hasMore = offset + page.size < allAggregated.size
             val nextCursor = if (hasMore && page.isNotEmpty()) (offset + page.size).toString() else null
@@ -202,6 +194,7 @@ class VkVideoLiveProvider(
                 val topBody = executeGet(
                     "${baseUrl.trimEnd('/')}/catalog/public_video_streams/top/?limit=$safeLimit$offsetParam",
                 )
+                categoryResolver.rememberRawStreamsCategories(topBody)
                 val parsedTop = VkVideoParser.parseTopStreams(topBody)
                 if (parsedTop.isNotEmpty()) {
                     parsedTop.take(safeLimit)
@@ -209,47 +202,15 @@ class VkVideoLiveProvider(
                     val activeBody = executeGet(
                         "${baseUrl.trimEnd('/')}/catalog/public_video_streams/active/?limit=$safeLimit$offsetParam",
                     )
+                    categoryResolver.rememberRawStreamsCategories(activeBody)
                     VkVideoParser.parseTopStreams(activeBody).take(safeLimit)
                 }
             } else {
-                fetchCategoryStreamsSlice(category = category, safeLimit = safeLimit, offsetParam = offsetParam)
+                categoryResolver.fetchCategoryStreamsSlice(category, safeLimit, offsetParam)
             }
             val nextCursor = if (page.size >= safeLimit) (offset + page.size).toString() else null
             StreamPage(streams = page, nextCursor = nextCursor)
         }.onFailure { if (it is CancellationException) throw it }
-    }
-
-    private suspend fun fetchCategoryStreamsSlice(
-        category: String,
-        safeLimit: Int,
-        offsetParam: String,
-    ): List<StreamInfo> = coroutineScope {
-        val topDeferred = async(ioDispatcher) {
-            runCatching {
-                val topUrl = "${baseUrl.trimEnd('/')}/catalog/public_video_streams/top/?limit=$MAX_LIMIT$offsetParam"
-                VkVideoParser.parseTopStreams(executeGet(topUrl))
-            }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
-        }
-        val activeDeferred = async(ioDispatcher) {
-            runCatching {
-                VkVideoParser.parseTopStreams(
-                    executeGet(
-                        "${baseUrl.trimEnd('/')}/catalog/public_video_streams/active/?limit=$MAX_LIMIT$offsetParam",
-                    ),
-                )
-            }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
-        }
-        val merged = LinkedHashMap<String, StreamInfo>()
-        (topDeferred.await() + activeDeferred.await()).forEach { stream ->
-            val key = stream.channel.canonicalId
-            if (key !in merged) {
-                merged[key] = stream
-            }
-        }
-        merged.values
-            .filter { StreamCategoryMatcher.matches(it.categoryName, category) }
-            .sortedByDescending { it.viewerCount }
-            .take(safeLimit)
     }
 
     override suspend fun searchChannels(query: String, limit: Int): Result<List<Channel>> = runCatching {
@@ -285,13 +246,33 @@ class VkVideoLiveProvider(
     override suspend fun resolvePlaybackSources(channel: Channel): Result<List<PlaybackSource>> = runCatching {
         val slug = channel.slug.ifBlank { channel.id }.trim()
         val encodedSlug = encodeSlugPath(slug)
-        val body = executeGet("$baseUrl/blog/$encodedSlug/public_video_stream")
-        val sources = VkVideoParser.parsePlaybackSources(slug, body)
+        val streamUrl = "$baseUrl/blog/$encodedSlug/public_video_stream"
+        val bearerToken = resolveCleanBearerToken()
+        val authedSources = bearerToken?.let { token ->
+            runCatching {
+                val authedBody = executeGet(streamUrl, bearerToken = token)
+                VkVideoParser.parsePlaybackSources(slug, authedBody)
+            }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+        }
+        val sources = if (!authedSources.isNullOrEmpty()) {
+            authedSources
+        } else {
+            val body = executeGet(streamUrl)
+            VkVideoParser.parsePlaybackSources(slug, body)
+        }
         if (sources.isEmpty()) {
             throw IOException("Канал ${channel.displayName} сейчас не в эфире или HLS-поток недоступен")
         }
         sources
     }.onFailure { if (it is CancellationException) throw it }
+
+    private suspend fun resolveCleanBearerToken(): String? {
+        val stored = runCatching { authTokenProvider() }
+            .onFailure { if (it is CancellationException) throw it }
+            .getOrNull()
+            ?: return null
+        return VkChatSendCodec.sanitizeBearerToken(stored.token).takeIf { it.isNotEmpty() }
+    }
 
     override fun observeChat(channel: Channel): Flow<ChatMessage> =
         chatClient.observeChat(channel)
@@ -372,14 +353,20 @@ class VkVideoLiveProvider(
     private fun encodeSlugPath(slug: String): String =
         URLEncoder.encode(slug, StandardCharsets.UTF_8.name()).replace("+", "%20")
 
-    private suspend fun executeGet(url: String): String = withContext(ioDispatcher) {
-        val request = Request.Builder()
+    private suspend fun executeGet(
+        url: String,
+        bearerToken: String? = null,
+    ): String = withContext(ioDispatcher) {
+        val requestBuilder = Request.Builder()
             .url(url)
             .header("Accept", "application/json")
             .header("Referer", "https://live.vkvideo.ru/")
             .header("User-Agent", USER_AGENT)
             .get()
-            .build()
+        if (!bearerToken.isNullOrBlank()) {
+            requestBuilder.header("Authorization", "Bearer $bearerToken")
+        }
+        val request = requestBuilder.build()
 
         httpClient.newCall(request).executeAsync().use { response ->
             val body = response.body?.readBoundedUtf8().orEmpty()

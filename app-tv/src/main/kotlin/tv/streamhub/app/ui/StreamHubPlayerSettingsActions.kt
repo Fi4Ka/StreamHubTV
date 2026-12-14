@@ -49,6 +49,22 @@ fun StreamHubViewModel.toggleTunneledPlayback() {
     }
 }
 
+fun StreamHubViewModel.togglePipOnHome() {
+    viewModelScope.launch {
+        settingsRepository.updateSettings { current ->
+            current.copy(pipOnHomeEnabled = !current.pipOnHomeEnabled)
+        }
+    }
+}
+
+fun StreamHubViewModel.toggleFloatingChatAutoFade() {
+    viewModelScope.launch {
+        settingsRepository.updateSettings { current ->
+            current.copy(floatingChatAutoFade = !current.floatingChatAutoFade)
+        }
+    }
+}
+
 fun StreamHubViewModel.cycleVideoRenderSurfaceMode() {
     val modes = VideoRenderSurfaceMode.entries
     viewModelScope.launch {

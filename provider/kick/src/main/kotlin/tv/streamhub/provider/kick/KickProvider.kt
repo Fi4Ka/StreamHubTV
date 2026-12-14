@@ -23,6 +23,7 @@ import tv.streamhub.core.domain.model.CategoryPage
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.ChatMessage
 import tv.streamhub.core.domain.model.ClipInfo
+import tv.streamhub.core.domain.model.FavoriteChannel
 import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.PlatformAuthToken
 import tv.streamhub.core.domain.model.PlaybackSource
@@ -80,6 +81,7 @@ class KickProvider(
     private val baseUrl: String = DEFAULT_BASE_URL,
     private val officialApiBaseUrl: String = DEFAULT_OFFICIAL_API_BASE_URL,
     webSocketFactory: WebSocket.Factory = httpClient,
+    private val authTokenProvider: suspend () -> PlatformAuthToken? = { null },
 ) : StreamPlatformProvider, CatalogFilterCapableProvider, CatalogBrowseCapableProvider {
 
     private data class CachedChannelPayload(
@@ -88,14 +90,11 @@ class KickProvider(
     )
 
     private val channelCacheLock = Any()
-    private val channelCache = object : LinkedHashMap<String, CachedChannelPayload>(
+    private val channelCache = LinkedHashMap<String, CachedChannelPayload>(
         MAX_CHANNEL_CACHE_ENTRIES + 1,
         0.75f,
         true,
-    ) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedChannelPayload>?): Boolean =
-            size > MAX_CHANNEL_CACHE_ENTRIES
-    }
+    )
 
     private val chatClient = KickPusherChatClient(
         httpClient = httpClient,
@@ -197,24 +196,20 @@ class KickProvider(
     ): List<StreamInfo> = coroutineScope {
         val cleanBase = baseUrl.trimEnd('/')
         val pageQuery = if (pageNum > 1 || explicitPage) "&page=$pageNum" else ""
+        val enUrl = "$cleanBase/stream/livestreams/en?limit=$fetchLimit&sort=desc$pageQuery"
+        val ruUrl = "$cleanBase/stream/livestreams/ru?limit=$fetchLimit&sort=desc$pageQuery"
         val primaryDeferred = async(ioDispatcher) {
             when {
-                normalizedLang == "en" ->
-                    fetchCatalogResult("$cleanBase/stream/livestreams/en?limit=$fetchLimit&sort=desc$pageQuery", "en")
-                pageNum > 1 ->
-                    fetchCatalogResult("$cleanBase/stream/livestreams/ru?limit=$fetchLimit&sort=desc$pageQuery", "ru")
-                else ->
-                    fetchCatalogResult("$cleanBase/stream/featured-livestreams/ru", "ru")
+                normalizedLang == "en" -> fetchCatalogResult(::executeGet, enUrl, "en")
+                pageNum > 1 -> fetchCatalogResult(::executeGet, ruUrl, "ru")
+                else -> fetchCatalogResult(::executeGet, "$cleanBase/stream/featured-livestreams/ru", "ru")
             }
         }
         val secondaryDeferred = async(ioDispatcher) {
             when {
-                normalizedLang == "ru" && pageNum == 1 ->
-                    fetchCatalogResult("$cleanBase/stream/livestreams/ru?limit=$fetchLimit&sort=desc$pageQuery", "ru")
-                normalizedLang == "ru" || normalizedLang == "en" ->
-                    Result.success(emptyList())
-                else ->
-                    fetchCatalogResult("$cleanBase/stream/livestreams/en?limit=$fetchLimit&sort=desc$pageQuery", "en")
+                normalizedLang == "ru" && pageNum == 1 -> fetchCatalogResult(::executeGet, ruUrl, "ru")
+                normalizedLang == "ru" || normalizedLang == "en" -> Result.success(emptyList())
+                else -> fetchCatalogResult(::executeGet, enUrl, "en")
             }
         }
         val primary = primaryDeferred.await()
@@ -234,35 +229,57 @@ class KickProvider(
         if (trimmed.isEmpty()) return@runCatching emptyList()
         val safeLimit = limit.coerceIn(1, MAX_CATALOG_LIMIT)
         val normalizedSlug = trimmed.lowercase(Locale.ROOT).replace(' ', '-')
+        val encodedQuery = URLEncoder.encode(trimmed, UTF_8_NAME)
+        val cleanBase = baseUrl.trimEnd('/')
 
         coroutineScope {
             val directDeferred = async(ioDispatcher) {
                 if (VALID_SLUG_REGEX.matches(normalizedSlug)) {
                     val encoded = URLEncoder.encode(normalizedSlug, UTF_8_NAME)
-                    fetchChannelDetailOrNull("$baseUrl/api/v2/channels/$encoded")
+                    fetchChannelDetailOrNull("$cleanBase/api/v2/channels/$encoded")
                         ?.let(KickParsers::mapDetailToChannel)
                 } else {
                     null
                 }
             }
+            val searchApiDeferred = async(ioDispatcher) {
+                runCatching {
+                    KickSearchParser.parseSearchChannels(
+                        executeGet("$cleanBase/api/search?searched_word=$encodedQuery"),
+                    )
+                }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
+            }
             val catalogDeferred = async(ioDispatcher) {
-                val ru = fetchCatalogResult("$baseUrl/stream/featured-livestreams/ru").getOrDefault(emptyList())
-                val en = fetchCatalogResult("$baseUrl/stream/livestreams/en?limit=$SEARCH_CATALOG_SAMPLE&sort=desc")
-                    .getOrDefault(emptyList())
+                val ruUrl = "$cleanBase/stream/featured-livestreams/ru"
+                val enUrl = "$cleanBase/stream/livestreams/en?limit=$SEARCH_CATALOG_SAMPLE&sort=desc"
+                val ru = fetchCatalogResult(::executeGet, ruUrl).getOrDefault(emptyList())
+                val en = fetchCatalogResult(::executeGet, enUrl).getOrDefault(emptyList())
                 KickParsers.mergeAndDeduplicateStreams(ru, en, SEARCH_CATALOG_SAMPLE * 2)
                     .filter { KickParsers.matchesSearchQuery(it, trimmed) }
                     .map { it.channel }
             }
-
-            val merged = LinkedHashMap<String, Channel>()
-            directDeferred.await()?.let { direct -> merged[direct.canonicalId] = direct }
-            catalogDeferred.await().forEach { ch ->
-                if (ch.canonicalId !in merged) {
-                    merged[ch.canonicalId] = ch
-                }
-            }
-            merged.values.take(safeLimit)
+            KickSearchParser.mergeSearchResults(
+                direct = directDeferred.await(),
+                searchApi = searchApiDeferred.await(),
+                catalog = catalogDeferred.await(),
+                limit = safeLimit,
+            )
         }
+    }.onFailure { if (it is CancellationException) throw it }
+
+    suspend fun getFollowedChannels(
+        accessToken: String? = null,
+        limit: Int = KickOAuthClient.MAX_FOLLOWS_IMPORT,
+    ): Result<List<FavoriteChannel>> = runCatching {
+        val rawToken = accessToken?.takeIf { it.isNotBlank() }
+            ?: authTokenProvider()?.token
+            ?: throw IOException("Не выполнен вход в Kick OAuth")
+        KickOAuthClient(
+            httpClient = httpClient,
+            ioDispatcher = ioDispatcher,
+            apiBaseUrl = officialApiBaseUrl,
+            webBaseUrl = baseUrl,
+        ).fetchFollowedChannels(rawToken, limit).getOrThrow()
     }.onFailure { if (it is CancellationException) throw it }
 
     override suspend fun getLiveStreamsForChannels(channelIds: List<String>): Result<List<StreamInfo>> = runCatching {
@@ -386,15 +403,6 @@ class KickProvider(
         }
     }
 
-    private suspend fun fetchCatalogResult(
-        url: String,
-        defaultLanguage: String = "",
-    ): Result<List<StreamInfo>> =
-        runCatching {
-            val raw = executeGet(url)
-            KickParsers.parseLivestreamCatalog(raw, defaultLanguage)
-        }.onFailure { if (it is CancellationException) throw it }
-
     private suspend fun fetchChannelRawCached(slug: String): String {
         val normalized = slug.trim().lowercase(Locale.ROOT)
         val now = System.currentTimeMillis()
@@ -409,6 +417,9 @@ class KickProvider(
                 .filter { now - it.value.fetchedAtMs >= CHANNEL_CACHE_TTL_MS }
                 .map { it.key }
             expiredKeys.forEach { channelCache.remove(it) }
+            if (channelCache.size >= MAX_CHANNEL_CACHE_ENTRIES) {
+                channelCache.keys.firstOrNull()?.let { channelCache.remove(it) }
+            }
             channelCache[normalized] = CachedChannelPayload(rawJson = raw, fetchedAtMs = now)
         }
         return raw
@@ -454,6 +465,14 @@ class KickProvider(
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     }
 }
+
+private suspend fun fetchCatalogResult(
+    fetchRaw: suspend (String) -> String,
+    url: String,
+    defaultLanguage: String = "",
+): Result<List<StreamInfo>> = runCatching {
+    KickParsers.parseLivestreamCatalog(fetchRaw(url), defaultLanguage)
+}.onFailure { if (it is CancellationException) throw it }
 
 private fun mapKickChatHttpError(code: Int): String = when (code) {
     401 -> "Ошибка авторизации Kick API (401): проверьте OAuth-токен"

@@ -98,7 +98,7 @@ internal object KickParsers {
     fun mapDetailToChannel(dto: KickChannelDetailDto): Channel? {
         val slug = dto.slug.trim().lowercase()
         if (slug.isEmpty()) return null
-        val live = dto.livestream != null && dto.livestream.isLive
+        val liveStream = dto.livestream?.takeIf { it.isLive }
         return Channel(
             id = slug,
             platform = Platform.KICK,
@@ -106,8 +106,11 @@ internal object KickParsers {
             displayName = dto.user?.username?.trim()?.takeIf { it.isNotEmpty() } ?: dto.slug.trim(),
             avatarUrl = dto.user?.profilePic?.trim()?.takeIf { it.isNotEmpty() },
             previewImageUrl = extractKickThumbnailUrl(dto.livestream?.thumbnail),
-            isLive = live,
+            isLive = liveStream != null,
             externalUserId = dto.userId?.takeIf { it > 0L }?.toString(),
+            liveTitle = liveStream?.sessionTitle?.trim()?.takeIf { it.isNotEmpty() },
+            liveCategoryName = liveStream?.categories?.firstOrNull()?.name?.trim()?.takeIf { it.isNotEmpty() },
+            liveViewerCount = liveStream?.viewerCount?.coerceAtLeast(0),
         )
     }
 
@@ -253,6 +256,7 @@ private fun mapCatalogItemToStreamInfo(
 
     val displayName = channelDto?.user?.username?.trim()?.takeIf { it.isNotEmpty() } ?: slug
     val thumbnailUrl = extractKickThumbnailUrl(item.thumbnail)
+    val categoryName = item.categories.firstOrNull()?.name?.trim().orEmpty()
     val channel = Channel(
         id = slug,
         platform = Platform.KICK,
@@ -262,11 +266,14 @@ private fun mapCatalogItemToStreamInfo(
         previewImageUrl = thumbnailUrl,
         isLive = true,
         externalUserId = channelDto?.userId?.takeIf { it > 0L }?.toString(),
+        liveTitle = item.sessionTitle.trim().takeIf { it.isNotEmpty() },
+        liveCategoryName = categoryName.takeIf { it.isNotEmpty() },
+        liveViewerCount = item.viewerCount.coerceAtLeast(0),
     )
     return StreamInfo(
         channel = channel,
         title = item.sessionTitle.ifBlank { displayName },
-        categoryName = item.categories.firstOrNull()?.name.orEmpty(),
+        categoryName = categoryName,
         viewerCount = item.viewerCount,
         thumbnailUrl = thumbnailUrl,
         startedAtEpochMs = parseKickTimestampMs(item.createdAt),

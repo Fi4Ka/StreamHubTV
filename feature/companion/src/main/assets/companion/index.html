@@ -154,6 +154,13 @@
       border-color: var(--primary);
     }
 
+    input[type="range"] {
+      width: 100%;
+      accent-color: var(--primary);
+      cursor: pointer;
+      margin: 2px 0;
+    }
+
     textarea {
       min-height: 92px;
       resize: vertical;
@@ -488,16 +495,27 @@
     </section>
 
     <section class="card" id="privateListenCard">
-      <h2>🎧 Ночной режим: Звук на телефон</h2>
-      <p class="hint">Глушит телевизор и передаёт аудиопоток стрима прямо на телефон по Wi-Fi (без Bluetooth-лага).</p>
-      <div class="row">
-        <button id="togglePrivateListenBtn" type="button" class="secondary">🎧 Включить звук на телефоне</button>
+      <h2>🎧 Ночной режим: Звук в телефон 2.0</h2>
+      <p class="hint">Глушит телевизор и передаёт живой аудиопоток стрима по WebSocket (24 кГц IMA ADPCM + Web Audio API, без лага HLS и Bluetooth).</p>
+      <div class="row" style="flex-wrap:wrap;">
+        <button id="togglePrivateListenBtn" type="button" class="success">🎧 Включить звук</button>
+        <button id="reconnectPrivateAudioBtn" type="button" class="secondary small" style="display:none;">↻ Переподключить</button>
         <span id="privateListenBadge" class="badge off">Выкл</span>
       </div>
-      <audio id="privateAudio" controls playsinline style="width:100%;display:none;margin-top:4px;"></audio>
-      <div id="privateAudioFallback" class="row" style="display:none;margin-top:6px;">
-        <span class="hint" style="flex:1;">Chrome/Firefox на Android не играют HLS в &lt;audio&gt; нативно — откройте локальную ссылку в VLC/MPV (или в Safari):</span>
-        <button id="copyPrivateAudioUrlBtn" type="button" class="secondary">Копировать HLS</button>
+      <p id="privateAudioStatus" class="hint">Звук воспроизводится на телевизоре.</p>
+      <div class="col" style="margin-top:2px;">
+        <div class="row" style="justify-content:space-between;">
+          <label for="lipSyncSlider" class="hint" style="color:var(--text);font-weight:600;">
+            Синхронизация с экраном ТВ (Lip-Sync):
+          </label>
+          <span id="lipSyncValueLabel" class="badge">+80 мс</span>
+        </div>
+        <input id="lipSyncSlider" type="range" min="0" max="400" step="20" value="80">
+        <div class="row" style="justify-content:space-between;">
+          <span class="hint">0 мс</span>
+          <span class="hint">+200 мс</span>
+          <span class="hint">+400 мс</span>
+        </div>
       </div>
     </section>
 
@@ -653,8 +671,11 @@
       const oauthCallbackPlatform = document.getElementById("oauthCallbackPlatform");
       const completeOAuthUrlBtn = document.getElementById("completeOAuthUrlBtn");
       const togglePrivateListenBtn = document.getElementById("togglePrivateListenBtn");
+      const reconnectPrivateAudioBtn = document.getElementById("reconnectPrivateAudioBtn");
       const privateListenBadge = document.getElementById("privateListenBadge");
-      const privateAudio = document.getElementById("privateAudio");
+      const privateAudioStatus = document.getElementById("privateAudioStatus");
+      const lipSyncSlider = document.getElementById("lipSyncSlider");
+      const lipSyncValueLabel = document.getElementById("lipSyncValueLabel");
       const tokensContainer = document.getElementById("tokensContainer");
       const toastEl = document.getElementById("toast");
 
@@ -909,6 +930,7 @@
           try { ws.close(); } catch (_) {}
           ws = null;
         }
+        stopPrivateAudioStream(false);
         wsPill.className = "ws-pill error";
         wsText.textContent = label || "Ошибка PIN";
       }
@@ -1349,56 +1371,312 @@
         }
       });
 
-      const privateAudioFallback = document.getElementById("privateAudioFallback");
-      const copyPrivateAudioUrlBtn = document.getElementById("copyPrivateAudioUrlBtn");
+      const LIP_SYNC_STORAGE_KEY = "streamhub_companion_lipsync_ms";
+      const IMA_INDEX_TABLE = new Int8Array([
+        -1, -1, -1, -1, 2, 4, 6, 8,
+        -1, -1, -1, -1, 2, 4, 6, 8
+      ]);
+      const IMA_STEP_TABLE = new Int16Array([
+        7, 8, 9, 10, 11, 12, 13, 14, 16, 17,
+        19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
+        50, 55, 60, 66, 73, 80, 88, 97, 107, 118,
+        130, 143, 157, 173, 190, 209, 230, 253, 279, 307,
+        337, 371, 408, 449, 494, 544, 598, 658, 724, 796,
+        876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066,
+        2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358,
+        5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899,
+        15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767
+      ]);
 
-      function updatePrivateListeningUi(enabled, hasActive, channelKey) {
-        if (!togglePrivateListenBtn || !privateListenBadge || !privateAudio) return;
-        privateListenBadge.className = enabled ? "badge ok" : "badge off";
-        privateListenBadge.textContent = enabled ? "Активен (ТВ без звука)" : "Выкл";
-        togglePrivateListenBtn.textContent = enabled
-          ? "🔊 Вернуть звук на ТВ"
-          : "🎧 Включить звук на телефоне";
-        if (enabled && hasActive && currentPin) {
-          const chParam = channelKey ? "&ch=" + encodeURIComponent(channelKey) : "";
-          const targetSrc = "/api/private-listening/stream.m3u8?pin=" + encodeURIComponent(currentPin) + chParam;
-          const supportsNativeHls = Boolean(
-            privateAudio.canPlayType &&
-            (privateAudio.canPlayType("application/vnd.apple.mpegurl") ||
-              privateAudio.canPlayType("application/x-mpegURL"))
-          );
-          if (privateAudio.getAttribute("data-src") !== targetSrc) {
-            privateAudio.setAttribute("data-src", targetSrc);
-            privateAudio.src = targetSrc;
-            if (supportsNativeHls) {
-              privateAudio.load();
+      let lipSyncDelayMs = 80;
+      try {
+        const savedDelay = parseInt(localStorage.getItem(LIP_SYNC_STORAGE_KEY) || "80", 10);
+        if (!isNaN(savedDelay) && savedDelay >= 0 && savedDelay <= 400) {
+          lipSyncDelayMs = Math.round(savedDelay / 20) * 20;
+        }
+      } catch (_) {}
+      if (lipSyncSlider) lipSyncSlider.value = String(lipSyncDelayMs);
+      updateLipSyncLabel();
+
+      let audioCtx = null;
+      let audioWs = null;
+      let audioWsReconnectTimer = null;
+      let audioWsReconnectAttempts = 0;
+      let nextPlayTime = 0;
+      let phoneAudioWanted = false;
+      let serverPrivateListeningEnabled = false;
+      let serverHasActiveStream = false;
+      let audioBytesWindow = 0;
+      let audioWindowStartMs = 0;
+      let lastDecodedSampleRate = 24000;
+      let lastMeasuredKbps = 12;
+
+      function updateLipSyncLabel() {
+        if (!lipSyncValueLabel) return;
+        lipSyncValueLabel.textContent = (lipSyncDelayMs > 0 ? "+" : "") + lipSyncDelayMs + " мс";
+      }
+
+      if (lipSyncSlider) {
+        lipSyncSlider.addEventListener("input", function () {
+          const parsed = parseInt(lipSyncSlider.value, 10);
+          lipSyncDelayMs = isNaN(parsed) ? 80 : Math.max(0, Math.min(400, parsed));
+          updateLipSyncLabel();
+          try { localStorage.setItem(LIP_SYNC_STORAGE_KEY, String(lipSyncDelayMs)); } catch (_) {}
+          if (audioCtx && nextPlayTime > 0) {
+            const now = audioCtx.currentTime;
+            const targetSec = lipSyncDelayMs / 1000;
+            if (nextPlayTime - now > targetSec + 0.180) {
+              nextPlayTime = now + targetSec;
             }
           }
-          privateAudio.style.display = supportsNativeHls ? "block" : "none";
-          if (privateAudioFallback) {
-            privateAudioFallback.style.display = supportsNativeHls ? "none" : "flex";
+        });
+      }
+
+      function ensureAudioContextUnlocked() {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        if (!Ctx) {
+          throw new Error("Браузер не поддерживает Web Audio API");
+        }
+        if (!audioCtx) {
+          try {
+            audioCtx = new Ctx({ latencyHint: "interactive", sampleRate: 24000 });
+          } catch (_) {
+            audioCtx = new Ctx();
           }
+        }
+        if (audioCtx.state === "suspended") {
+          audioCtx.resume().catch(function () {});
+        }
+        return audioCtx;
+      }
+
+      function decodeShadPacket(arrayBuffer) {
+        if (!arrayBuffer || arrayBuffer.byteLength < 12) return null;
+        const bytes = new Uint8Array(arrayBuffer);
+        if (bytes[0] !== 0x53 || bytes[1] !== 0x48 || bytes[2] !== 0x41 || bytes[3] !== 0x44) {
+          return null;
+        }
+        const view = new DataView(arrayBuffer);
+        const rawRate = view.getUint16(4, true);
+        const sampleRate = (rawRate >= 8000 && rawRate <= 48000) ? rawRate : 24000;
+        let predictor = view.getInt16(6, true);
+        let stepIndex = view.getUint8(8);
+        if (stepIndex > 88) stepIndex = 88;
+        const encodedSampleCount = view.getUint16(10, true);
+        const maxNibbles = (bytes.length - 12) * 2;
+        const nibbleCount = Math.min(encodedSampleCount, maxNibbles);
+        const out = new Float32Array(1 + nibbleCount);
+        out[0] = predictor / 32768.0;
+
+        for (let i = 0; i < nibbleCount; i++) {
+          const packed = bytes[12 + (i >> 1)];
+          const nibble = (i & 1) === 0 ? (packed & 0x0f) : ((packed >> 4) & 0x0f);
+          const step = IMA_STEP_TABLE[stepIndex];
+          let diff = step >> 3;
+          if ((nibble & 1) !== 0) diff += step >> 2;
+          if ((nibble & 2) !== 0) diff += step >> 1;
+          if ((nibble & 4) !== 0) diff += step;
+          if ((nibble & 8) !== 0) {
+            predictor -= diff;
+            if (predictor < -32768) predictor = -32768;
+          } else {
+            predictor += diff;
+            if (predictor > 32767) predictor = 32767;
+          }
+          stepIndex += IMA_INDEX_TABLE[nibble];
+          if (stepIndex < 0) stepIndex = 0;
+          else if (stepIndex > 88) stepIndex = 88;
+          out[i + 1] = predictor / 32768.0;
+        }
+        return {
+          sampleRate: sampleRate,
+          samples: out,
+          byteLength: bytes.length
+        };
+      }
+
+      function scheduleDecodedPcm(decoded) {
+        if (!audioCtx || !decoded || !decoded.samples.length) return;
+        if (audioCtx.state === "suspended") {
+          audioCtx.resume().catch(function () {});
+        }
+        const buffer = audioCtx.createBuffer(1, decoded.samples.length, decoded.sampleRate);
+        if (typeof buffer.copyToChannel === "function") {
+          buffer.copyToChannel(decoded.samples, 0);
         } else {
-          privateAudio.pause();
-          privateAudio.removeAttribute("src");
-          privateAudio.removeAttribute("data-src");
-          privateAudio.style.display = "none";
-          if (privateAudioFallback) {
-            privateAudioFallback.style.display = "none";
-          }
+          buffer.getChannelData(0).set(decoded.samples);
+        }
+        const now = audioCtx.currentTime;
+        const targetDelaySec = lipSyncDelayMs / 1000.0;
+        const maxDriftSec = targetDelaySec + 0.180;
+        if (nextPlayTime < now + 0.005 || (nextPlayTime - now) > maxDriftSec) {
+          nextPlayTime = now + targetDelaySec;
+        }
+        const source = audioCtx.createBufferSource();
+        source.buffer = buffer;
+        source.connect(audioCtx.destination);
+        source.start(nextPlayTime);
+        nextPlayTime += buffer.duration;
+      }
+
+      function setAudioStatusText(text) {
+        if (privateAudioStatus) {
+          privateAudioStatus.textContent = text;
         }
       }
 
-      if (copyPrivateAudioUrlBtn) {
-        copyPrivateAudioUrlBtn.addEventListener("click", async function () {
-          const rel = privateAudio ? privateAudio.getAttribute("data-src") : "";
-          if (!rel) return;
-          const fullUrl = location.origin + rel;
+      function formatConnectedAudioStatus() {
+        const khz = Math.round(lastDecodedSampleRate / 1000);
+        return "Подключено • " + khz + " кГц ADPCM • ~" + lastMeasuredKbps + " КБ/с";
+      }
+
+      function connectPrivateAudioWs() {
+        clearTimeout(audioWsReconnectTimer);
+        if (audioWs) {
           try {
-            await navigator.clipboard.writeText(fullUrl);
-            showToast("Локальная HLS-ссылка скопирована — откройте в VLC/MPV", false);
-          } catch (_) {
-            window.prompt("Скопируйте ссылку в VLC/MPV:", fullUrl);
+            audioWs.onclose = null;
+            audioWs.onerror = null;
+            audioWs.onmessage = null;
+            audioWs.close();
+          } catch (_) {}
+          audioWs = null;
+        }
+        if (!phoneAudioWanted || !currentPin || wsAuthBlocked) return;
+        const proto = location.protocol === "https:" ? "wss://" : "ws://";
+        const url = proto + location.host + "/ws/audio?token=" + encodeURIComponent(currentPin);
+        setAudioStatusText("Подключение к /ws/audio…");
+        try {
+          audioWs = new WebSocket(url);
+          audioWs.binaryType = "arraybuffer";
+        } catch (_) {
+          schedulePrivateAudioReconnect();
+          return;
+        }
+
+        audioWs.onopen = function () {
+          audioWsReconnectAttempts = 0;
+          nextPlayTime = 0;
+          audioBytesWindow = 0;
+          audioWindowStartMs = Date.now();
+          setAudioStatusText(formatConnectedAudioStatus());
+          renderPrivateListeningControls();
+        };
+
+        audioWs.onmessage = function (ev) {
+          if (!(ev.data instanceof ArrayBuffer)) return;
+          const decoded = decodeShadPacket(ev.data);
+          if (!decoded) return;
+          lastDecodedSampleRate = decoded.sampleRate;
+          scheduleDecodedPcm(decoded);
+          const nowMs = Date.now();
+          if (!audioWindowStartMs) audioWindowStartMs = nowMs;
+          audioBytesWindow += decoded.byteLength;
+          const elapsedSec = (nowMs - audioWindowStartMs) / 1000.0;
+          if (elapsedSec >= 1.0) {
+            lastMeasuredKbps = Math.max(1, Math.round((audioBytesWindow / 1024.0) / elapsedSec));
+            audioBytesWindow = 0;
+            audioWindowStartMs = nowMs;
+            setAudioStatusText(formatConnectedAudioStatus());
+          }
+        };
+
+        audioWs.onclose = function () {
+          audioWs = null;
+          if (phoneAudioWanted && serverPrivateListeningEnabled && !wsAuthBlocked) {
+            setAudioStatusText("Соединение аудио прервано, переподключение…");
+            schedulePrivateAudioReconnect();
+          }
+          renderPrivateListeningControls();
+        };
+
+        audioWs.onerror = function () {
+          setAudioStatusText("Ошибка WebSocket аудио");
+        };
+      }
+
+      function schedulePrivateAudioReconnect() {
+        clearTimeout(audioWsReconnectTimer);
+        if (!phoneAudioWanted || !serverPrivateListeningEnabled || wsAuthBlocked || !currentPin) return;
+        const delayMs = Math.min(1000 * Math.pow(1.5, audioWsReconnectAttempts), 8000);
+        audioWsReconnectAttempts += 1;
+        audioWsReconnectTimer = setTimeout(connectPrivateAudioWs, delayMs);
+      }
+
+      function stopPrivateAudioStream(keepWanted) {
+        if (!keepWanted) {
+          phoneAudioWanted = false;
+        }
+        clearTimeout(audioWsReconnectTimer);
+        if (audioWs) {
+          try {
+            audioWs.onclose = null;
+            audioWs.onerror = null;
+            audioWs.onmessage = null;
+            audioWs.close();
+          } catch (_) {}
+          audioWs = null;
+        }
+        nextPlayTime = 0;
+        renderPrivateListeningControls();
+      }
+
+      function renderPrivateListeningControls() {
+        if (!togglePrivateListenBtn || !privateListenBadge) return;
+        const isStreaming = audioWs != null && audioWs.readyState === WebSocket.OPEN;
+        if (isStreaming && phoneAudioWanted) {
+          privateListenBadge.className = "badge ok";
+          privateListenBadge.textContent = "В эфире (ТВ без звука)";
+          togglePrivateListenBtn.className = "secondary";
+          togglePrivateListenBtn.textContent = "🔊 Вернуть звук на ТВ";
+          if (reconnectPrivateAudioBtn) reconnectPrivateAudioBtn.style.display = "inline-flex";
+        } else if (serverPrivateListeningEnabled && !phoneAudioWanted) {
+          privateListenBadge.className = "badge warn";
+          privateListenBadge.textContent = "Ждёт клика";
+          togglePrivateListenBtn.className = "success";
+          togglePrivateListenBtn.textContent = "🎧 Включить звук";
+          if (reconnectPrivateAudioBtn) reconnectPrivateAudioBtn.style.display = "none";
+          setAudioStatusText("Ночной режим включён на ТВ — нажмите «🎧 Включить звук» для запуска AudioContext.");
+        } else if (phoneAudioWanted) {
+          privateListenBadge.className = "badge warn";
+          privateListenBadge.textContent = "Подключение…";
+          togglePrivateListenBtn.className = "secondary";
+          togglePrivateListenBtn.textContent = "🔊 Вернуть звук на ТВ";
+          if (reconnectPrivateAudioBtn) reconnectPrivateAudioBtn.style.display = "inline-flex";
+        } else {
+          privateListenBadge.className = "badge off";
+          privateListenBadge.textContent = "Выкл";
+          togglePrivateListenBtn.className = "success";
+          togglePrivateListenBtn.textContent = "🎧 Включить звук";
+          if (reconnectPrivateAudioBtn) reconnectPrivateAudioBtn.style.display = "none";
+          setAudioStatusText(
+            serverHasActiveStream
+              ? "Нажмите «🎧 Включить звук», чтобы заглушить ТВ и слушать на телефоне."
+              : "Откройте стрим на ТВ, затем нажмите «🎧 Включить звук»."
+          );
+        }
+      }
+
+      function updatePrivateListeningUi(enabled, hasActive) {
+        serverPrivateListeningEnabled = Boolean(enabled);
+        serverHasActiveStream = Boolean(hasActive);
+        if (!serverPrivateListeningEnabled || !serverHasActiveStream) {
+          stopPrivateAudioStream(false);
+        } else if (phoneAudioWanted && !audioWs) {
+          connectPrivateAudioWs();
+        }
+        renderPrivateListeningControls();
+      }
+
+      if (reconnectPrivateAudioBtn) {
+        reconnectPrivateAudioBtn.addEventListener("click", function () {
+          try {
+            ensureAudioContextUnlocked();
+            phoneAudioWanted = true;
+            audioWsReconnectAttempts = 0;
+            connectPrivateAudioWs();
+            showToast("Переподключение аудиопотока…", false);
+          } catch (err) {
+            showToast(err.message || "Ошибка Web Audio API", true);
           }
         });
       }
@@ -1406,16 +1684,37 @@
       if (togglePrivateListenBtn) {
         togglePrivateListenBtn.addEventListener("click", async function () {
           try {
-            const res = await apiFetch("/api/private-listening/toggle", { method: "POST" });
-            const data = await res.json().catch(function () { return {}; });
-            if (!res.ok) throw new Error(data.error || "Не удалось переключить ночной режим");
-            updatePrivateListeningUi(Boolean(data.enabled), Boolean(data.hasActiveStream), data.channelName || "");
-            if (data.enabled && privateAudio && privateAudio.style.display !== "none") {
-              privateAudio.play().catch(function () {});
+            if (!phoneAudioWanted) {
+              ensureAudioContextUnlocked();
+              if (!serverPrivateListeningEnabled) {
+                const res = await apiFetch("/api/private-listening/toggle", { method: "POST" });
+                const data = await res.json().catch(function () { return {}; });
+                if (!res.ok) throw new Error(data.error || "Не удалось переключить ночной режим");
+                serverPrivateListeningEnabled = Boolean(data.enabled);
+                serverHasActiveStream = Boolean(data.hasActiveStream);
+                if (!serverPrivateListeningEnabled) {
+                  throw new Error("Откройте стрим на ТВ, чтобы включить ночной звук");
+                }
+              }
+              phoneAudioWanted = true;
+              audioWsReconnectAttempts = 0;
+              connectPrivateAudioWs();
+              renderPrivateListeningControls();
+              showToast("🎧 Звук переведён на телефон (24 кГц ADPCM)", false);
+            } else {
+              stopPrivateAudioStream(false);
+              if (serverPrivateListeningEnabled) {
+                const res = await apiFetch("/api/private-listening/toggle", { method: "POST" });
+                const data = await res.json().catch(function () { return {}; });
+                if (!res.ok) throw new Error(data.error || "Не удалось вернуть звук на ТВ");
+                serverPrivateListeningEnabled = Boolean(data.enabled);
+                serverHasActiveStream = Boolean(data.hasActiveStream);
+              }
+              renderPrivateListeningControls();
+              showToast("🔊 Звук возвращён на ТВ", false);
             }
-            showToast(data.enabled ? "🎧 Звук переведён на телефон" : "🔊 Звук возвращён на ТВ", false);
           } catch (err) {
-            showToast(err.message, true);
+            showToast(err.message || "Ошибка ночного режима", true);
           }
         });
       }

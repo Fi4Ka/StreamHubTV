@@ -1,6 +1,7 @@
 package tv.streamhub.core.player
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import tv.streamhub.core.domain.model.PlaybackSource
@@ -10,7 +11,7 @@ import tv.streamhub.core.domain.model.StreamProtocol
 class PlayerBufferConfigTest {
 
     @Test
-    fun `profiles enforce safe RAM ceilings and 2K-ready initial bitrate estimates`() {
+    fun `profiles enforce 2GB 4K-safe RAM ceilings, live backBufferMs, and initial bitrate estimates`() {
         val lowRam = PlayerBufferConfig.parametersFor(PlayerBufferProfile.LOW_RAM_1_5GB)
         val balanced = PlayerBufferConfig.parametersFor(PlayerBufferProfile.BALANCED)
         val lowLatency = PlayerBufferConfig.parametersFor(PlayerBufferProfile.LOW_LATENCY)
@@ -19,13 +20,13 @@ class PlayerBufferConfigTest {
         assertTrue(lowRam.minBufferMs < lowRam.maxBufferMs)
         assertEquals(20_000, balanced.maxBufferMs)
 
-        assertEquals(0, lowRam.backBufferMs)
-        assertEquals(0, balanced.backBufferMs)
-        assertEquals(0, lowLatency.backBufferMs)
+        assertEquals(12_000, lowRam.backBufferMs)
+        assertEquals(30_000, balanced.backBufferMs)
+        assertEquals(8_000, lowLatency.backBufferMs)
 
-        assertEquals(12 * 1024 * 1024, lowRam.targetBufferBytes)
-        assertEquals(32 * 1024 * 1024, balanced.targetBufferBytes)
-        assertEquals(12 * 1024 * 1024, lowLatency.targetBufferBytes)
+        assertEquals(20 * 1024 * 1024, lowRam.targetBufferBytes)
+        assertEquals(36 * 1024 * 1024, balanced.targetBufferBytes)
+        assertEquals(16 * 1024 * 1024, lowLatency.targetBufferBytes)
 
         assertEquals(6_000_000L, PlayerBufferConfig.initialBitrateEstimateBpsFor(PlayerBufferProfile.LOW_RAM_1_5GB))
         assertEquals(12_000_000L, PlayerBufferConfig.initialBitrateEstimateBpsFor(PlayerBufferProfile.BALANCED))
@@ -107,5 +108,45 @@ class PlayerBufferConfigTest {
         assertEquals("720p", options[4].label)
         assertEquals(null, options[4].fpsBucket)
         assertEquals(3, options[4].trackIndex)
+    }
+
+    @Test
+    fun `matchSavedManualOption preserves manual quality across reconnect track reindexing`() {
+        val saved = VideoQualityOption(
+            id = "v_1080_60_g0_t0",
+            label = "1080p60",
+            maxHeightPx = 1080,
+            fpsBucket = 60,
+            groupIndex = 0,
+            trackIndex = 0,
+            codecLabel = VideoQualitySelector.CODEC_H264,
+        )
+
+        // While reconnecting (Tracks.EMPTY -> only Auto exists), returns null so controller keeps saved option
+        assertNull(VideoQualitySelector.matchSavedManualOption(listOf(VideoQualityOption.Auto), saved))
+
+        // Once reconnected manifest arrives with different track index t2, matches exact 1080p60 tier
+        val reconnectedOptions = VideoQualitySelector.buildQualityOptions(
+            listOf(
+                VideoTrackCandidate(
+                    groupIndex = 0,
+                    trackIndex = 0,
+                    heightPx = 720,
+                    frameRate = 60f,
+                    bitrateBps = 4_500_000,
+                ),
+                VideoTrackCandidate(
+                    groupIndex = 0,
+                    trackIndex = 2,
+                    heightPx = 1080,
+                    frameRate = 60f,
+                    bitrateBps = 6_200_000,
+                ),
+            ),
+        )
+        val matched = VideoQualitySelector.matchSavedManualOption(reconnectedOptions, saved)
+        assertEquals("v_1080_60_g0_t2", matched?.id)
+        assertEquals(1080, matched?.maxHeightPx)
+        assertEquals(60, matched?.fpsBucket)
     }
 }

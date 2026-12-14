@@ -10,6 +10,32 @@ import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.StreamInfo
 import tv.streamhub.core.domain.provider.StreamPlatformProvider
 import tv.streamhub.core.network.CustomHlsRelayResolver
+import tv.streamhub.core.player.StreamPlayerController
+import tv.streamhub.core.player.setMuted
+import tv.streamhub.feature.companion.CompanionServerController
+
+/** Enables or disables KF-1 "Звук в телефон 2.0" (24 kHz ADPCM tap -> companion server, muted TV output). */
+fun applyPrivateAudioTap(
+    enabled: Boolean,
+    playerController: StreamPlayerController,
+    companionController: CompanionServerController?,
+) {
+    if (enabled && companionController != null) {
+        playerController.setPrivateAudioTap(true) { packet -> companionController.publishPrivateAudioPacket(packet) }
+        playerController.setMuted(true)
+    } else {
+        playerController.setPrivateAudioTap(false, null)
+        playerController.setMuted(false)
+    }
+}
+
+/** Starts the companion HTTP/WS server if not already running so phones can connect for KF-1 private audio. */
+fun StreamHubViewModel.ensureCompanionStartedForPrivateAudio() {
+    val controller = companionController ?: return
+    if (!controller.state.value.isRunning) {
+        viewModelScope.launch { controller.start() }
+    }
+}
 
 fun StreamHubViewModel.toggleSpoilerFreeVodMode() {
     viewModelScope.launch {

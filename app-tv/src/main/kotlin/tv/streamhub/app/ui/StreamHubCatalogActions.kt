@@ -190,7 +190,7 @@ fun StreamHubViewModel.loadMoreCategories() {
         categoryListNextCursors = nextCursors
         val activeProfile = activeFamilyProfile.value
         val combined = mergeCategoriesAcrossPlatforms(
-            listOf(Platform.TWITCH to current.categories) + rawPages,
+            current.categories.map { (it.platforms.firstOrNull() ?: Platform.TWITCH) to listOf(it) } + rawPages,
             preserveExistingPlatforms = true,
         ).filter { FamilyProfileFilter.isCategoryAllowed(it.displayName, activeProfile) }
             .take(MAX_CATALOG_CATEGORIES_IN_RAM)

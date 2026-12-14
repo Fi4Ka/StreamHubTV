@@ -9,9 +9,15 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
+import java.net.HttpURLConnection
+import java.net.ServerSocket
+import java.net.URL
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import tv.streamhub.core.domain.model.AppSettings
@@ -81,6 +87,61 @@ class CompanionOAuthRoutesTest {
         val replayRes = client.get("/oauth/callback/kick?code=good_code&state=$stateVal")
         assertEquals(HttpStatusCode.BadRequest, replayRes.status)
     }
+
+    @Test
+    fun `controller idle stop keeps server alive while PKCE OAuth session is pending and stops after expiry`() =
+        runBlocking {
+            val port = ServerSocket(0).use { it.localPort }
+            var nowMs = 1_000_000L
+            val settingsRepo = FakeSettingsRepo()
+            settingsRepo.updateSettings { it.copy(kickOAuthClientId = "kick_client_pkce_guard") }
+            val controller = CompanionServerController(
+                favoritesRepository = FakeFavoritesRepo(),
+                settingsRepository = settingsRepo,
+                authTokenRepository = FakeTokenRepo(),
+                loadWebAssetHtml = { "<html>ok</html>" },
+                resolveLocalIpAddress = { "192.168.1.55" },
+                port = port,
+                clockMs = { nowMs },
+            )
+            controller.setPkceBridge(
+                CompanionPkceBridge(
+                    buildAuthorizeUrl = { _, clientId, redirectUri, state, challenge ->
+                        "https://id.kick.com/oauth/authorize?client_id=$clientId&redirect_uri=$redirectUri" +
+                            "&state=$state&code_challenge=$challenge"
+                    },
+                ),
+            )
+            try {
+                controller.start()
+                assertTrue(controller.state.value.isRunning)
+                val pin = controller.state.value.sessionPin
+
+                val startUrl = URL("http://127.0.0.1:$port/api/oauth/kick/start")
+                val startConn = (startUrl.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    setRequestProperty("X-Companion-Pin", pin)
+                    setRequestProperty("Content-Type", "application/json")
+                }
+                startConn.outputStream.use { it.write("{}".toByteArray(Charsets.UTF_8)) }
+                assertEquals(200, startConn.responseCode)
+                startConn.disconnect()
+
+                // Idle stop must NOT kill the server while user is completing OAuth PKCE in phone browser
+                controller.stopAsync(delayMs = 60L)
+                delay(150L)
+                assertTrue(controller.state.value.isRunning)
+
+                // Once PKCE session expires (10 min TTL), idle stop shuts down the server cleanly
+                nowMs += PkceSessionStore.SESSION_TTL_MS + 1_000L
+                controller.stopAsync(delayMs = 60L)
+                delay(150L)
+                assertFalse(controller.state.value.isRunning)
+            } finally {
+                controller.stop()
+            }
+        }
 
     private class FakeFavoritesRepo : FavoritesRepository {
         private val flow = MutableStateFlow<List<FavoriteChannel>>(emptyList())

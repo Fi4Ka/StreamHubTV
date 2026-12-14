@@ -44,6 +44,7 @@ import tv.streamhub.core.network.NetworkClientFactory
 
 private const val HEADER_COMPANION_PIN = "X-Companion-Pin"
 private const val QUERY_PIN = "pin"
+private const val QUERY_TOKEN = "token"
 private const val BACKUP_FILENAME = "streamhub-backup.json"
 private const val DIAGNOSTICS_FILENAME = "streamhub-diagnostics.json"
 private const val MAX_CHAT_SEND_CHARS = 500
@@ -78,6 +79,7 @@ internal class CompanionRouteContext(
     val serverPort: Int = CompanionServerState.DEFAULT_PORT,
     val pkceBridge: CompanionPkceBridge = CompanionPkceBridge(),
     val pkceSessions: PkceSessionStore = PkceSessionStore(),
+    val privateAudioHub: PrivateAudioHub = PrivateAudioHub(),
 )
 
 fun Application.configureCompanionRouting(
@@ -103,6 +105,7 @@ fun Application.configureCompanionRouting(
     privateListeningEnabledProvider: () -> Boolean = { false },
     onTogglePrivateListening: () -> Boolean = { false },
     pkceBridge: CompanionPkceBridge = CompanionPkceBridge(),
+    privateAudioHub: PrivateAudioHub? = null,
 ) {
     if (!attributes.contains(CompanionPinGuardAttrKey)) {
         attributes.put(CompanionPinGuardAttrKey, Unit)
@@ -143,6 +146,10 @@ fun Application.configureCompanionRouting(
         allowedLanIpProvider = allowedLanIpProvider,
         serverPort = serverPort,
         pkceBridge = pkceBridge,
+        pkceSessions = attributes.getOrNull(CompanionPkceSessionsAttrKey) ?: PkceSessionStore(),
+        privateAudioHub = privateAudioHub
+            ?: attributes.getOrNull(CompanionPrivateAudioHubAttrKey)
+            ?: PrivateAudioHub(),
     )
     routing {
         get("/") {
@@ -173,17 +180,24 @@ fun Application.configureCompanionRouting(
                 ctx.wsHub.unregister(this)
             }
         }
+        webSocket("/ws/audio") {
+            handlePrivateAudioWebSocket(ctx.privateAudioHub)
+        }
     }
 }
 
 private const val WS_PING_PERIOD_MS = 15_000L
 private const val WS_TIMEOUT_MS = 15_000L
-private const val WS_MAX_FRAME_BYTES = 4_096L
+private const val WS_MAX_FRAME_BYTES = 65_536L
 
 private val CompanionPinGuardAttrKey = io.ktor.util.AttributeKey<Unit>("CompanionPinGuardInstalled")
 internal val CompanionWsHubAttrKey = io.ktor.util.AttributeKey<CompanionWsHub>("CompanionWsHub")
 internal val CompanionPrivateListeningProxyAttrKey =
     io.ktor.util.AttributeKey<PrivateListeningProxyRegistry>("CompanionPrivateListeningProxy")
+internal val CompanionPrivateAudioHubAttrKey =
+    io.ktor.util.AttributeKey<PrivateAudioHub>("CompanionPrivateAudioHub")
+internal val CompanionPkceSessionsAttrKey =
+    io.ktor.util.AttributeKey<PkceSessionStore>("CompanionPkceSessions")
 
 private fun createSecurityGuardPlugin(
     pinGuard: PinGuard,
@@ -212,7 +226,12 @@ private fun createSecurityGuardPlugin(
             } else {
                 val allowQueryPin = isWsPath || path.startsWith("/api/private-listening/")
                 val headerPin = call.request.headers[HEADER_COMPANION_PIN]?.trim()
-                val queryPin = if (allowQueryPin) call.request.queryParameters[QUERY_PIN]?.trim() else null
+                val queryPin = if (allowQueryPin) {
+                    call.request.queryParameters[QUERY_PIN]?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: call.request.queryParameters[QUERY_TOKEN]?.trim()?.takeIf { it.isNotEmpty() }
+                } else {
+                    null
+                }
                 val providedPin = headerPin?.takeIf { it.isNotEmpty() } ?: queryPin
                 val clientIp = call.request.local.remoteHost
                 when (val decision = pinGuard.verify(providedPin, clientIp)) {

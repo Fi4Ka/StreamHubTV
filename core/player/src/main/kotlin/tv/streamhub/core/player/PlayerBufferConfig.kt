@@ -9,6 +9,8 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.LoadControl
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
@@ -24,9 +26,9 @@ data class BufferParameters(
 )
 
 object PlayerBufferConfig {
-    const val LOW_RAM_TARGET_BUFFER_BYTES: Int = 12 * 1024 * 1024
-    const val BALANCED_TARGET_BUFFER_BYTES: Int = 32 * 1024 * 1024
-    const val LOW_LATENCY_TARGET_BUFFER_BYTES: Int = 12 * 1024 * 1024
+    const val LOW_RAM_TARGET_BUFFER_BYTES: Int = 20 * 1024 * 1024
+    const val BALANCED_TARGET_BUFFER_BYTES: Int = 36 * 1024 * 1024
+    const val LOW_LATENCY_TARGET_BUFFER_BYTES: Int = 16 * 1024 * 1024
     const val INITIAL_BITRATE_STANDARD_BPS: Long = 12_000_000L
     const val INITIAL_BITRATE_LOW_RAM_BPS: Long = 6_000_000L
 
@@ -36,7 +38,7 @@ object PlayerBufferConfig {
             maxBufferMs = 15_000,
             bufferForPlaybackMs = 1_500,
             bufferForPlaybackAfterRebufferMs = 3_000,
-            backBufferMs = 0,
+            backBufferMs = 12_000,
             targetBufferBytes = LOW_RAM_TARGET_BUFFER_BYTES,
         )
 
@@ -45,7 +47,7 @@ object PlayerBufferConfig {
             maxBufferMs = 20_000,
             bufferForPlaybackMs = 2_000,
             bufferForPlaybackAfterRebufferMs = 4_000,
-            backBufferMs = 0,
+            backBufferMs = 30_000,
             targetBufferBytes = BALANCED_TARGET_BUFFER_BYTES,
         )
 
@@ -54,7 +56,7 @@ object PlayerBufferConfig {
             maxBufferMs = 10_000,
             bufferForPlaybackMs = 1_000,
             bufferForPlaybackAfterRebufferMs = 2_000,
-            backBufferMs = 0,
+            backBufferMs = 8_000,
             targetBufferBytes = LOW_LATENCY_TARGET_BUFFER_BYTES,
         )
     }
@@ -76,9 +78,9 @@ object PlayerBufferConfig {
                 params.bufferForPlaybackMs,
                 params.bufferForPlaybackAfterRebufferMs,
             )
-            .setBackBuffer(params.backBufferMs, false)
+            .setBackBuffer(params.backBufferMs, true)
             .setTargetBufferBytes(params.targetBufferBytes)
-            .setPrioritizeTimeOverSizeThresholds(params.targetBufferBytes == C.LENGTH_UNSET)
+            .setPrioritizeTimeOverSizeThresholds(true)
             .build()
     }
     fun liveTargetOffsetMsFor(profile: PlayerBufferProfile): Long = when (profile) {
@@ -100,10 +102,24 @@ object StreamPlayerFactory {
         context: Context,
         profile: PlayerBufferProfile = PlayerBufferProfile.BALANCED,
         handleAudioFocus: Boolean = true,
+        audioTapProcessor: PcmAudioTapProcessor? = null,
     ): ExoPlayer {
         val appContext = context.applicationContext
-        val renderersFactory = DefaultRenderersFactory(appContext)
-            .setEnableDecoderFallback(true)
+        val renderersFactory = object : DefaultRenderersFactory(appContext) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean,
+            ): AudioSink {
+                val builder = DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                if (audioTapProcessor != null) {
+                    builder.setAudioProcessors(arrayOf(audioTapProcessor))
+                }
+                return builder.build()
+            }
+        }.setEnableDecoderFallback(true)
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)

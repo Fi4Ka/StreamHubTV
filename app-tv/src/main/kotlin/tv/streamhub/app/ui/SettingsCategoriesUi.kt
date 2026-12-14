@@ -231,6 +231,13 @@ private fun LazyListScope.playerHardwareItems(
             onClick = callbacks.onToggleTunneledPlayback,
         )
     }
+    item(key = "set_pip_home", contentType = "setting_item") {
+        SettingActionCard(
+            title = "Картинка-в-картинке (PiP) по кнопке Home",
+            value = if (settings.pipOnHomeEnabled) "Включена (Android 8+)" else "Выключена",
+            onClick = callbacks.onTogglePipOnHome,
+        )
+    }
     item(key = "set_afr", contentType = "setting_item") {
         SettingActionCard(
             title = "Автофреймрейт (AFR)",
@@ -272,6 +279,14 @@ private fun LazyListScope.chatCategoryItems(
     settings: AppSettings,
     callbacks: SettingsCallbacks,
 ) {
+    chatDisplayCategoryItems(settings, callbacks)
+    chatFilterCategoryItems(settings, callbacks)
+}
+
+private fun LazyListScope.chatDisplayCategoryItems(
+    settings: AppSettings,
+    callbacks: SettingsCallbacks,
+) {
     item(key = "set_emote_mode", contentType = "setting_item") {
         SettingActionCard(
             title = "Режим смайлов 7TV / BTTV / FFZ",
@@ -288,10 +303,18 @@ private fun LazyListScope.chatCategoryItems(
             title = "Режим отображения чата",
             value = when (settings.chatDisplayMode) {
                 ChatDisplayMode.OVERLAY -> "Оверлей"
+                ChatDisplayMode.FLOATING_OUTLINED -> "Парящий (только текст)"
                 ChatDisplayMode.SIDEBAR -> "Боковая панель"
                 ChatDisplayMode.HIDDEN -> "Скрыт"
             },
             onClick = callbacks.onCycleChatDisplayMode,
+        )
+    }
+    item(key = "set_floating_fade", contentType = "setting_item") {
+        SettingActionCard(
+            title = "Авто-скрытие парящего чата в тишине (15с)",
+            value = if (settings.floatingChatAutoFade) "Включено" else "Выключено",
+            onClick = callbacks.onToggleFloatingChatAutoFade,
         )
     }
     item(key = "set_chat_position", contentType = "setting_item") {
@@ -301,6 +324,12 @@ private fun LazyListScope.chatCategoryItems(
             onClick = callbacks.onCycleChatPosition,
         )
     }
+}
+
+private fun LazyListScope.chatFilterCategoryItems(
+    settings: AppSettings,
+    callbacks: SettingsCallbacks,
+) {
     item(key = "set_chat_width", contentType = "setting_item") {
         val widthLabel = when (settings.chatWidthDp) {
             300 -> "Компактный (300 dp)"

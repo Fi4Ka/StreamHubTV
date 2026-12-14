@@ -38,3 +38,5 @@ captures/
 Thumbs.db
 *.swp
 *~
+
+.kotlin/

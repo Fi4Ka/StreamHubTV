@@ -12,6 +12,7 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import tv.streamhub.core.domain.model.Channel
@@ -38,16 +39,118 @@ class VkVideoLiveProviderTest {
     }
 
     @Test
-    fun `parseSearchChannels maps both live and offline blogs`() {
+    fun `parseSearchChannels maps both live and offline blogs with liveTitle category and viewers`() {
         val raw = loadFixture("vk_search_blogs.json")
         val channels = VkVideoParser.parseSearchChannels(raw)
 
         assertEquals(2, channels.size)
         assertEquals("druzhishedota", channels[0].slug)
         assertTrue(channels[0].isLive)
+        assertEquals("Dota 1 iCCup", channels[0].liveTitle)
+        assertEquals(24, channels[0].liveViewerCount)
         assertEquals("offline_dota_fan", channels[1].slug)
         assertEquals("DotaFan", channels[1].displayName)
         assertFalse(channels[1].isLive)
+        assertNull(channels[1].liveTitle)
+        assertNull(channels[1].liveCategoryName)
+        assertNull(channels[1].liveViewerCount)
+    }
+
+    @Test
+    fun `getFilteredStreams tries server category endpoint first and falls back to top and active`() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        var serverCategoryAvailable = true
+        val client = OkHttpClient.Builder()
+            .addInterceptor(
+                Interceptor { chain ->
+                    val url = chain.request().url.toString()
+                    val (code, body) = when {
+                        url.contains("/search/public_video_stream/category/") && serverCategoryAvailable ->
+                            200 to """{"data":{"categories":[{"id":"cat_tanks_1","title":"МИР ТАНКОВ"}]}}"""
+                        url.contains("/catalog/public_video_streams/category/cat_tanks_1/") && serverCategoryAvailable ->
+                            200 to """
+                                {
+                                  "data": {
+                                    "streamBlogs": [
+                                      {
+                                        "blog": { "blogUrl": "server_tanker", "title": "ServerTanker" },
+                                        "stream": {
+                                          "id": "st1",
+                                          "title": "Ранговые бои",
+                                          "isOnline": true,
+                                          "category": { "id": "cat_tanks_1", "title": "МИР ТАНКОВ" },
+                                          "count": { "viewers": 510 }
+                                        }
+                                      }
+                                    ]
+                                  }
+                                }
+                            """.trimIndent()
+                        url.contains("/catalog/public_video_streams/top/") ||
+                            url.contains("/catalog/public_video_streams/active/") ->
+                            200 to loadFixture("vk_top_streams.json")
+                        else -> 404 to "{}"
+                    }
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(code)
+                        .message("OK")
+                        .body(body.toResponseBody("application/json".toMediaType()))
+                        .build()
+                },
+            )
+            .build()
+
+        val serverProvider = VkVideoLiveProvider(httpClient = client, ioDispatcher = dispatcher)
+        val serverStreams = serverProvider.getFilteredStreams(limit = 10, category = "World of Tanks").getOrThrow()
+        assertEquals(listOf("server_tanker"), serverStreams.map { it.channel.slug })
+
+        serverCategoryAvailable = false
+        val fallbackProvider = VkVideoLiveProvider(httpClient = client, ioDispatcher = dispatcher)
+        val fallbackStreams = fallbackProvider.getFilteredStreams(limit = 10, category = "World of Tanks").getOrThrow()
+        assertEquals(listOf("wadim_game"), fallbackStreams.map { it.channel.slug })
+    }
+
+    @Test
+    fun `resolvePlaybackSources passes Bearer OAuth token for sub or 18+ streams with anonymous fallback`() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val authHeaders = mutableListOf<String?>()
+        val client = OkHttpClient.Builder()
+            .addInterceptor(
+                Interceptor { chain ->
+                    val auth = chain.request().header("Authorization")
+                    authHeaders += auth
+                    val (code, body) = if (auth == "Bearer vk_sub_token_99") {
+                        200 to loadFixture("vk_blog_stream.json")
+                    } else {
+                        403 to """{"error":"subscribers_only"}"""
+                    }
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(code)
+                        .message("Mock")
+                        .body(body.toResponseBody("application/json".toMediaType()))
+                        .build()
+                },
+            )
+            .build()
+
+        val provider = VkVideoLiveProvider(
+            httpClient = client,
+            ioDispatcher = dispatcher,
+            authTokenProvider = { PlatformAuthToken(Platform.VK_VIDEO, "Bearer vk_sub_token_99") },
+        )
+        val channel = Channel(
+            id = "rasty_airsoft",
+            platform = Platform.VK_VIDEO,
+            slug = "rasty_airsoft",
+            displayName = "Rasty",
+        )
+        val sources = provider.resolvePlaybackSources(channel).getOrThrow()
+        assertTrue(sources.isNotEmpty())
+        assertEquals(listOf("Bearer vk_sub_token_99"), authHeaders)
     }
 
     @Test

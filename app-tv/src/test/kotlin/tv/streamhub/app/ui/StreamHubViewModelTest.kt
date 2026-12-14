@@ -139,7 +139,7 @@ class StreamHubViewModelTest {
     }
 
     @Test
-    fun `cycleChatDisplayMode cycles OVERLAY to SIDEBAR to HIDDEN and back`() = runTest {
+    fun `cycleChatDisplayMode cycles OVERLAY to FLOATING_OUTLINED to SIDEBAR to HIDDEN and back`() = runTest {
         val viewModel = StreamHubViewModel(
             favoritesRepository = FakeFavoritesRepository(),
             settingsRepository = FakeSettingsRepository(),
@@ -149,6 +149,10 @@ class StreamHubViewModelTest {
         advanceUntilIdle()
 
         assertEquals(ChatDisplayMode.OVERLAY, viewModel.uiState.value.settings.chatDisplayMode)
+
+        viewModel.cycleChatDisplayMode()
+        advanceUntilIdle()
+        assertEquals(ChatDisplayMode.FLOATING_OUTLINED, viewModel.uiState.value.settings.chatDisplayMode)
 
         viewModel.cycleChatDisplayMode()
         advanceUntilIdle()

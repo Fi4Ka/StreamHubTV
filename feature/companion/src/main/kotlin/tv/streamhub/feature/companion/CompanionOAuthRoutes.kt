@@ -80,6 +80,13 @@ internal class PkceSessionStore(
         }
     }
 
+    fun nowMs(): Long = clockMs()
+
+    fun hasActiveSessions(): Boolean = synchronized(lock) {
+        pruneExpiredLocked(clockMs())
+        sessions.isNotEmpty()
+    }
+
     fun clear() {
         synchronized(lock) { sessions.clear() }
     }
@@ -227,7 +234,7 @@ internal suspend fun ApplicationCall.handleStartPkceOAuth(ctx: CompanionRouteCon
             redirectUri = redirectUri,
             codeVerifier = pkce.codeVerifier,
             state = pkce.state,
-            expiresAtMs = System.currentTimeMillis() + PkceSessionStore.SESSION_TTL_MS,
+            expiresAtMs = ctx.pkceSessions.nowMs() + PkceSessionStore.SESSION_TTL_MS,
         ),
     )
     respondJson(

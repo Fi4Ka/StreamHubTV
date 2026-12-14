@@ -45,7 +45,7 @@ if (-not $SkipBuild) {
     }
 
     Write-Host ">>> Running full verification gate & signed release build for $Tag..." -ForegroundColor Cyan
-    & .\gradlew.bat verifyNoGms detekt :core:domain:test testDebugUnitTest :app-tv:lintDebug :app-tv:assembleRelease --no-daemon
+    & .\gradlew.bat verifyNoGms detekt :core:domain:test testDebugUnitTest :app-tv:lintDebug :app-tv:assembleRelease --no-daemon --no-build-cache
     if ($LASTEXITCODE -ne 0) {
         throw "Gradle build/verification failed with exit code $LASTEXITCODE"
     }

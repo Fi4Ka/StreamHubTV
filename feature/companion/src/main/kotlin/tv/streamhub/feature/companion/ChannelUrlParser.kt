@@ -11,7 +11,7 @@ data class ParsedChannelInput(
 
 /**
  * Parses supported streaming URLs (VK Video Live / VK Play Live, Twitch, Kick)
- * or bare channel nicknames (`@nick` / `nick`) into a normalized [ParsedChannelInput].
+ * or bare channel nicknames (`@nick`, `nick`, `ivan.tv`) into a normalized [ParsedChannelInput].
  */
 object ChannelUrlParser {
     private val SLUG_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
@@ -22,6 +22,23 @@ object ChannelUrlParser {
         "twitch.tv" to Platform.TWITCH,
         "kick.com" to Platform.KICK,
     )
+    private val RESERVED_URL_SEGMENTS = setOf(
+        "videos",
+        "directory",
+        "clips",
+        "settings",
+        "downloads",
+        "jobs",
+        "subscriptions",
+        "wallet",
+        "inventory",
+        "drops",
+        "categories",
+        "browse",
+        "following",
+        "p",
+        "u",
+    )
 
     fun parse(
         rawInput: String,
@@ -31,14 +48,24 @@ object ChannelUrlParser {
         if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() }) {
             return null
         }
-        val isUrlCandidate = trimmed.contains("://") ||
-            trimmed.contains('/') ||
-            (!trimmed.startsWith('@') && trimmed.contains('.'))
-        return if (isUrlCandidate) {
+        return if (isUrlCandidate(trimmed)) {
             parseUrl(trimmed)
         } else {
             parseBareNickname(trimmed, defaultPlatform)
         }
+    }
+
+    private fun isUrlCandidate(trimmed: String): Boolean {
+        if (trimmed.contains("://") || trimmed.contains('/')) {
+            return true
+        }
+        if (trimmed.startsWith('@')) {
+            return false
+        }
+        val bareHost = normalizeHost(
+            trimmed.substringBefore('?').substringBefore('#'),
+        )
+        return bareHost in HOST_TO_PLATFORM
     }
 
     private fun parseUrl(input: String): ParsedChannelInput? {
@@ -47,22 +74,26 @@ object ChannelUrlParser {
             .substringBefore('?')
             .substringBefore('#')
         val slashIndex = withoutQuery.indexOf('/')
-        if (slashIndex <= 0) {
-            return null
-        }
-        val normalizedHost = withoutQuery
-            .substring(0, slashIndex)
-            .lowercase(Locale.ROOT)
-            .removePrefix("www.")
-            .removePrefix("m.")
-        val platform = HOST_TO_PLATFORM[normalizedHost] ?: return null
-        val rawSegment = withoutQuery
+        val platform = if (slashIndex > 0) {
+            HOST_TO_PLATFORM[normalizeHost(withoutQuery.substring(0, slashIndex))]
+        } else {
+            null
+        } ?: return null
+        val firstSegment = withoutQuery
             .substring(slashIndex + 1)
             .split('/')
             .firstOrNull { it.isNotBlank() }
-            ?.removePrefix("@")
-        return buildParsedChannel(platform, rawSegment)
+        val allowedSegment = firstSegment?.takeUnless { segment ->
+            !segment.startsWith('@') && segment.lowercase(Locale.ROOT) in RESERVED_URL_SEGMENTS
+        }
+        return buildParsedChannel(platform, allowedSegment?.removePrefix("@"))
     }
+
+    private fun normalizeHost(rawHost: String): String =
+        rawHost
+            .lowercase(Locale.ROOT)
+            .removePrefix("www.")
+            .removePrefix("m.")
 
     private fun stripValidScheme(input: String): String? {
         if (!input.contains("://")) {

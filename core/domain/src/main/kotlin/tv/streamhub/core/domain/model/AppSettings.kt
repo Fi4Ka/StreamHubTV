@@ -20,6 +20,7 @@ enum class PlayerBufferProfile {
 enum class ChatDisplayMode {
     SIDEBAR,
     OVERLAY,
+    FLOATING_OUTLINED,
     HIDDEN,
 }
 
@@ -118,4 +119,7 @@ data class AppSettings(
     val homeSortMode: HomeSortMode = HomeSortMode.MIX,
     val lastOtaCheckEpochMs: Long = 0L,
     val recentSearchQueries: List<String> = emptyList(),
+    val pipOnHomeEnabled: Boolean = true,
+    val floatingChatAutoFade: Boolean = true,
+    val pinnedFavoriteKeys: Set<String> = emptySet(),
 )

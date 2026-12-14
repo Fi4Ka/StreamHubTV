@@ -174,6 +174,25 @@ object VideoQualitySelector {
             ?: VideoQualityOption.Auto
     }
 
+    fun matchSavedManualOption(
+        options: List<VideoQualityOption>,
+        saved: VideoQualityOption,
+    ): VideoQualityOption? {
+        if (saved.id == VideoQualityOption.AUTO_ID) return VideoQualityOption.Auto
+        val manual = options.filter { it.id != VideoQualityOption.AUTO_ID && it.maxHeightPx != null }
+        if (manual.isEmpty()) return null
+        return manual.firstOrNull { it.id == saved.id }
+            ?: manual.firstOrNull {
+                it.maxHeightPx == saved.maxHeightPx &&
+                    it.fpsBucket == saved.fpsBucket &&
+                    (saved.codecLabel == null || it.codecLabel == saved.codecLabel)
+            }
+            ?: manual.firstOrNull {
+                it.maxHeightPx == saved.maxHeightPx && it.fpsBucket == saved.fpsBucket
+            }
+            ?: manual.firstOrNull { it.maxHeightPx == saved.maxHeightPx }
+    }
+
     @OptIn(UnstableApi::class)
     fun resolveVideoTrackOverride(
         tracks: Tracks,

@@ -21,6 +21,7 @@ import okio.ByteString
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import tv.streamhub.core.domain.model.Channel
@@ -66,12 +67,18 @@ class TwitchProviderTest {
         assertEquals("bratishkinoff", channels[0].id)
         assertEquals("132456789", channels[0].externalUserId)
         assertTrue(channels[0].isLive)
+        assertEquals("Вечерний стрим", channels[0].liveTitle)
+        assertEquals("Just Chatting", channels[0].liveCategoryName)
+        assertEquals(15800, channels[0].liveViewerCount)
 
         assertEquals("offline_streamer", channels[1].id)
         assertEquals("offline_streamer", channels[1].slug)
         assertEquals("99887766", channels[1].externalUserId)
         assertEquals("OfflineStreamer", channels[1].displayName)
         assertFalse(channels[1].isLive)
+        assertNull(channels[1].liveTitle)
+        assertNull(channels[1].liveCategoryName)
+        assertNull(channels[1].liveViewerCount)
     }
 
     @Test
@@ -441,8 +448,9 @@ class TwitchProviderTest {
     }
 
     @Test
-    fun `sendChatMessage authenticates over WS, waits for 001, sends sanitized PRIVMSG, and closes cleanly`() =
+    fun `sendChatMessage reuses persistent WS, closes after 90s idle timeout, and auto-reconnects on drop`() =
         runTest {
+            val idleDispatcher = StandardTestDispatcher(testScheduler)
             val wsFactory = FakeWebSocketFactory { ws, listener, request ->
                 val openResponse = Response.Builder()
                     .request(request)
@@ -457,6 +465,8 @@ class TwitchProviderTest {
             val client = TwitchIrcChatClient(
                 webSocketFactory = wsFactory,
                 sendSettleDelayMs = 10L,
+                sendIdleTimeoutMs = 90_000L,
+                idleDispatcher = idleDispatcher,
             )
             val channel = Channel(
                 id = "bratishkinoff",
@@ -470,16 +480,33 @@ class TwitchProviderTest {
                 username = "",
             )
 
-            val result = client.sendChatMessage(channel, "Kappa\r\nJOIN #hack", token)
-            assertTrue(result.isSuccess)
+            assertTrue(client.sendChatMessage(channel, "Kappa\r\nJOIN #hack", token).isSuccess)
+            assertEquals(1, wsFactory.createdSockets.size)
+            val firstSocket = wsFactory.createdSockets[0]
+            assertFalse(firstSocket.closed)
 
-            val socket = wsFactory.createdSockets.single()
-            assertEquals("CAP REQ :twitch.tv/commands twitch.tv/tags", socket.sentFrames[0])
-            assertEquals("PASS oauth:secret_token_777", socket.sentFrames[1])
-            assertEquals("NICK streamhub_user", socket.sentFrames[2])
-            assertEquals("PONG :tmi.twitch.tv", socket.sentFrames[3])
-            assertEquals("PRIVMSG #bratishkinoff :KappaJOIN #hack", socket.sentFrames[4])
-            assertTrue(socket.closed)
+            // Second message within 90s reuses the SAME open WS without re-doing TLS/PASS/NICK
+            assertTrue(client.sendChatMessage(channel, "PogChamp второй", token).isSuccess)
+            assertEquals(1, wsFactory.createdSockets.size)
+            assertEquals("CAP REQ :twitch.tv/commands twitch.tv/tags", firstSocket.sentFrames[0])
+            assertEquals("PASS oauth:secret_token_777", firstSocket.sentFrames[1])
+            assertEquals("NICK streamhub_user", firstSocket.sentFrames[2])
+            assertEquals("PONG :tmi.twitch.tv", firstSocket.sentFrames[3])
+            assertEquals("PRIVMSG #bratishkinoff :KappaJOIN #hack", firstSocket.sentFrames[4])
+            assertEquals("PRIVMSG #bratishkinoff :PogChamp второй", firstSocket.sentFrames[5])
+
+            // If socket drops unexpectedly, next sendChatMessage auto-reconnects
+            firstSocket.close(1006, "network drop")
+            assertTrue(client.sendChatMessage(channel, "После обрыва", token).isSuccess)
+            assertEquals(2, wsFactory.createdSockets.size)
+            val secondSocket = wsFactory.createdSockets[1]
+            assertFalse(secondSocket.closed)
+            assertEquals("PRIVMSG #bratishkinoff :После обрыва", secondSocket.sentFrames.last())
+
+            // Idle timeout (~90s) closes the persistent send WS cleanly
+            advanceTimeBy(90_001L)
+            runCurrent()
+            assertTrue(secondSocket.closed)
         }
 
     @Test
@@ -533,6 +560,8 @@ class TwitchProviderTest {
         val result = client.sendChatMessage(channel, "Привет", token)
         assertTrue(result.isFailure)
         assertTrue(result.exceptionOrNull()?.message.orEmpty().contains("подписчиков"))
+        assertFalse(wsFactory.createdSockets.single().closed)
+        client.closeSendSession()
         assertTrue(wsFactory.createdSockets.single().closed)
     }
 

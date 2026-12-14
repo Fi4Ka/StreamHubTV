@@ -17,7 +17,6 @@ import tv.streamhub.core.domain.provider.StreamPlatformProvider
 fun StreamHubViewModel.openSecondaryStream(stream: StreamInfo) {
     secondaryResolveJob?.cancel()
     secondaryChatJob?.cancel()
-    onClearAllImageCaches()
     onClearTvEmoteCache()
     val channel = stream.channel
     mutableSecondaryPlayback.value = ActivePlaybackState(

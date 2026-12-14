@@ -75,6 +75,39 @@ class InMemoryEmoteRegistry : EmoteRegistry {
         emotesByCode.values.take(limit.coerceAtLeast(0))
 }
 
+private const val EMOTE_BOUNDARY_PUNCTUATION = ".,!?;:()[]\"'«»"
+
+private data class ResolvedWordEmote(
+    val prefix: String,
+    val emote: Emote,
+    val suffix: String,
+)
+
+private fun resolveWordWithPunctuation(
+    word: String,
+    nativeByCode: Map<String, Emote>,
+    resolver: (String) -> Emote?,
+): ResolvedWordEmote? {
+    if (word.isEmpty()) return null
+    val exact = nativeByCode[word] ?: resolver(word)
+    if (exact != null) return ResolvedWordEmote(prefix = "", emote = exact, suffix = "")
+
+    val start = word.indexOfFirst { it !in EMOTE_BOUNDARY_PUNCTUATION }
+    val end = word.indexOfLast { it !in EMOTE_BOUNDARY_PUNCTUATION }
+    return if (start >= 0 && (start > 0 || end < word.lastIndex)) {
+        val core = word.substring(start, end + 1)
+        (nativeByCode[core] ?: resolver(core))?.let { emote ->
+            ResolvedWordEmote(
+                prefix = word.substring(0, start),
+                emote = emote,
+                suffix = word.substring(end + 1),
+            )
+        }
+    } else {
+        null
+    }
+}
+
 internal fun tokenizeChatMessage(
     text: String,
     nativeEmotes: List<Emote>,
@@ -85,33 +118,57 @@ internal fun tokenizeChatMessage(
     val result = mutableListOf<ChatToken>()
     val textBuffer = StringBuilder()
 
-    fun flushText() {
-        if (textBuffer.isNotEmpty()) {
-            result += ChatToken.Text(textBuffer.toString())
-            textBuffer.clear()
-        }
-    }
-
     val words = text.split(' ')
     words.forEachIndexed { index, word ->
-        val emote = nativeByCode[word] ?: resolver(word)
-        if (emote != null) {
-            val prev = result.lastOrNull()
-            if (emote.isZeroWidth && textBuffer.isBlank() && prev is ChatToken.EmoteToken) {
-                textBuffer.clear()
-                result[result.lastIndex] = prev.copy(overlays = prev.overlays + emote)
-                if (index < words.lastIndex) textBuffer.append(' ')
-            } else {
-                flushText()
-                result += ChatToken.EmoteToken(emote = emote)
-                if (index < words.lastIndex) textBuffer.append(' ')
-            }
+        val resolved = resolveWordWithPunctuation(word, nativeByCode, resolver)
+        if (resolved != null) {
+            appendResolvedEmoteToken(resolved, result, textBuffer)
         } else {
-            if (textBuffer.isNotEmpty() && !textBuffer.endsWith(' ')) textBuffer.append(' ')
-            textBuffer.append(word)
-            if (index < words.lastIndex) textBuffer.append(' ')
+            appendPlainWord(word, textBuffer)
         }
+        if (index < words.lastIndex) textBuffer.append(' ')
     }
-    flushText()
+    flushPendingText(textBuffer, result)
     return result
+}
+
+private fun appendResolvedEmoteToken(
+    resolved: ResolvedWordEmote,
+    result: MutableList<ChatToken>,
+    textBuffer: StringBuilder,
+) {
+    val emote = resolved.emote
+    val prev = result.lastOrNull()
+    val canStackOverlay = resolved.prefix.isEmpty() &&
+        emote.isZeroWidth &&
+        textBuffer.isBlank() &&
+        prev is ChatToken.EmoteToken
+    if (canStackOverlay) {
+        textBuffer.clear()
+        val prevEmote = prev as ChatToken.EmoteToken
+        result[result.lastIndex] = prevEmote.copy(overlays = prevEmote.overlays + emote)
+    } else {
+        if (resolved.prefix.isNotEmpty()) {
+            appendPlainWord(resolved.prefix, textBuffer)
+        }
+        flushPendingText(textBuffer, result)
+        result += ChatToken.EmoteToken(emote = emote)
+    }
+    if (resolved.suffix.isNotEmpty()) {
+        textBuffer.append(resolved.suffix)
+    }
+}
+
+private fun appendPlainWord(word: String, textBuffer: StringBuilder) {
+    if (textBuffer.isNotEmpty() && !textBuffer.endsWith(' ')) {
+        textBuffer.append(' ')
+    }
+    textBuffer.append(word)
+}
+
+private fun flushPendingText(textBuffer: StringBuilder, result: MutableList<ChatToken>) {
+    if (textBuffer.isNotEmpty()) {
+        result += ChatToken.Text(textBuffer.toString())
+        textBuffer.clear()
+    }
 }

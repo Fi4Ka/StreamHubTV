@@ -1,5 +1,8 @@
 package tv.streamhub.core.chatui
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,11 +19,15 @@ import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -34,11 +41,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.tv.material3.LocalTextStyle
 import androidx.tv.material3.Text
 import coil.ImageLoader
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Precision
+import kotlinx.coroutines.delay
 import tv.streamhub.core.domain.model.ChatBadge
 import tv.streamhub.core.domain.model.ChatDisplayMode
 import tv.streamhub.core.domain.model.ChatMessage
@@ -54,6 +64,14 @@ private const val BADGE_DECODE_PX = 36
 private const val EMOTE_DECODE_HEIGHT_PX = 64
 private const val MIN_EMOTE_WIDTH_FACTOR = 0.6f
 private const val MAX_EMOTE_WIDTH_FACTOR = 3.0f
+internal const val FLOATING_CHAT_QUIET_TIMEOUT_MS = 15_000L
+private const val FLOATING_CHAT_FADE_OUT_MS = 600
+
+internal val FloatingOutlinedTextShadow = Shadow(
+    color = Color(0xEE000000),
+    offset = Offset(1.5f, 1.5f),
+    blurRadius = 4f,
+)
 
 data class ChatPanelOptions(
     val opacity: Float = 0.72f,
@@ -62,6 +80,7 @@ data class ChatPanelOptions(
     val hideCommands: Boolean = false,
     val highlightNickname: String? = null,
     val showPlatformTag: Boolean = false,
+    val autoFadeWhenQuiet: Boolean = false,
 )
 
 @Composable
@@ -73,6 +92,7 @@ fun ChatOverlayPanel(
     modifier: Modifier = Modifier,
     options: ChatPanelOptions = ChatPanelOptions(),
     imageLoader: ImageLoader? = null,
+    autoFadeWhenQuiet: Boolean = options.autoFadeWhenQuiet,
 ) {
     if (displayMode == ChatDisplayMode.HIDDEN) return
 
@@ -92,24 +112,32 @@ fun ChatOverlayPanel(
         }
     }
 
-    val backgroundColor = when (displayMode) {
-        ChatDisplayMode.SIDEBAR -> ChatPanelBackground
-        ChatDisplayMode.OVERLAY -> ChatPanelBackground.copy(alpha = options.opacity.coerceIn(0.15f, 0.95f))
-        ChatDisplayMode.HIDDEN -> ChatPanelBackground
-    }
-    val shape = if (displayMode == ChatDisplayMode.SIDEBAR) {
-        RoundedCornerShape(0.dp)
-    } else {
-        RoundedCornerShape(12.dp)
+    val panelAlpha = rememberFloatingChatAlpha(
+        displayMode = displayMode,
+        autoFadeWhenQuiet = autoFadeWhenQuiet,
+        newestMessageId = newestItem?.message?.id,
+        newestRepeatCount = newestItem?.repeatCount,
+        totalMessageCount = messages.size,
+    )
+    val backgroundColor = resolveChatBackgroundColor(displayMode, options.opacity)
+    val textShadow = resolveChatTextShadow(displayMode)
+    val panelModifier = when (displayMode) {
+        ChatDisplayMode.FLOATING_OUTLINED -> modifier
+            .graphicsLayer { alpha = panelAlpha }
+            .padding(12.dp)
+        ChatDisplayMode.SIDEBAR -> modifier
+            .background(color = backgroundColor, shape = RoundedCornerShape(0.dp))
+            .padding(12.dp)
+        ChatDisplayMode.OVERLAY,
+        ChatDisplayMode.HIDDEN,
+        -> modifier
+            .background(color = backgroundColor, shape = RoundedCornerShape(12.dp))
+            .padding(12.dp)
     }
 
-    Box(
-        modifier = modifier
-            .background(color = backgroundColor, shape = shape)
-            .padding(12.dp),
-    ) {
+    Box(modifier = panelModifier) {
         if (collapsedReversed.isEmpty()) {
-            ChatEmptyState(fontScale = options.fontScale)
+            ChatEmptyState(fontScale = options.fontScale, textShadow = textShadow)
         } else {
             LazyColumn(
                 state = listState,
@@ -129,12 +157,72 @@ fun ChatOverlayPanel(
                         emoteMode = emoteMode,
                         imageLoader = resolvedImageLoader,
                         options = options,
+                        textShadow = textShadow,
                     )
                 }
             }
         }
     }
 }
+
+@Composable
+private fun rememberFloatingChatAlpha(
+    displayMode: ChatDisplayMode,
+    autoFadeWhenQuiet: Boolean,
+    newestMessageId: String?,
+    newestRepeatCount: Int?,
+    totalMessageCount: Int,
+): Float {
+    val shouldAutoFade = displayMode == ChatDisplayMode.FLOATING_OUTLINED && autoFadeWhenQuiet
+    val activityToken = remember(newestMessageId, newestRepeatCount, totalMessageCount) {
+        Triple(newestMessageId, newestRepeatCount, totalMessageCount)
+    }
+    var quietExpiredForToken by remember { mutableStateOf<Any?>(null) }
+    LaunchedEffect(shouldAutoFade, activityToken) {
+        if (!shouldAutoFade) {
+            quietExpiredForToken = null
+        } else {
+            delay(FLOATING_CHAT_QUIET_TIMEOUT_MS + 1L)
+            quietExpiredForToken = activityToken
+        }
+    }
+    val targetAlpha = if (shouldAutoFade && quietExpiredForToken == activityToken) 0f else 1f
+    val animatedAlpha by animateFloatAsState(
+        targetValue = targetAlpha,
+        animationSpec = if (targetAlpha == 0f) {
+            tween(durationMillis = FLOATING_CHAT_FADE_OUT_MS)
+        } else {
+            snap()
+        },
+        label = "floating_chat_alpha",
+    )
+    return animatedAlpha
+}
+
+internal fun resolveChatBackgroundColor(
+    displayMode: ChatDisplayMode,
+    opacity: Float,
+): Color = when (displayMode) {
+    ChatDisplayMode.SIDEBAR -> ChatPanelBackground
+    ChatDisplayMode.OVERLAY -> ChatPanelBackground.copy(alpha = opacity.coerceIn(0.15f, 0.95f))
+    ChatDisplayMode.FLOATING_OUTLINED -> Color.Transparent
+    ChatDisplayMode.HIDDEN -> Color.Transparent
+}
+
+internal fun resolveChatTextShadow(displayMode: ChatDisplayMode): Shadow? =
+    if (displayMode == ChatDisplayMode.FLOATING_OUTLINED) {
+        FloatingOutlinedTextShadow
+    } else {
+        null
+    }
+
+internal fun shouldFadeFloatingChat(
+    displayMode: ChatDisplayMode,
+    autoFadeWhenQuiet: Boolean,
+    quietDurationMs: Long,
+): Boolean = displayMode == ChatDisplayMode.FLOATING_OUTLINED &&
+    autoFadeWhenQuiet &&
+    quietDurationMs > FLOATING_CHAT_QUIET_TIMEOUT_MS
 
 private fun ensureReadableOnDark(color: Color): Color {
     val luminance = 0.2126f * color.red + 0.7152f * color.green + 0.0722f * color.blue
@@ -149,18 +237,21 @@ private fun ensureReadableOnDark(color: Color): Color {
 }
 
 @Composable
-private fun ChatEmptyState(fontScale: Float) {
+private fun ChatEmptyState(fontScale: Float, textShadow: Shadow? = null) {
+    val textStyle = LocalTextStyle.current.copy(shadow = textShadow)
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
             text = "Чат трансляции",
             color = Color.White,
             fontWeight = FontWeight.SemiBold,
             fontSize = (15f * fontScale).sp,
+            style = textStyle,
         )
         Text(
             text = "Ожидание сообщений...",
             color = ChatMutedColor,
             fontSize = (13f * fontScale).sp,
+            style = textStyle,
         )
     }
 }
@@ -173,6 +264,7 @@ private fun ChatMessageItem(
     emoteMode: EmotePerformanceMode,
     imageLoader: ImageLoader,
     options: ChatPanelOptions,
+    textShadow: Shadow? = null,
 ) {
     val message = item.message
     val repeatCount = item.repeatCount
@@ -187,6 +279,7 @@ private fun ChatMessageItem(
         imageLoader,
         fontScale,
         options.showPlatformTag,
+        textShadow,
     ) {
         buildBaseRenderedMessage(
             message = message,
@@ -195,10 +288,11 @@ private fun ChatMessageItem(
             imageLoader = imageLoader,
             fontScale = fontScale,
             showPlatformTag = options.showPlatformTag,
+            textShadow = textShadow,
         )
     }
-    val displayText = remember(baseRendered.annotatedText, repeatCount) {
-        appendRepeatCountSuffix(baseRendered.annotatedText, repeatCount)
+    val displayText = remember(baseRendered.annotatedText, repeatCount, textShadow) {
+        appendRepeatCountSuffix(baseRendered.annotatedText, repeatCount, textShadow)
     }
     val isMentioned = remember(message.id, message.text, options.highlightNickname) {
         ChatMessageFilter.mentionsUser(message.text, options.highlightNickname)
@@ -214,6 +308,7 @@ private fun ChatMessageItem(
             .padding(horizontal = 6.dp, vertical = 3.dp)
         else -> Modifier.fillMaxWidth()
     }
+    val textStyle = LocalTextStyle.current.copy(shadow = textShadow)
 
     Column(modifier = itemModifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         if (!message.replyParentAuthor.isNullOrBlank()) {
@@ -224,6 +319,7 @@ private fun ChatMessageItem(
                 fontSize = (11.5f * fontScale).sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                style = textStyle,
             )
         }
         Text(
@@ -233,6 +329,7 @@ private fun ChatMessageItem(
             fontStyle = if (message.isAction) FontStyle.Italic else FontStyle.Normal,
             fontSize = (14f * fontScale).sp,
             lineHeight = (20f * fontScale).sp,
+            style = textStyle,
         )
     }
 }
@@ -249,6 +346,7 @@ internal fun buildBaseRenderedMessage(
     imageLoader: ImageLoader?,
     fontScale: Float,
     showPlatformTag: Boolean = false,
+    textShadow: Shadow? = null,
 ): RenderedChatMessage {
     val inlineContent = LinkedHashMap<String, InlineTextContent>()
     val badgeSize = (16f * fontScale).sp
@@ -260,6 +358,7 @@ internal fun buildBaseRenderedMessage(
                 SpanStyle(
                     color = Color(message.platform.accentColorHex),
                     fontWeight = FontWeight.Bold,
+                    shadow = textShadow,
                 ),
             ) {
                 append("[${message.platform.shortBadge}] ")
@@ -277,18 +376,31 @@ internal fun buildBaseRenderedMessage(
             SpanStyle(
                 color = ensureReadableOnDark(Color(message.authorColorHex)),
                 fontWeight = FontWeight.Bold,
+                shadow = textShadow,
             ),
         ) {
             append(message.authorName)
             append(if (message.isAction) " " else ": ")
         }
-        appendTokens(
-            tokens = tokens,
-            emoteMode = emoteMode,
-            emoteSize = emoteSize,
-            imageLoader = imageLoader,
-            inlineContent = inlineContent,
-        )
+        if (textShadow != null) {
+            withStyle(SpanStyle(shadow = textShadow)) {
+                appendTokens(
+                    tokens = tokens,
+                    emoteMode = emoteMode,
+                    emoteSize = emoteSize,
+                    imageLoader = imageLoader,
+                    inlineContent = inlineContent,
+                )
+            }
+        } else {
+            appendTokens(
+                tokens = tokens,
+                emoteMode = emoteMode,
+                emoteSize = emoteSize,
+                imageLoader = imageLoader,
+                inlineContent = inlineContent,
+            )
+        }
     }
     return RenderedChatMessage(annotatedText = text, inlineContent = inlineContent)
 }
@@ -296,6 +408,7 @@ internal fun buildBaseRenderedMessage(
 internal fun appendRepeatCountSuffix(
     baseText: AnnotatedString,
     repeatCount: Int,
+    textShadow: Shadow? = null,
 ): AnnotatedString {
     if (repeatCount <= 1) return baseText
     return buildAnnotatedString {
@@ -304,6 +417,7 @@ internal fun appendRepeatCountSuffix(
             SpanStyle(
                 color = Color(0xFF53FC18),
                 fontWeight = FontWeight.Bold,
+                shadow = textShadow,
             ),
         ) {
             append(" ×$repeatCount")

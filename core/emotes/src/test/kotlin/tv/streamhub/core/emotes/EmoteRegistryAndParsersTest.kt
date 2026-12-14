@@ -119,6 +119,41 @@ class EmoteRegistryAndParsersTest {
     }
 
     @Test
+    fun `tokenize resolves emotes wrapped in punctuation while preserving exact matches and surrounding punctuation`() {
+        val registry = InMemoryEmoteRegistry()
+        registry.putAll(
+            listOf(
+                Emote(id = "1", code = "KEKW", provider = EmoteProvider.FFZ, imageUrl = "https://example.com/kekw"),
+                Emote(id = "2", code = "Pog", provider = EmoteProvider.FFZ, imageUrl = "https://example.com/pog"),
+                Emote(id = "3", code = "LUL", provider = EmoteProvider.BTTV, imageUrl = "https://example.com/lul"),
+                Emote(
+                    id = "4",
+                    code = "PepeHands",
+                    provider = EmoteProvider.SEVENTV,
+                    imageUrl = "https://example.com/pepe",
+                ),
+                Emote(id = "5", code = ":)", provider = EmoteProvider.NATIVE, imageUrl = "https://example.com/smile"),
+            ),
+        )
+
+        val tokens = registry.tokenize("Pog, это KEKW! (LUL) «PepeHands» :)")
+        assertEquals(
+            listOf(
+                ChatToken.EmoteToken(registry.resolveByCode("Pog")!!),
+                ChatToken.Text(", это "),
+                ChatToken.EmoteToken(registry.resolveByCode("KEKW")!!),
+                ChatToken.Text("! ("),
+                ChatToken.EmoteToken(registry.resolveByCode("LUL")!!),
+                ChatToken.Text(") «"),
+                ChatToken.EmoteToken(registry.resolveByCode("PepeHands")!!),
+                ChatToken.Text("» "),
+                ChatToken.EmoteToken(registry.resolveByCode(":)")!!),
+            ),
+            tokens,
+        )
+    }
+
+    @Test
     fun `DefaultEmoteRegistry enforces collision priority Native over Channel over 7TV over BTTV over FFZ`() = runTest {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val client = buildMockClient(
@@ -343,7 +378,7 @@ class EmoteRegistryAndParsersTest {
             ioDispatcher = dispatcher,
         )
         registry.loadChannelEmotes(Platform.KICK, "987654")
-        assertTrue(observedUserAgents.all { it.endsWith("StreamHubTV/1.3.1") })
+        assertTrue(observedUserAgents.all { it.endsWith("StreamHubTV/1.4.0") })
         assertNotNull(registry.resolveByCode("SharedPog"))
 
         // Zapping to VK Video clears previous channel emotes cleanly

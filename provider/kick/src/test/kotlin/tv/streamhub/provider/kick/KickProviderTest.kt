@@ -19,6 +19,8 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import tv.streamhub.core.domain.model.Channel
@@ -142,9 +144,102 @@ class KickProviderTest {
         val results = provider.searchChannels("dota", limit = 10).getOrThrow()
 
         assertEquals(1, results.size)
-        assertEquals("xqc_watch", results.single().slug)
-        assertEquals("889", results.single().externalUserId)
+        val ch = results.single()
+        assertEquals("xqc_watch", ch.slug)
+        assertEquals("889", ch.externalUserId)
+        assertTrue(ch.isLive)
+        assertTrue(!ch.liveTitle.isNullOrBlank())
+        assertTrue(!ch.liveCategoryName.isNullOrBlank())
+        assertTrue((ch.liveViewerCount ?: 0) > 0)
     }
+
+    @Test
+    fun `searchChannels queries Kick search API with live fields and getFollowedChannels imports with Bearer token`() =
+        runTest {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            var capturedFollowAuth = ""
+            val httpClient = OkHttpClient.Builder()
+                .addInterceptor(
+                    Interceptor { chain ->
+                        val req = chain.request()
+                        val url = req.url.toString()
+                        val (code, body) = when {
+                            url.contains("/api/search?searched_word=train") -> 200 to """
+                                {
+                                  "channels": [
+                                    {
+                                      "slug": "trainwreckstv",
+                                      "user_id": 1010,
+                                      "user": { "username": "Trainwreckstv", "profile_pic": "https://kick.com/t.png" },
+                                      "livestream": {
+                                        "is_live": true,
+                                        "session_title": "Late Night Podcast",
+                                        "viewer_count": 18400,
+                                        "categories": [{ "name": "Just Chatting" }]
+                                      }
+                                    },
+                                    {
+                                      "slug": "train_offline",
+                                      "user": { "username": "TrainOffline" },
+                                      "is_live": false
+                                    }
+                                  ]
+                                }
+                            """.trimIndent()
+                            url.contains("/public/v1/channels/followed") -> 404 to "{}"
+                            url.contains("/api/v2/channels/followed") -> {
+                                capturedFollowAuth = req.header("Authorization").orEmpty()
+                                200 to """
+                                    {
+                                      "channels": [
+                                        {
+                                          "channel_slug": "Trainwreckstv",
+                                          "user_username": "Trainwreckstv",
+                                          "broadcaster_user_id": "1010"
+                                        }
+                                      ],
+                                      "nextCursor": null
+                                    }
+                                """.trimIndent()
+                            }
+                            else -> 403 to """{"message":"Cloudflare"}"""
+                        }
+                        Response.Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(code)
+                            .message("Mock")
+                            .body(body.toResponseBody("application/json".toMediaType()))
+                            .build()
+                    },
+                )
+                .build()
+
+            val provider = KickProvider(
+                httpClient = httpClient,
+                ioDispatcher = dispatcher,
+                authTokenProvider = { PlatformAuthToken(Platform.KICK, "kick_bearer_xyz") },
+            )
+            val results = provider.searchChannels("train", limit = 10).getOrThrow()
+            assertEquals(2, results.size)
+            assertEquals("trainwreckstv", results[0].slug)
+            assertTrue(results[0].isLive)
+            assertEquals("Late Night Podcast", results[0].liveTitle)
+            assertEquals("Just Chatting", results[0].liveCategoryName)
+            assertEquals(18400, results[0].liveViewerCount)
+
+            assertEquals("train_offline", results[1].slug)
+            assertFalse(results[1].isLive)
+            assertNull(results[1].liveTitle)
+            assertNull(results[1].liveCategoryName)
+            assertNull(results[1].liveViewerCount)
+
+            val follows = provider.getFollowedChannels().getOrThrow()
+            assertEquals("Bearer kick_bearer_xyz", capturedFollowAuth)
+            assertEquals(1, follows.size)
+            assertEquals("trainwreckstv", follows.single().slug)
+            assertEquals("1010", follows.single().externalUserId)
+        }
 
     @Test
     fun `resolvePlaybackSources extracts HLS playback_url and attaches Kick Referer and Origin headers`() = runTest {

@@ -84,6 +84,7 @@ internal data class LiveHubCallbacks(
     val onSelectHomeCategory: (String?) -> Unit,
     val onCycleSortMode: () -> Unit = {},
     val onResetFilters: () -> Unit = {},
+    val onOpenMosaicQuad: () -> Unit = {},
     val onOpenCategoriesTab: () -> Unit = {},
     val onLoadMore: () -> Unit = {},
     val onOpenStream: (StreamInfo) -> Unit,
@@ -160,15 +161,20 @@ private fun FavoritesLiveSection(
                 else -> "Добавьте стримеров в «Избранное» через «Поиск» или в плеере"
             },
         )
-        Button(onClick = callbacks.onRefresh) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (data.isRefreshing) {
-                    TvLoadingSpinner(size = 15.dp, strokeWidth = 2.dp)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(onClick = callbacks.onOpenMosaicQuad) {
+                Text(text = "🎛 Квадратор 2×2")
+            }
+            Button(onClick = callbacks.onRefresh) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (data.isRefreshing) {
+                        TvLoadingSpinner(size = 15.dp, strokeWidth = 2.dp)
+                    }
+                    Text(text = if (data.isRefreshing) "Обновление..." else "Обновить")
                 }
-                Text(text = if (data.isRefreshing) "Обновление..." else "Обновить")
             }
         }
     }
@@ -557,10 +563,11 @@ internal fun FavoritesScreen(
     favorites: List<FavoriteChannel>,
     favoriteLiveStreams: List<StreamInfo> = emptyList(),
     liveKeys: Set<String>,
+    pinnedKeys: Set<String> = emptySet(),
     onWatchChannel: (Channel) -> Unit,
     onOpenChannelProfile: (Channel) -> Unit = {},
-    onRemoveFavorite: (Platform, String) -> Unit,
 ) {
+    val openContextMenu = LocalOpenChannelContextMenu.current
     var onlineOnly by remember { mutableStateOf(false) }
     val liveByKey = remember(favoriteLiveStreams) {
         favoriteLiveStreams.associateBy { it.channel.compositeKey }
@@ -616,18 +623,22 @@ internal fun FavoritesScreen(
                     contentType = { _, _ -> "favorite_card" },
                 ) { index, favorite ->
                     val isLive = favorite.compositeKey in liveKeys
+                    val isPinned = favorite.compositeKey in pinnedKeys
+                    val liveStream = liveByKey[favorite.compositeKey]
                     val channel = favorite.toChannel(isLive = isLive)
                     val watchFocus = cardFocusRequesters.getOrPut(index) { FocusRequester() }
                     FavoriteManageCard(
                         favorite = favorite,
-                        liveStream = liveByKey[favorite.compositeKey],
+                        liveStream = liveStream,
                         isLive = isLive,
-                        watchButtonFocus = watchFocus,
-                        onWatch = { onWatchChannel(channel) },
-                        onOpenProfile = { onOpenChannelProfile(channel) },
-                        onRemove = {
+                        isPinned = isPinned,
+                        cardFocus = watchFocus,
+                        onPrimaryClick = {
+                            if (isLive) onWatchChannel(channel) else onOpenChannelProfile(channel)
+                        },
+                        onOpenMenu = {
                             pendingRestoreIndex = index
-                            onRemoveFavorite(favorite.platform, favorite.channelId)
+                            openContextMenu(ChannelContextMenuTarget(channel = channel, stream = liveStream))
                         },
                     )
                 }
@@ -645,7 +656,7 @@ private fun FavoritesFilterHeader(
 ) {
     SectionHeader(
         title = "Избранные каналы",
-        subtitle = "Работает без аккаунта • Выберите канал, чтобы открыть эфир, записи или удалить",
+        subtitle = "OK — эфир / профиль канала • Удержание OK или Menu — закрепить, 2-е окно, удалить",
     )
     Spacer(modifier = Modifier.height(12.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -665,63 +676,77 @@ private fun FavoriteManageCard(
     favorite: FavoriteChannel,
     liveStream: StreamInfo?,
     isLive: Boolean,
-    watchButtonFocus: FocusRequester,
-    onWatch: () -> Unit,
-    onOpenProfile: () -> Unit,
-    onRemove: () -> Unit,
+    isPinned: Boolean,
+    cardFocus: FocusRequester,
+    onPrimaryClick: () -> Unit,
+    onOpenMenu: () -> Unit,
 ) {
-    Column(
+    Card(
+        onClick = onPrimaryClick,
         modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surface)
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .fillMaxWidth()
+            .focusRequester(cardFocus)
+            .tvContextMenuTrigger(onOpenMenu),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surface)
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            SmallAvatarCircle(
-                url = favorite.avatarUrl ?: liveStream?.channel?.avatarUrl,
-                name = favorite.displayName,
-            )
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    PlatformBadgeChip(
-                        text = favorite.platform.shortBadge,
-                        accentColor = Color(favorite.platform.accentColorHex),
-                    )
-                    if (isLive) {
-                        val badgeLabel = liveStream?.viewerCount?.takeIf { it > 0 }?.let {
-                            "LIVE • ${formatViewerCount(it)}"
-                        } ?: "LIVE"
-                        PlatformBadgeChip(
-                            text = badgeLabel,
-                            accentColor = Color(0xFFE53935),
-                            textColor = Color.White,
-                        )
-                    }
-                }
-                Text(
-                    text = favorite.displayName,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                SmallAvatarCircle(
+                    url = favorite.avatarUrl ?: liveStream?.channel?.avatarUrl,
+                    name = favorite.displayName,
                 )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (isPinned) {
+                            PlatformBadgeChip(
+                                text = "📌",
+                                accentColor = Color(0xFFFFB300),
+                                textColor = Color.Black,
+                            )
+                        }
+                        PlatformBadgeChip(
+                            text = favorite.platform.shortBadge,
+                            accentColor = Color(favorite.platform.accentColorHex),
+                        )
+                        if (isLive) {
+                            val badgeLabel = liveStream?.viewerCount?.takeIf { it > 0 }?.let {
+                                "LIVE • ${formatViewerCount(it)}"
+                            } ?: "LIVE"
+                            PlatformBadgeChip(
+                                text = badgeLabel,
+                                accentColor = Color(0xFFE53935),
+                                textColor = Color.White,
+                            )
+                        }
+                    }
+                    Text(
+                        text = favorite.displayName,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
-        }
-        val subtitle = liveStream?.categoryName?.takeIf { it.isNotBlank() }
-            ?: liveStream?.title?.takeIf { it.isNotBlank() }
-        if (subtitle != null) {
+            val subtitle = liveStream?.categoryName?.takeIf { it.isNotBlank() }
+                ?: liveStream?.title?.takeIf { it.isNotBlank() }
+                ?: if (isLive) "В эфире • OK смотреть" else "Офлайн • OK записи и клипы"
             Text(
                 text = subtitle,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -729,20 +754,6 @@ private fun FavoriteManageCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
-                onClick = onWatch,
-                modifier = Modifier.focusRequester(watchButtonFocus),
-            ) {
-                Text(text = if (isLive) "Эфир" else "Открыть")
-            }
-            Button(onClick = onOpenProfile) {
-                Text(text = "Канал")
-            }
-            Button(onClick = onRemove) {
-                Text(text = "✕")
-            }
         }
     }
 }
@@ -755,9 +766,10 @@ internal fun LiveStreamTvCard(
         .width(320.dp)
         .height(232.dp),
 ) {
+    val openContextMenu = LocalOpenChannelContextMenu.current
     Card(
         onClick = onClick,
-        modifier = modifier,
+        modifier = modifier.tvContextMenuTrigger { openContextMenu(stream.toContextMenuTarget()) },
     ) {
         Column(
             modifier = Modifier

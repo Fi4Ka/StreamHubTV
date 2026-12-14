@@ -41,10 +41,12 @@ class StreamPlayerController(
     enableMediaSession: Boolean = true,
     internal val detectAdBreaks: Boolean = true,
 ) {
+    internal val audioTapProcessor = PcmAudioTapProcessor()
     val exoPlayer: ExoPlayer = StreamPlayerFactory.create(
         context = context,
         profile = bufferProfile,
         handleAudioFocus = handleAudioFocus,
+        audioTapProcessor = audioTapProcessor,
     )
     private val mediaSession: MediaSession? = if (enableMediaSession) {
         runCatching {
@@ -66,8 +68,9 @@ class StreamPlayerController(
     private var totalDroppedFrames: Int = 0
     private var maxVideoHeightCap: Int? = null
     private var maxVideoFpsCap: Int? = null
-    private var preferredVideoQuality: PreferredVideoQuality = PreferredVideoQuality.AUTO
-    private var hasManualQualityOverride: Boolean = false
+    internal var preferredVideoQuality: PreferredVideoQuality = PreferredVideoQuality.AUTO
+    internal var hasManualQualityOverride: Boolean = false
+    internal var selectedQualityOption: VideoQualityOption = VideoQualityOption.Auto
     internal var extraLiveOffsetMs: Long = 0L
     internal var initialStartPositionMs: Long = 0L
     private var pausedLiveAtMs: Long = 0L
@@ -101,16 +104,11 @@ class StreamPlayerController(
 
         override fun onTracksChanged(tracks: Tracks) {
             val extracted = VideoQualitySelector.extractVideoQualityOptions(tracks)
-            val autoTarget = if (!hasManualQualityOverride && preferredVideoQuality != PreferredVideoQuality.AUTO) {
-                VideoQualitySelector.selectBestOption(extracted, preferredVideoQuality)
-                    .takeIf { it.id != VideoQualityOption.AUTO_ID }
-            } else {
-                null
-            }
-            if (autoTarget != null && mutableUiState.value.selectedQualityId != autoTarget.id) {
+            val resolvedTarget = resolveTrackChangeQualityTarget(extracted)
+            if (resolvedTarget != null) {
                 applyVideoTrackSelection(
                     exoPlayer = exoPlayer,
-                    chosen = autoTarget,
+                    chosen = resolvedTarget,
                     bufferProfile = bufferProfile,
                     maxHeightCap = maxVideoHeightCap,
                     maxFpsCap = maxVideoFpsCap,
@@ -118,11 +116,11 @@ class StreamPlayerController(
                 )
             }
             mutableUiState.update { state ->
-                val targetId = autoTarget?.id ?: state.selectedQualityId
-                val validSelection = if (extracted.any { it.id == targetId }) {
-                    targetId
-                } else {
-                    VideoQualityOption.AUTO_ID
+                val targetId = resolvedTarget?.id ?: state.selectedQualityId
+                val validSelection = when {
+                    extracted.any { it.id == targetId } -> targetId
+                    hasManualQualityOverride && extracted.size <= 1 -> selectedQualityOption.id
+                    else -> VideoQualityOption.AUTO_ID
                 }
                 state.copy(
                     qualities = extracted,
@@ -194,6 +192,7 @@ class StreamPlayerController(
         playbackSources: List<PlaybackSource>,
         startPositionMs: Long = 0L,
         isLive: Boolean = true,
+        preserveManualQuality: Boolean = false,
     ) {
         if (playbackSources.isEmpty()) {
             mutableUiState.update {
@@ -207,7 +206,15 @@ class StreamPlayerController(
             return
         }
         isLivePlayback = isLive
-        hasManualQualityOverride = false
+        if (!preserveManualQuality) {
+            hasManualQualityOverride = false
+            selectedQualityOption = VideoQualityOption.Auto
+        }
+        val activeQuality = if (hasManualQualityOverride) {
+            selectedQualityOption
+        } else {
+            VideoQualityOption.Auto
+        }
         sources = sortPlaybackSources(
             playbackSources = playbackSources,
             isLive = isLive,
@@ -219,7 +226,7 @@ class StreamPlayerController(
         exoPlayer.setPlaybackSpeed(DEFAULT_PLAYBACK_SPEED)
         applyVideoTrackSelection(
             exoPlayer = exoPlayer,
-            chosen = VideoQualityOption.Auto,
+            chosen = activeQuality,
             bufferProfile = bufferProfile,
             maxHeightCap = maxVideoHeightCap,
             maxFpsCap = maxVideoFpsCap,
@@ -229,7 +236,7 @@ class StreamPlayerController(
             it.copy(
                 availableSources = sources,
                 activeSourceIndex = 0,
-                selectedQualityId = VideoQualityOption.AUTO_ID,
+                selectedQualityId = activeQuality.id,
                 playbackSpeed = DEFAULT_PLAYBACK_SPEED,
                 reconnectAttempt = 0,
             )
@@ -251,6 +258,7 @@ class StreamPlayerController(
     fun setPreferredVideoQuality(pref: PreferredVideoQuality) {
         preferredVideoQuality = pref
         hasManualQualityOverride = false
+        selectedQualityOption = VideoQualityOption.Auto
         val currentOptions = mutableUiState.value.qualities
         val target = if (currentOptions.size > 1) {
             VideoQualitySelector.selectBestOption(currentOptions, pref)
@@ -369,6 +377,7 @@ class StreamPlayerController(
         val chosen = mutableUiState.value.qualities.firstOrNull { it.id == qualityId }
             ?: VideoQualityOption.Auto
         hasManualQualityOverride = true
+        selectedQualityOption = chosen
         applyVideoTrackSelection(
             exoPlayer = exoPlayer,
             chosen = chosen,
@@ -395,6 +404,10 @@ class StreamPlayerController(
 
     fun setVolume(volume: Float) {
         exoPlayer.volume = volume.coerceIn(0f, 1f)
+    }
+
+    fun setPrivateAudioTap(enabled: Boolean, onPacket: ((ByteArray) -> Unit)? = null) {
+        audioTapProcessor.setTap(enabled, onPacket)
     }
 
     fun setMaxVideoCap(maxHeightPx: Int?, maxFps: Int? = null) {
@@ -468,6 +481,7 @@ class StreamPlayerController(
     }
 
     fun release() {
+        audioTapProcessor.setTap(false, null)
         audioBoostController.release()
         runCatching { mediaSession?.release() }
         exoPlayer.removeListener(playerListener)
@@ -535,8 +549,30 @@ fun StreamPlayerController.toggleAudioOnly() {
     setAudioOnly(!uiState.value.isAudioOnly)
 }
 
+fun StreamPlayerController.setMuted(muted: Boolean) {
+    setVolume(if (muted) 0f else 1f)
+}
+
 fun StreamPlayerController.setReconnectAttempt(attempt: Int) {
     mutableUiState.update { it.copy(reconnectAttempt = attempt.coerceAtLeast(0)) }
+}
+
+private fun StreamPlayerController.resolveTrackChangeQualityTarget(
+    extracted: List<VideoQualityOption>,
+): VideoQualityOption? = when {
+    hasManualQualityOverride -> {
+        if (selectedQualityOption.id == VideoQualityOption.AUTO_ID || extracted.size <= 1) {
+            null
+        } else {
+            VideoQualitySelector.matchSavedManualOption(extracted, selectedQualityOption)
+                ?.also { selectedQualityOption = it }
+        }
+    }
+    preferredVideoQuality != PreferredVideoQuality.AUTO -> {
+        VideoQualitySelector.selectBestOption(extracted, preferredVideoQuality)
+            .takeIf { it.id != VideoQualityOption.AUTO_ID && it.id != mutableUiState.value.selectedQualityId }
+    }
+    else -> null
 }
 
 private fun StreamPlayerController.prepareCurrentSource(resumePositionMs: Long = initialStartPositionMs) {

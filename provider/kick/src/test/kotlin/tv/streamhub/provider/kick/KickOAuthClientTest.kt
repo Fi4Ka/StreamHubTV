@@ -80,4 +80,41 @@ class KickOAuthClientTest {
         assertEquals("kick_tok_1", refreshed.token)
         assertEquals("kick_client_123", refreshed.clientId)
     }
+
+    @Test
+    fun `fetchFollowedChannels paginates with Bearer token and deduplicates followed slugs`() = runTest {
+        val okHttp = OkHttpClient.Builder()
+            .addInterceptor(
+                Interceptor { chain ->
+                    val req = chain.request()
+                    assertEquals("Bearer kick_tok_1", req.header("Authorization"))
+                    val url = req.url.toString()
+                    val bodyJson = if (url.contains("cursor=page2")) {
+                        """{"data":[{"slug":"xqc","user":{"username":"xQc"}},""" +
+                            """{"slug":"shroud","broadcaster_user_id":"77","user":{"username":"shroud"}}]}"""
+                    } else {
+                        """{"data":[{"slug":"xQc","broadcaster_user_id":"12","user":{"username":"xQc"}}],""" +
+                            """"pagination":{"next_cursor":"page2"}}"""
+                    }
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(bodyJson.toResponseBody("application/json".toMediaType()))
+                        .build()
+                },
+            )
+            .build()
+
+        val client = KickOAuthClient(
+            httpClient = okHttp,
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        val follows = client.fetchFollowedChannels("Bearer kick_tok_1", limit = 50).getOrThrow()
+        assertEquals(2, follows.size)
+        assertEquals(listOf("xqc", "shroud"), follows.map { it.slug })
+        assertEquals("12", follows[0].externalUserId)
+        assertEquals("77", follows[1].externalUserId)
+    }
 }

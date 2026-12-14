@@ -382,15 +382,19 @@ private fun mapStreamNode(node: TwitchStreamNodeDto?, fallbackLanguage: String =
 internal fun mapUserToChannel(user: TwitchUserDto): Channel? {
     val login = user.login.trim().lowercase()
     if (login.isEmpty()) return null
+    val liveStream = user.stream
     return Channel(
         id = login,
         platform = Platform.TWITCH,
         slug = login,
         displayName = user.displayName.trim().ifBlank { login },
         avatarUrl = user.profileImageURL.trim().takeIf { it.isNotEmpty() },
-        previewImageUrl = user.stream?.previewImageURL?.trim()?.takeIf { it.isNotEmpty() },
-        isLive = user.stream != null,
+        previewImageUrl = liveStream?.previewImageURL?.trim()?.takeIf { it.isNotEmpty() },
+        isLive = liveStream != null,
         externalUserId = user.id.trim().takeIf { it.isNotEmpty() },
+        liveTitle = liveStream?.title?.trim()?.takeIf { it.isNotEmpty() },
+        liveCategoryName = liveStream?.game?.name?.trim()?.takeIf { it.isNotEmpty() },
+        liveViewerCount = liveStream?.viewersCount?.coerceAtLeast(0),
     )
 }
 

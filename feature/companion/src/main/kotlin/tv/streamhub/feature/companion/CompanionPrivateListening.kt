@@ -23,6 +23,7 @@ internal data class PrivateListeningStatusResponse(
     val hasActiveStream: Boolean,
     val channelName: String = "",
     val streamPath: String = "/api/private-listening/stream.m3u8",
+    val wsAudioPath: String = "/ws/audio",
 )
 
 internal data class ProxiedSegmentTarget(
@@ -210,7 +211,7 @@ private fun isForbiddenIpv4LiteralIfV4(addr: InetAddress): Boolean {
 
 internal suspend fun ApplicationCall.handleTogglePrivateListening(ctx: CompanionRouteContext) {
     val active = ctx.activeChannelProvider()
-    val hasStream = ctx.activePlaybackSourceProvider() != null
+    val hasStream = ctx.activePlaybackSourceProvider() != null || active != null
     val enabled = ctx.onTogglePrivateListening()
     ctx.onEventMessage(
         if (enabled) "🎧 Ночной режим: звук переведён на телефон" else "🔊 Звук возвращён на ТВ",

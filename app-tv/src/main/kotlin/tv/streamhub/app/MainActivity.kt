@@ -1,10 +1,16 @@
 package tv.streamhub.app
 
+import android.app.PictureInPictureParams
 import android.content.Intent
+import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
+import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -20,6 +26,22 @@ import tv.streamhub.core.domain.model.Channel
 
 class MainActivity : ComponentActivity() {
     private val pendingDeepLinkChannel = MutableStateFlow<Channel?>(null)
+    private val pipActiveState = mutableStateOf(false)
+
+    @Volatile
+    private var playerActive = false
+
+    @Volatile
+    private var pipOnHomeEnabled = false
+
+    /** True while the activity is shown in Picture-in-Picture mode. */
+    val pipActive: State<Boolean> get() = pipActiveState
+
+    /** Called by the player screen: whether a player is on screen and if PiP-on-Home is enabled in settings. */
+    fun setPlayerActive(active: Boolean, pipOnHome: Boolean) {
+        playerActive = active
+        pipOnHomeEnabled = pipOnHome
+    }
 
     override fun onStart() {
         super.onStart()
@@ -35,8 +57,26 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && playerActive && pipOnHomeEnabled) {
+            runCatching {
+                enterPictureInPictureMode(
+                    PictureInPictureParams.Builder().setAspectRatio(Rational(PIP_ASPECT_W, PIP_ASPECT_H)).build(),
+                )
+            }
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        pipActiveState.value = isInPictureInPictureMode
+    }
+
     companion object {
         private const val COMPANION_STOP_GRACE_MS = 60_000L
+        private const val PIP_ASPECT_W = 16
+        private const val PIP_ASPECT_H = 9
     }
 
     override fun onNewIntent(intent: Intent) {

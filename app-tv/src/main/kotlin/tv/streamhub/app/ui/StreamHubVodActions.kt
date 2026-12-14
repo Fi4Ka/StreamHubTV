@@ -9,11 +9,13 @@ import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import tv.streamhub.core.domain.model.Channel
 import tv.streamhub.core.domain.model.ClipInfo
+import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.PlaybackContentKind
 import tv.streamhub.core.domain.model.PlaybackSource
 import tv.streamhub.core.domain.model.StreamProtocol
 import tv.streamhub.core.domain.model.VodInfo
 import tv.streamhub.core.domain.model.VodProgressEntry
+import tv.streamhub.provider.twitch.TwitchProvider
 
 private const val VOD_PROGRESS_SAVE_STEP_MS = 10_000L
 private const val VOD_RESUME_MIN_MS = 15_000L
@@ -152,39 +154,78 @@ fun StreamHubViewModel.openVod(vod: VodInfo) {
 }
 
 fun StreamHubViewModel.openClip(clip: ClipInfo) {
-    val url = clip.playbackUrl?.takeIf { it.startsWith("https://") }
-    if (url == null) {
+    val savedProfile = mutableChannelProfile.value
+    val queue = savedProfile?.clips.orEmpty().ifEmpty { listOf(clip) }
+    if (clip.playbackUrl.isNullOrBlank() && clip.platform != Platform.TWITCH) {
         showTransientPlayerToast("Видеопоток клипа недоступен")
         return
     }
-    val savedProfile = mutableChannelProfile.value
     vodProfileJob?.cancel()
     vodProfileJob = null
     mutableChannelProfile.value = null
     closePlayer()
     returnChannelProfile = savedProfile
-    diagnostics?.record("Open Clip: ${clip.platform.shortBadge}/${clip.id}")
-    val protocol = when {
-        url.contains(".m3u8", ignoreCase = true) -> StreamProtocol.HLS
-        url.contains(".mpd", ignoreCase = true) -> StreamProtocol.DASH
-        else -> StreamProtocol.MP4
+    clipQueue = queue
+    clipQueueIndex = queue.indexOfFirst { it.id == clip.id }
+    startClipPlayback(clip)
+}
+
+/** Clip marathon: on STATE_ENDED start the next clip of the channel clip queue. */
+fun StreamHubViewModel.playNextClip() {
+    val playback = activePlayback.value ?: return
+    if (playback.contentKind != PlaybackContentKind.CLIP) return
+    val next = clipQueue.getOrNull(clipQueueIndex + 1)
+    if (next == null) {
+        showTransientPlayerToast("Клипы закончились")
+        return
     }
-    val source = PlaybackSource(
-        url = url,
-        protocol = protocol,
-        qualityLabel = "${clip.platform.shortBadge} Клип",
-        isLowLatency = false,
-    )
+    clipQueueIndex += 1
+    showTransientPlayerToast("Следующий клип...")
+    startClipPlayback(next)
+}
+
+private fun StreamHubViewModel.startClipPlayback(clip: ClipInfo) {
+    resolveSourcesJob?.cancel()
+    diagnostics?.record("Open Clip: ${clip.platform.shortBadge}/${clip.id}")
+    val direct = clip.playbackUrl?.takeIf { it.startsWith("https://") }?.let { url ->
+        listOf(
+            PlaybackSource(
+                url = url,
+                protocol = clipProtocol(url),
+                qualityLabel = "${clip.platform.shortBadge} Клип",
+                isLowLatency = false,
+            ),
+        )
+    }.orEmpty()
+    val twitch = providers.filterIsInstance<TwitchProvider>().firstOrNull()
+        ?.takeIf { clip.platform == Platform.TWITCH }
     activePlayback.value = ActivePlaybackState(
         channel = clip.channel,
         title = clip.title,
         categoryName = clip.creatorName.takeIf { it.isNotBlank() }?.let { "Клип от $it" }.orEmpty(),
-        isLoading = false,
-        sources = listOf(source),
+        isLoading = twitch != null || direct.isEmpty(),
+        sources = if (twitch == null) direct else emptyList(),
         contentKind = PlaybackContentKind.CLIP,
     )
+    if (twitch == null) return
+    resolveSourcesJob = viewModelScope.launch {
+        val resolved = twitch.resolveClipPlaybackSources(clip.id).getOrDefault(emptyList())
+        val sources = resolved.ifEmpty { direct }
+        activePlayback.update { cur ->
+            when {
+                cur == null || cur.contentKind != PlaybackContentKind.CLIP || cur.title != clip.title -> cur
+                sources.isEmpty() -> cur.copy(isLoading = false, errorMessage = "Видеопоток клипа недоступен")
+                else -> cur.copy(isLoading = false, sources = sources, errorMessage = null)
+            }
+        }
+    }
 }
 
+private fun clipProtocol(url: String): StreamProtocol = when {
+    url.contains(".m3u8", ignoreCase = true) -> StreamProtocol.HLS
+    url.contains(".mpd", ignoreCase = true) -> StreamProtocol.DASH
+    else -> StreamProtocol.MP4
+}
 fun StreamHubViewModel.onVodPositionTick(positionMs: Long, durationMs: Long) {
     val playback = activePlayback.value ?: return
     if (playback.contentKind != PlaybackContentKind.VOD) return
