@@ -426,8 +426,9 @@ private fun LazyListScope.networkAndOtaCategoryItems(
     }
     item(key = "set_ad_break", contentType = "setting_item") {
         SettingActionCard(
-            title = "Рекламные паузы Twitch (Auto-Mute / Ночная шторка)",
+            title = "Рекламные паузы Twitch (Авто-зеркало / Шторка / Mute)",
             value = when (settings.adBreakBehavior) {
+                AdBreakBehavior.AUTO_SWITCH_MIRROR -> "⚡ Авто-зеркало VK/Kick + Шторка + Mute"
                 AdBreakBehavior.DIM_10_PERCENT -> "Приглушать до 10% (2-е окно в Multistream)"
                 AdBreakBehavior.MUTE -> "Выключать звук (Mute)"
                 AdBreakBehavior.DIM_VIDEO_AND_MUTE -> "Ночная шторка + Mute + таймер"
@@ -487,7 +488,8 @@ private fun CustomHlsRelayCard(
         )
         Text(
             text = if (cleanUrl.isEmpty()) {
-                "Задайте URL своего релея (LAN/VPS) в QR-Компаньоне. При ошибке сработает авто-возврат."
+                "Задайте свой URL релея (например https://relay.host/playlist/{channel}.m3u8) в QR-Компаньоне. " +
+                    "При сбое сработает авто-возврат."
             } else {
                 "Статус: $stateLabel • ${cleanUrl.take(54)}"
             },

@@ -162,6 +162,7 @@ class TwitchProvider(
             randomNonce = Random.nextInt(100_000, 1_000_000),
             usherBaseUrl = usherBaseUrl,
             supportedCodecs = resolveSupportedCodecs(),
+            playSessionId = java.util.UUID.randomUUID().toString().replace("-", ""),
         )
         listOf(TwitchParsers.buildPlaybackSource(masterUrl, authStatusNote = authStatusNote))
     }.onFailure { if (it is CancellationException) throw it }
@@ -292,6 +293,7 @@ class TwitchProvider(
         val requestBuilder = Request.Builder()
             .url(gqlUrl)
             .header("Client-ID", PUBLIC_WEB_CLIENT_ID)
+            .header("X-Device-Id", deviceSessionId)
             .header("Accept", "application/json")
             .header("Content-Type", "application/json")
             .header("Origin", "https://www.twitch.tv")
@@ -317,6 +319,7 @@ class TwitchProvider(
         const val DEFAULT_USHER_BASE_URL = "https://usher.ttvnw.net"
         const val PUBLIC_WEB_CLIENT_ID = "kimne78kx3ncx6brgo4mv6wki5h1ko"
         internal const val USER_AGENT = AppVersionConstants.USER_AGENT
+        private val deviceSessionId: String = java.util.UUID.randomUUID().toString().replace("-", "")
 
         private const val MAX_GQL_LIMIT = 100
         private const val GQL_BATCH_CHUNK_SIZE = 25

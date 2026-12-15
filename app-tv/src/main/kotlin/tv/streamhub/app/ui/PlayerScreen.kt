@@ -723,20 +723,11 @@ private fun androidx.compose.foundation.layout.BoxScope.PlayerVideoOverlaysHeade
     controlsModel: PlayerControlsModel,
     callbacks: PlayerScreenCallbacks,
 ) {
-    val showAdCurtain = controlsModel.adBreakBehavior == AdBreakBehavior.DIM_VIDEO_AND_MUTE &&
-        controlsModel.playerState.isAdBreakActive &&
-        controlsModel.secondaryPlayback == null
-    if (showAdCurtain) {
-        val mirror = controlsModel.playback.crossPlatformMirror
-            ?.takeIf { controlsModel.playback.hybridOriginalVideoChannel == null }
-        AdBreakNightCurtainOverlay(
-            platformName = controlsModel.playback.channel.platform.displayName,
-            remainingSec = controlsModel.playerState.adBreakRemainingSec,
-            mirror = mirror,
-            onSwitchToMirror = callbacks.onSwitchToMirrorVideo,
-            modifier = Modifier.fillMaxSize(),
-        )
-    }
+    AdBreakAutoShieldAndCurtain(
+        controlsModel = controlsModel,
+        onSwitchToMirror = callbacks.onSwitchToMirrorVideo,
+        modifier = Modifier.fillMaxSize(),
+    )
     if (controlsModel.showStatsForNerds) {
         val activeSource = controlsModel.playerState.availableSources
             .getOrNull(controlsModel.playerState.activeSourceIndex)

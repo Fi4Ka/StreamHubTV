@@ -42,7 +42,9 @@ internal fun computePrimaryAudioVolume(
     if (!isAdBreakActive) return 1f
     return when {
         hasSecondary && adBreakBehavior != AdBreakBehavior.OFF -> 0f
-        adBreakBehavior == AdBreakBehavior.MUTE || adBreakBehavior == AdBreakBehavior.DIM_VIDEO_AND_MUTE -> 0f
+        adBreakBehavior == AdBreakBehavior.MUTE ||
+            adBreakBehavior == AdBreakBehavior.DIM_VIDEO_AND_MUTE ||
+            adBreakBehavior == AdBreakBehavior.AUTO_SWITCH_MIRROR -> 0f
         adBreakBehavior == AdBreakBehavior.DIM_10_PERCENT -> 0.10f
         else -> 1f
     }
@@ -70,6 +72,33 @@ internal fun computeOverlayChatPlacement(
         controlsVisible -> Triple(if (isLeft) Alignment.TopStart else Alignment.TopEnd, 188.dp, 0.52f)
         isPipActive -> Triple(if (isLeft) Alignment.BottomStart else Alignment.BottomEnd, 24.dp, 0.52f)
         else -> Triple(if (isLeft) Alignment.CenterStart else Alignment.CenterEnd, 0.dp, 0.75f)
+    }
+}
+
+@Composable
+internal fun AdBreakAutoShieldAndCurtain(
+    controlsModel: PlayerControlsModel,
+    onSwitchToMirror: (StreamInfo) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (!controlsModel.playerState.isAdBreakActive || controlsModel.secondaryPlayback != null) return
+    val mirror = controlsModel.playback.crossPlatformMirror
+        ?.takeIf { controlsModel.playback.hybridOriginalVideoChannel == null }
+    val behavior = controlsModel.adBreakBehavior
+    val autoSwitch = behavior == AdBreakBehavior.AUTO_SWITCH_MIRROR && mirror != null
+    LaunchedEffect(autoSwitch, mirror?.channel?.compositeKey) {
+        if (autoSwitch && mirror != null) {
+            onSwitchToMirror(mirror)
+        }
+    }
+    if (behavior == AdBreakBehavior.DIM_VIDEO_AND_MUTE || behavior == AdBreakBehavior.AUTO_SWITCH_MIRROR) {
+        AdBreakNightCurtainOverlay(
+            platformName = controlsModel.playback.channel.platform.displayName,
+            remainingSec = controlsModel.playerState.adBreakRemainingSec,
+            mirror = mirror,
+            onSwitchToMirror = onSwitchToMirror,
+            modifier = modifier,
+        )
     }
 }
 
@@ -133,6 +162,8 @@ internal fun PlayerTopCenterBanner(
             val adText = when {
                 controlsModel.secondaryPlayback != null ->
                     "🔇 Рекламная пауза$timerSuffix • звук на 2-м окне"
+                controlsModel.adBreakBehavior == AdBreakBehavior.AUTO_SWITCH_MIRROR ->
+                    "⚡ Авто-щит: реклама $platformName$timerSuffix$mirrorHint"
                 controlsModel.adBreakBehavior == AdBreakBehavior.DIM_VIDEO_AND_MUTE ->
                     "🌙 Ночная шторка: реклама $platformName$timerSuffix$mirrorHint"
                 controlsModel.adBreakBehavior == AdBreakBehavior.MUTE ->

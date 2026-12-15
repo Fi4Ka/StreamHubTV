@@ -38,6 +38,7 @@ enum class AdBreakBehavior {
     DIM_10_PERCENT,
     MUTE,
     DIM_VIDEO_AND_MUTE,
+    AUTO_SWITCH_MIRROR,
 }
 
 @Serializable

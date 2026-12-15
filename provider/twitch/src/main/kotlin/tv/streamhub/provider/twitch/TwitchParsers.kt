@@ -321,18 +321,24 @@ internal object TwitchParsers {
         randomNonce: Int,
         usherBaseUrl: String = TwitchProvider.DEFAULT_USHER_BASE_URL,
         supportedCodecs: String = DEFAULT_SUPPORTED_CODECS,
+        playSessionId: String = DEFAULT_PLAY_SESSION_ID,
     ): String {
         val normalizedLogin = URLEncoder.encode(login.trim().lowercase(), UTF_8_NAME)
         val encodedSig = URLEncoder.encode(token.signature, UTF_8_NAME)
         val encodedToken = URLEncoder.encode(token.value, UTF_8_NAME)
         val cleanCodecs = supportedCodecs.trim().ifEmpty { DEFAULT_SUPPORTED_CODECS }
         val encodedCodecs = URLEncoder.encode(cleanCodecs, UTF_8_NAME).replace("%2C", ",")
+        val cleanSession = playSessionId.trim().ifEmpty { DEFAULT_PLAY_SESSION_ID }
         val safeBase = usherBaseUrl.trimEnd('/')
         return "$safeBase/api/channel/hls/$normalizedLogin.m3u8" +
             "?allow_source=true&allow_audio_only=true&fast_bread=true" +
+            "&reassignments_supported=true&playlist_include_framerate=true" +
+            "&cdm=wv&acmb=e30%3D&play_session_id=$cleanSession" +
             "&supported_codecs=$encodedCodecs&platform=web" +
             "&p=$randomNonce&player_backend=mediaplayer&sig=$encodedSig&token=$encodedToken"
     }
+
+    private const val DEFAULT_PLAY_SESSION_ID = "00000000000000000000000000000000"
 
     fun buildPlaybackSource(
         masterPlaylistUrl: String,
