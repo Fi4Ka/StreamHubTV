@@ -82,12 +82,13 @@ internal fun CategorizedSettingsContent(
     LaunchedEffect(selectedCategory) {
         rightListState.scrollToItem(0)
     }
-    LaunchedEffect(uiContext.companion.isRunning, selectedCategory) {
-        if (selectedCategory == SettingsCategory.ACCOUNTS && uiContext.companion.isRunning) {
+    val waitingForOAuthQr = uiContext.oauthState is TwitchOAuthUiState.WaitingForUser ||
+        uiContext.oauthState is TwitchOAuthUiState.WaitingForDirectQr
+    LaunchedEffect(uiContext.companion.isRunning, selectedCategory, waitingForOAuthQr) {
+        if (selectedCategory == SettingsCategory.ACCOUNTS && uiContext.companion.isRunning && !waitingForOAuthQr) {
             rightListState.animateScrollToItem(0)
         }
     }
-    val waitingForOAuthQr = uiContext.oauthState is TwitchOAuthUiState.WaitingForUser
     LaunchedEffect(waitingForOAuthQr, selectedCategory) {
         if (selectedCategory == SettingsCategory.ACCOUNTS && waitingForOAuthQr) {
             rightListState.animateScrollToItem(1)

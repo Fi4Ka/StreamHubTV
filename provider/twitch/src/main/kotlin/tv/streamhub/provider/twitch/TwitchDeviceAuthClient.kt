@@ -21,6 +21,7 @@ import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.PlatformAuthToken
 import tv.streamhub.core.network.AppVersionConstants
 import tv.streamhub.core.network.NetworkClientFactory
+import tv.streamhub.core.network.OAuthBuiltinClients
 import tv.streamhub.core.network.ensureJsonPayload
 import tv.streamhub.core.network.executeAsync
 import tv.streamhub.core.network.readBoundedUtf8
@@ -31,6 +32,7 @@ data class TwitchDeviceCodeSession(
     val verificationUri: String,
     val expiresInSec: Int,
     val intervalSec: Int,
+    val qrVerificationUri: String = OAuthBuiltinClients.buildTwitchActivateQrUrl(verificationUri, userCode),
 )
 
 data class TwitchValidatedUser(

@@ -10,6 +10,22 @@ android {
 
     defaultConfig {
         minSdk = 23
+        val twitchClientId = (findProperty("STREAMHUB_TWITCH_CLIENT_ID") as String?)
+            ?: System.getenv("STREAMHUB_TWITCH_CLIENT_ID")
+            ?: ""
+        val kickClientId = (findProperty("STREAMHUB_KICK_CLIENT_ID") as String?)
+            ?: System.getenv("STREAMHUB_KICK_CLIENT_ID")
+            ?: ""
+        val vkClientId = (findProperty("STREAMHUB_VK_CLIENT_ID") as String?)
+            ?: System.getenv("STREAMHUB_VK_CLIENT_ID")
+            ?: ""
+        buildConfigField("String", "TWITCH_PUBLIC_CLIENT_ID", "\"${twitchClientId.trim()}\"")
+        buildConfigField("String", "KICK_PUBLIC_CLIENT_ID", "\"${kickClientId.trim()}\"")
+        buildConfigField("String", "VK_ID_PUBLIC_CLIENT_ID", "\"${vkClientId.trim()}\"")
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     compileOptions {

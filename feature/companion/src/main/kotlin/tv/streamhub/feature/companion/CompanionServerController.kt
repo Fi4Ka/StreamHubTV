@@ -59,8 +59,9 @@ class CompanionServerController(
     private val secureRandom = SecureRandom()
     private val silentHandler = CoroutineExceptionHandler { _, _ -> }
     private val controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + silentHandler)
+    internal val serverPort: Int get() = port
     private val activePin = AtomicReference("")
-    private val activeLanIp = AtomicReference<String?>(null)
+    internal val activeLanIp = AtomicReference<String?>(null)
     private val activeChannelRef = AtomicReference<CompanionActiveChannel?>(null)
     private val activePlaybackSourceRef = AtomicReference<PlaybackSource?>(null)
     private val chatSenderRef = AtomicReference<ChatSenderHandler> { channel, _, _ ->
@@ -70,8 +71,8 @@ class CompanionServerController(
     }
     private val channelEmotesRef = AtomicReference<() -> List<CompanionEmoteOption>> { emptyList() }
     private val diagnosticsRef = AtomicReference<() -> String> { "{}" }
-    private val pkceBridgeRef = AtomicReference(CompanionPkceBridge())
-    private val pkceSessions = PkceSessionStore(clockMs = clockMs)
+    internal val pkceBridgeRef = AtomicReference(CompanionPkceBridge())
+    internal val pkceSessions = PkceSessionStore(clockMs = clockMs)
     private val privateListeningProxy = PrivateListeningProxyRegistry()
     private val idleStopJobRef = AtomicReference<Job?>(null)
     private val pendingStopJobRef = AtomicReference<Job?>(null)
@@ -386,7 +387,7 @@ class CompanionServerController(
         }
     }
 
-    private fun scheduleIdleAutoStop() {
+    internal fun scheduleIdleAutoStop() {
         val job = controllerScope.launch {
             delay(IDLE_AUTO_STOP_MS)
             stopServer(onlyIfIdle = true)

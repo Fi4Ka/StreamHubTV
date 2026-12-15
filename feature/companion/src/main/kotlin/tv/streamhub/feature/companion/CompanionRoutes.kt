@@ -316,6 +316,12 @@ private suspend fun ApplicationCall.handleGetState(ctx: CompanionRouteContext) {
             activeChannel = activeDto,
             channelEmotes = channelEmotes,
             privateListeningEnabled = ctx.privateListeningEnabledProvider(),
+            builtinOAuth = BuiltinOAuthStatusDto(
+                twitch = tv.streamhub.core.network.OAuthBuiltinClients.hasBuiltinClientId(Platform.TWITCH),
+                kick = tv.streamhub.core.network.OAuthBuiltinClients.hasBuiltinClientId(Platform.KICK),
+                vk = tv.streamhub.core.network.OAuthBuiltinClients.hasBuiltinClientId(Platform.VK_VIDEO),
+                relayUrl = tv.streamhub.core.network.OAuthBuiltinClients.DEFAULT_OAUTH_RELAY_URL,
+            ),
         ),
     )
 }

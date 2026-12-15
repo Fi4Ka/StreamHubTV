@@ -143,6 +143,73 @@ class CompanionOAuthRoutesTest {
             }
         }
 
+    @Test
+    fun `resolvePkceRedirectAndState uses GitHub Pages relay with encoded LAN IP when preferRelay is true`() {
+        val (redirectUri, state) = resolvePkceRedirectAndState(
+            platform = Platform.VK_VIDEO,
+            baseState = "abcdefghijklmnop1234567890",
+            lanIp = "192.168.10.25",
+            serverPort = 8765,
+            preferRelay = true,
+        )
+        assertEquals(tv.streamhub.core.network.OAuthBuiltinClients.DEFAULT_OAUTH_RELAY_URL, redirectUri)
+        val decoded = tv.streamhub.core.network.OAuthBuiltinClients.decodeLanRelayState(state)
+        assertEquals(
+            tv.streamhub.core.network.OAuthBuiltinClients.DecodedLanRelayTarget(
+                platform = Platform.VK_VIDEO,
+                host = "192.168.10.25",
+                port = 8765,
+            ),
+            decoded,
+        )
+    }
+
+    @Test
+    fun `startDirectPkceQrLogin starts server, generates QR matrix, and accepts browser callback`() = runBlocking {
+        val port = ServerSocket(0).use { it.localPort }
+        var completedCode = ""
+        val controller = CompanionServerController(
+            favoritesRepository = FakeFavoritesRepo(),
+            settingsRepository = FakeSettingsRepo(),
+            authTokenRepository = FakeTokenRepo(),
+            loadWebAssetHtml = { "<html>ok</html>" },
+            resolveLocalIpAddress = { "127.0.0.1" },
+            port = port,
+        )
+        controller.setPkceBridge(
+            CompanionPkceBridge(
+                buildAuthorizeUrl = { _, clientId, redirectUri, state, challenge ->
+                    "https://id.vk.com/authorize?client_id=$clientId&redirect_uri=$redirectUri" +
+                        "&state=$state&code_challenge=$challenge"
+                },
+                completeAuthorization = { _, _, code, _, _, _, _ ->
+                    completedCode = code
+                    Result.success(CompanionPkceCompletionResult(username = "VkHero", importedCount = 5))
+                },
+            ),
+        )
+        try {
+            val session = controller.startDirectPkceQrLogin(
+                platform = Platform.VK_VIDEO,
+                customClientId = "vk_app_12345",
+            ).getOrThrow()
+            assertTrue(controller.state.value.isRunning)
+            assertTrue(session.qrMatrix.size > 0)
+            val stateParam = parseQueryParamsFromUrl(session.authorizeUrl)["state"].orEmpty()
+            assertTrue(stateParam.isNotEmpty())
+
+            val cbConn = (
+                URL("http://127.0.0.1:$port/oauth/callback/vk_video?code=vk_code_42&state=$stateParam&device_id=dev1")
+                    .openConnection() as HttpURLConnection
+                )
+            assertEquals(200, cbConn.responseCode)
+            cbConn.disconnect()
+            assertEquals("vk_code_42", completedCode)
+        } finally {
+            controller.stop()
+        }
+    }
+
     private class FakeFavoritesRepo : FavoritesRepository {
         private val flow = MutableStateFlow<List<FavoriteChannel>>(emptyList())
         override fun observeFavorites(): Flow<List<FavoriteChannel>> = flow

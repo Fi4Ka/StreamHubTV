@@ -11,6 +11,7 @@ import java.util.Locale
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.Serializable
 import tv.streamhub.core.domain.model.Platform
+import tv.streamhub.core.network.OAuthBuiltinClients
 import tv.streamhub.core.network.OAuthPkceHelper
 
 data class CompanionPkceCompletionResult(
@@ -119,6 +120,7 @@ internal data class SaveOAuthClientsResponse(
 @Serializable
 internal data class StartPkceOAuthRequest(
     val redirectUri: String? = null,
+    val useRelay: Boolean = false,
 )
 
 @Serializable
@@ -195,32 +197,36 @@ internal suspend fun ApplicationCall.handleStartPkceOAuth(ctx: CompanionRouteCon
         is JsonBodyOutcome.Ok -> parsed.value
     }
     val settings = ctx.settingsRepository.observeSettings().first()
-    val clientId = when (platform) {
+    val customClientId = when (platform) {
         Platform.KICK -> settings.kickOAuthClientId.trim()
         Platform.VK_VIDEO -> settings.vkIdOAuthClientId.trim()
         Platform.TWITCH -> ""
     }
+    val clientId = OAuthBuiltinClients.resolveEffectiveClientId(platform, customClientId)
     if (clientId.isEmpty()) {
         val hint = if (platform == Platform.KICK) {
-            "Сначала укажите Kick Client-ID (dev.kick.com) выше и нажмите «Сохранить»"
+            "Укажите Kick Client-ID (kick.com/settings/developer) ниже и нажмите «Сохранить»"
         } else {
-            "Сначала укажите VK ID Client-ID (id.vk.com/about/business) выше и нажмите «Сохранить»"
+            "Укажите VK ID Client-ID (id.vk.com/about/business) ниже и нажмите «Сохранить»"
         }
         respondJson(HttpStatusCode.BadRequest, ErrorResponse(hint))
         return
     }
-    val defaultHost = ctx.allowedLanIpProvider() ?: "127.0.0.1"
-    val defaultRedirect = "http://$defaultHost:${ctx.serverPort}/oauth/callback/${platform.name.lowercase(Locale.ROOT)}"
-    val redirectUri = req.redirectUri?.trim()?.takeIf {
-        it.startsWith("http://") || it.startsWith("https://")
-    } ?: defaultRedirect
-
+    val useBuiltin = OAuthBuiltinClients.isUsingBuiltinClientId(platform, customClientId)
     val pkce = OAuthPkceHelper.generatePair()
+    val (redirectUri, effectiveState) = resolvePkceRedirectAndState(
+        platform = platform,
+        baseState = pkce.state,
+        lanIp = ctx.allowedLanIpProvider(),
+        serverPort = ctx.serverPort,
+        explicitRedirectUri = req.redirectUri,
+        preferRelay = useBuiltin || req.useRelay,
+    )
     val authorizeUrl = ctx.pkceBridge.buildAuthorizeUrl(
         platform,
         clientId,
         redirectUri,
-        pkce.state,
+        effectiveState,
         pkce.codeChallenge,
     )
     if (authorizeUrl.isNullOrBlank()) {
@@ -233,7 +239,7 @@ internal suspend fun ApplicationCall.handleStartPkceOAuth(ctx: CompanionRouteCon
             clientId = clientId,
             redirectUri = redirectUri,
             codeVerifier = pkce.codeVerifier,
-            state = pkce.state,
+            state = effectiveState,
             expiresAtMs = ctx.pkceSessions.nowMs() + PkceSessionStore.SESSION_TTL_MS,
         ),
     )
@@ -243,7 +249,7 @@ internal suspend fun ApplicationCall.handleStartPkceOAuth(ctx: CompanionRouteCon
             platform = platform.name,
             authorizeUrl = authorizeUrl,
             redirectUri = redirectUri,
-            state = pkce.state,
+            state = effectiveState,
         ),
     )
 }
@@ -398,6 +404,105 @@ internal fun parseQueryParamsFromUrl(rawUrl: String): Map<String, String> {
         val value = runCatching { URLDecoder.decode(pair.substring(idx + 1), "UTF-8") }.getOrNull().orEmpty()
         key to value
     }.toMap()
+}
+
+data class DirectPkceQrSession(
+    val platform: Platform,
+    val authorizeUrl: String,
+    val redirectUri: String,
+    val qrMatrix: QrCodeMatrix,
+    val expiresAtEpochMs: Long,
+)
+
+/**
+ * Starts a direct on-TV QR OAuth 2.1 PKCE login for Kick or VK ID.
+ * Ensures the local Companion HTTP server is listening for `/oauth/callback/{platform}`
+ * and encodes the TV's LAN IP into CSRF `state` when using the GitHub Pages relay.
+ */
+suspend fun CompanionServerController.startDirectPkceQrLogin(
+    platform: Platform,
+    customClientId: String = "",
+): Result<DirectPkceQrSession> = runCatching {
+    require(platform == Platform.KICK || platform == Platform.VK_VIDEO) {
+        "Прямой PKCE QR поддерживается только для Kick и VK"
+    }
+    val effectiveClientId = OAuthBuiltinClients.resolveEffectiveClientId(platform, customClientId)
+    check(effectiveClientId.isNotEmpty()) {
+        "Client-ID для ${platform.displayName} ещё не настроен — укажите в QR-Компаньоне"
+    }
+    if (!state.value.isRunning) {
+        start()
+    }
+    val lanIp = activeLanIp.get()
+    check(state.value.isRunning && !lanIp.isNullOrBlank()) {
+        state.value.errorMessage ?: "Нет активного подключения к Wi-Fi или локальной сети"
+    }
+    val useBuiltin = OAuthBuiltinClients.isUsingBuiltinClientId(platform, customClientId)
+    val pkce = OAuthPkceHelper.generatePair()
+    val (redirectUri, effectiveState) = resolvePkceRedirectAndState(
+        platform = platform,
+        baseState = pkce.state,
+        lanIp = lanIp,
+        serverPort = serverPort,
+        preferRelay = useBuiltin,
+    )
+    val authorizeUrl = pkceBridgeRef.get().buildAuthorizeUrl(
+        platform,
+        effectiveClientId,
+        redirectUri,
+        effectiveState,
+        pkce.codeChallenge,
+    )
+    check(!authorizeUrl.isNullOrBlank()) { "OAuth PKCE недоступен для ${platform.displayName}" }
+    val expiresAt = pkceSessions.nowMs() + PkceSessionStore.SESSION_TTL_MS
+    pkceSessions.put(
+        PendingPkceSession(
+            platform = platform,
+            clientId = effectiveClientId,
+            redirectUri = redirectUri,
+            codeVerifier = pkce.codeVerifier,
+            state = effectiveState,
+            expiresAtMs = expiresAt,
+        ),
+    )
+    scheduleIdleAutoStop()
+    DirectPkceQrSession(
+        platform = platform,
+        authorizeUrl = authorizeUrl,
+        redirectUri = redirectUri,
+        qrMatrix = QrMatrixGenerator.generate(authorizeUrl),
+        expiresAtEpochMs = expiresAt,
+    )
+}
+
+internal fun resolvePkceRedirectAndState(
+    platform: Platform,
+    baseState: String,
+    lanIp: String?,
+    serverPort: Int,
+    explicitRedirectUri: String? = null,
+    preferRelay: Boolean = false,
+): Pair<String, String> {
+    val cleanExplicit = explicitRedirectUri?.trim()?.takeIf {
+        it.startsWith("http://") || it.startsWith("https://")
+    }
+    if (cleanExplicit != null) {
+        val relayState = if (cleanExplicit.startsWith(OAuthBuiltinClients.DEFAULT_OAUTH_RELAY_URL)) {
+            OAuthBuiltinClients.encodeLanRelayState(baseState, platform, lanIp, serverPort) ?: baseState
+        } else {
+            baseState
+        }
+        return cleanExplicit to relayState
+    }
+    val effectiveHost = lanIp?.trim()?.takeIf { it.isNotEmpty() } ?: "127.0.0.1"
+    if (preferRelay) {
+        val relayState = OAuthBuiltinClients.encodeLanRelayState(baseState, platform, effectiveHost, serverPort)
+        if (relayState != null) {
+            return OAuthBuiltinClients.DEFAULT_OAUTH_RELAY_URL to relayState
+        }
+    }
+    val localRedirect = "http://$effectiveHost:$serverPort/oauth/callback/${platform.name.lowercase(Locale.ROOT)}"
+    return localRedirect to baseState
 }
 
 private fun parsePkcePlatform(raw: String?): Platform? = when (raw?.trim()?.uppercase(Locale.ROOT)) {

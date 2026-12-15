@@ -600,15 +600,7 @@ private fun SettingsDestinationHost(
         savedVkUsername = configuredNicknames[tv.streamhub.core.domain.model.Platform.VK_VIDEO],
         relayTestStatus = relayTestStatus,
         otaInstallFeedback = otaInstallFeedback,
-        oauthCallbacks = OAuthLoginCallbacks(
-            onStartTwitchQrLogin = viewModel::startTwitchQrLogin,
-            onCancelTwitchQrLogin = viewModel::cancelTwitchQrLogin,
-            onImportTwitchFollows = viewModel::importTwitchFollowedChannels,
-            onDisconnectTwitch = viewModel::disconnectTwitchAccount,
-            onOpenCompanionOAuth = viewModel::ensureCompanionStartedForOAuth,
-            onDisconnectKick = { viewModel.disconnectPlatformAccount(tv.streamhub.core.domain.model.Platform.KICK) },
-            onDisconnectVk = { viewModel.disconnectPlatformAccount(tv.streamhub.core.domain.model.Platform.VK_VIDEO) },
-        ),
+        oauthCallbacks = buildOAuthLoginCallbacks(viewModel),
         callbacks = SettingsCallbacks(
             onCycleEmoteMode = viewModel::cycleEmotePerformanceMode,
             onCycleBufferProfile = viewModel::cycleBufferProfile,
@@ -657,6 +649,22 @@ private fun SettingsDestinationHost(
         ),
     )
 }
+
+private fun buildOAuthLoginCallbacks(viewModel: StreamHubViewModel): OAuthLoginCallbacks = OAuthLoginCallbacks(
+    onStartTwitchQrLogin = viewModel::startTwitchQrLogin,
+    onCancelTwitchQrLogin = viewModel::cancelTwitchQrLogin,
+    onImportTwitchFollows = viewModel::importTwitchFollowedChannels,
+    onDisconnectTwitch = viewModel::disconnectTwitchAccount,
+    onOpenCompanionOAuth = viewModel::ensureCompanionStartedForOAuth,
+    onStartKickQrLogin = {
+        viewModel.startDirectPlatformQrLogin(tv.streamhub.core.domain.model.Platform.KICK)
+    },
+    onStartVkQrLogin = {
+        viewModel.startDirectPlatformQrLogin(tv.streamhub.core.domain.model.Platform.VK_VIDEO)
+    },
+    onDisconnectKick = { viewModel.disconnectPlatformAccount(tv.streamhub.core.domain.model.Platform.KICK) },
+    onDisconnectVk = { viewModel.disconnectPlatformAccount(tv.streamhub.core.domain.model.Platform.VK_VIDEO) },
+)
 
 @Composable
 private fun TvTopNavigationBar(

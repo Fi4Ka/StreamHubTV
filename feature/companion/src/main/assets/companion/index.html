@@ -588,29 +588,33 @@
     </section>
 
     <section class="card">
-      <h2>🔐 Вход в аккаунты через OAuth (Twitch / Kick / VK Видео Live)</h2>
-      <p class="hint">Один раз укажите бесплатный Public Client-ID (dev.twitch.tv, dev.kick.com, id.vk.com) — дальше вход по PKCE в 1 клик с автосохранением токена в AES-GCM на ТВ.</p>
-      <form id="oauthClientsForm" class="col">
-        <input id="twitchClientIdInput" type="text" placeholder="Twitch Public Client-ID (для QR-входа на ТВ)">
-        <input id="kickClientIdInput" type="text" placeholder="Kick OAuth 2.1 Client-ID">
-        <input id="vkClientIdInput" type="text" placeholder="VK ID Client-ID (VK Видео Live)">
-        <button type="submit" class="secondary">Сохранить Client-ID</button>
-      </form>
+      <h2>🔐 Вход в аккаунты (Twitch / Kick / VK Видео Live)</h2>
+      <p id="oauthSummaryHint" class="hint">Войдите в аккаунт для импорта подписок и отправки сообщений в чат. Токен хранится локально в зашифрованном виде (AES-256-GCM) на ТВ.</p>
       <div class="row">
-        <button id="startKickOAuthBtn" type="button" class="success">Войти в Kick (OAuth PKCE)</button>
-        <button id="startVkOAuthBtn" type="button">Войти в VK Видео Live (VK ID)</button>
+        <button id="startKickOAuthBtn" type="button" class="success">Войти в Kick</button>
+        <button id="startVkOAuthBtn" type="button">Войти в VK Видео Live</button>
       </div>
-      <div class="col">
-        <input id="oauthCustomRedirectInput" type="text" placeholder="Опционально: свой Redirect URI (если в консоли указан https://localhost/...)">
-        <div class="row">
-          <input id="oauthCallbackUrlInput" type="text" placeholder="Если браузер редиректнул на localhost — вставьте ссылку с ?code=...">
-          <select id="oauthCallbackPlatform" style="flex:0 0 110px;">
-            <option value="KICK">Kick</option>
-            <option value="VK_VIDEO">VK</option>
-          </select>
-          <button id="completeOAuthUrlBtn" type="button" class="secondary small">Завершить</button>
+      <details id="oauthAdvancedDetails" style="margin-top:10px;">
+        <summary style="cursor:pointer;color:var(--muted);font-size:13px;">Свой Client-ID и расширенные параметры OAuth</summary>
+        <div class="col" style="margin-top:10px;">
+          <p id="oauthRelayHint" class="hint" style="margin:0;">Для своего приложения можно указать Redirect URI: <code>https://fi4ka.github.io/StreamHubTV/auth/</code></p>
+          <form id="oauthClientsForm" class="col">
+            <input id="twitchClientIdInput" type="text" placeholder="Twitch Public Client-ID (dev.twitch.tv, Client Type: Public)">
+            <input id="kickClientIdInput" type="text" placeholder="Kick OAuth 2.1 Client-ID (kick.com/settings/developer)">
+            <input id="vkClientIdInput" type="text" placeholder="VK ID Client-ID (id.vk.com/about/business)">
+            <button type="submit" class="secondary">Сохранить Client-ID</button>
+          </form>
+          <input id="oauthCustomRedirectInput" type="text" placeholder="Опционально: свой Redirect URI (по умолчанию авто-передача на ТВ)">
+          <div class="row">
+            <input id="oauthCallbackUrlInput" type="text" placeholder="Запасной вариант: вставьте ссылку после редиректа с ?code=...">
+            <select id="oauthCallbackPlatform" style="flex:0 0 110px;">
+              <option value="KICK">Kick</option>
+              <option value="VK_VIDEO">VK</option>
+            </select>
+            <button id="completeOAuthUrlBtn" type="button" class="secondary small">Завершить</button>
+          </div>
         </div>
-      </div>
+      </details>
     </section>
 
     <section class="card">
@@ -763,6 +767,27 @@
         el.dataset.hydrated = "1";
       }
 
+      function updateOAuthUiHints(builtin, settings) {
+        const detailsEl = document.getElementById("oauthAdvancedDetails");
+        const summaryHint = document.getElementById("oauthSummaryHint");
+        if (!detailsEl || !summaryHint) return;
+        const b = builtin || {};
+        const s = settings || {};
+        const hasAnyBuiltin = Boolean(b.twitch || b.kick || b.vk);
+        const kickReady = Boolean(b.kick || (s.kickOAuthClientId && s.kickOAuthClientId.trim()));
+        const vkReady = Boolean(b.vk || (s.vkIdOAuthClientId && s.vkIdOAuthClientId.trim()));
+        if (hasAnyBuiltin) {
+          const readyList = [];
+          if (b.twitch) readyList.push("Twitch (QR на ТВ)");
+          if (b.vk) readyList.push("VK Видео Live");
+          if (b.kick) readyList.push("Kick");
+          summaryHint.textContent = "Вход без ручного Client-ID готов для: " + readyList.join(", ") + ".";
+        }
+        if (!detailsEl.dataset.userToggled) {
+          detailsEl.open = !(kickReady && vkReady);
+        }
+      }
+
       function hydrateSettingsInputs(settings) {
         if (!settings) return;
         hydrateInputValue(relayUrlInput, settings.customHlsRelayUrl);
@@ -792,6 +817,7 @@
           const data = await res.json();
           const tokensMap = data.tokens || {};
           hydrateSettingsInputs(data.settings || null);
+          updateOAuthUiHints(data.builtinOAuth || null, data.settings || null);
           renderChatCard(data.activeChannel || null, tokensMap, data.channelEmotes || []);
           renderFavorites(data.favorites || []);
           renderTokens(tokensMap);

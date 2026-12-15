@@ -26,6 +26,14 @@ internal data class CompanionEmoteDto(
 )
 
 @Serializable
+internal data class BuiltinOAuthStatusDto(
+    val twitch: Boolean = false,
+    val kick: Boolean = false,
+    val vk: Boolean = false,
+    val relayUrl: String = "",
+)
+
+@Serializable
 internal data class CompanionStateResponse(
     val favorites: List<FavoriteChannel>,
     val settings: AppSettings,
@@ -33,6 +41,7 @@ internal data class CompanionStateResponse(
     val activeChannel: CompanionActiveChannelDto? = null,
     val channelEmotes: List<CompanionEmoteDto> = emptyList(),
     val privateListeningEnabled: Boolean = false,
+    val builtinOAuth: BuiltinOAuthStatusDto = BuiltinOAuthStatusDto(),
 )
 
 @Serializable

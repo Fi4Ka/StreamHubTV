@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Button
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.feature.companion.QrCodeMatrix
 
 sealed interface TwitchOAuthUiState {
@@ -36,6 +37,11 @@ sealed interface TwitchOAuthUiState {
     data class WaitingForUser(
         val userCode: String,
         val verificationUri: String,
+        val qrMatrix: QrCodeMatrix,
+        val expiresAtEpochMs: Long,
+    ) : TwitchOAuthUiState
+    data class WaitingForDirectQr(
+        val platform: Platform,
         val qrMatrix: QrCodeMatrix,
         val expiresAtEpochMs: Long,
     ) : TwitchOAuthUiState
@@ -53,6 +59,8 @@ internal data class OAuthLoginCallbacks(
     val onImportTwitchFollows: () -> Unit = {},
     val onDisconnectTwitch: () -> Unit = {},
     val onOpenCompanionOAuth: () -> Unit = {},
+    val onStartKickQrLogin: () -> Unit = {},
+    val onStartVkQrLogin: () -> Unit = {},
     val onDisconnectKick: () -> Unit = {},
     val onDisconnectVk: () -> Unit = {},
 )
@@ -134,11 +142,7 @@ private fun KickAndVkOAuthStatusRow(
     savedVkUsername: String?,
     callbacks: OAuthLoginCallbacks,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val kickLabel = formatConnectedAccountLabel("Kick", savedKickUsername, withAtPrefix = true)
         val vkLabel = formatConnectedAccountLabel("VK Видео Live", savedVkUsername, withAtPrefix = false)
         Text(
@@ -149,16 +153,27 @@ private fun KickAndVkOAuthStatusRow(
                 MaterialTheme.colorScheme.onSurfaceVariant
             },
             fontSize = 13.sp,
-            modifier = Modifier.weight(1f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
-        Button(onClick = callbacks.onOpenCompanionOAuth) {
-            Text(text = "Войти Kick / VK (QR)")
-        }
-        if (!savedKickUsername.isNullOrBlank()) {
-            Button(onClick = callbacks.onDisconnectKick) { Text(text = "Выйти Kick") }
-        }
-        if (!savedVkUsername.isNullOrBlank()) {
-            Button(onClick = callbacks.onDisconnectVk) { Text(text = "Выйти VK") }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (savedVkUsername.isNullOrBlank()) {
+                Button(onClick = callbacks.onStartVkQrLogin) { Text(text = "Войти VK (QR)") }
+            } else {
+                Button(onClick = callbacks.onDisconnectVk) { Text(text = "Выйти VK") }
+            }
+            if (savedKickUsername.isNullOrBlank()) {
+                Button(onClick = callbacks.onStartKickQrLogin) { Text(text = "Войти Kick (QR)") }
+            } else {
+                Button(onClick = callbacks.onDisconnectKick) { Text(text = "Выйти Kick") }
+            }
+            Button(onClick = callbacks.onOpenCompanionOAuth) {
+                Text(text = "Настроить через QR-Компаньон")
+            }
         }
     }
 }
@@ -170,7 +185,9 @@ private fun OAuthHeaderActionButton(
     callbacks: OAuthLoginCallbacks,
 ) {
     when (oauthState) {
-        is TwitchOAuthUiState.WaitingForUser -> {
+        is TwitchOAuthUiState.WaitingForUser,
+        is TwitchOAuthUiState.WaitingForDirectQr,
+        -> {
             Button(onClick = callbacks.onCancelTwitchQrLogin) { Text(text = "Отмена") }
         }
         is TwitchOAuthUiState.RequestingCode,
@@ -182,7 +199,7 @@ private fun OAuthHeaderActionButton(
             if (!savedTwitchUsername.isNullOrBlank()) {
                 Button(onClick = callbacks.onImportTwitchFollows) { Text(text = "Импорт подписок") }
             } else {
-                Button(onClick = callbacks.onStartTwitchQrLogin) { Text(text = "Войти по QR-коду") }
+                Button(onClick = callbacks.onStartTwitchQrLogin) { Text(text = "Войти Twitch (QR)") }
             }
         }
     }
@@ -196,6 +213,7 @@ private fun OAuthStateDetails(
 ) {
     when (oauthState) {
         is TwitchOAuthUiState.WaitingForUser -> OAuthWaitingForUserQrRow(oauthState)
+        is TwitchOAuthUiState.WaitingForDirectQr -> OAuthWaitingForDirectQrRow(oauthState)
         is TwitchOAuthUiState.ImportingFollows -> {
             Text(
                 text = "Аккаунт @${oauthState.username} подключён • импорт подписок...",
@@ -285,6 +303,46 @@ private fun OAuthWaitingForUserQrRow(oauthState: TwitchOAuthUiState.WaitingForUs
                 fontSize = 24.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace,
+            )
+        }
+    }
+}
+
+@Composable
+private fun OAuthWaitingForDirectQrRow(oauthState: TwitchOAuthUiState.WaitingForDirectQr) {
+    var qrFocused by remember { mutableStateOf(false) }
+    val borderColor = if (qrFocused) MaterialTheme.colorScheme.primary else Color(0x22FFFFFF)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0x33000000), RoundedCornerShape(10.dp))
+            .border(width = 2.dp, color = borderColor, shape = RoundedCornerShape(10.dp))
+            .onFocusChanged { qrFocused = it.isFocused }
+            .focusable()
+            .padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        QrCodeView(matrix = oauthState.qrMatrix, sizeDp = 148.dp)
+        Spacer(modifier = Modifier.width(16.dp))
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Text(
+                text = "Вход в ${oauthState.platform.displayName} по QR-коду",
+                color = MaterialTheme.colorScheme.primary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                text = "1. Наведите камеру телефона (в одной Wi-Fi сети с ТВ) на QR-код.",
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = 13.sp,
+            )
+            Text(
+                text = "2. Нажмите «Разрешить» — аккаунт и подписки подключатся автоматически.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 12.sp,
             )
         }
     }

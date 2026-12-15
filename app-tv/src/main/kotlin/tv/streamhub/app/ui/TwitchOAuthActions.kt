@@ -6,9 +6,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import tv.streamhub.core.domain.model.Platform
 import tv.streamhub.core.domain.model.PlatformAuthToken
+import tv.streamhub.core.network.OAuthBuiltinClients
 import tv.streamhub.feature.companion.QrMatrixGenerator
+import tv.streamhub.feature.companion.startDirectPkceQrLogin
 import tv.streamhub.provider.twitch.DeviceTokenPollResult
 import tv.streamhub.provider.twitch.TwitchDeviceAuthClient
 
@@ -19,7 +22,14 @@ fun StreamHubViewModel.startTwitchQrLogin() {
     oauthJob = viewModelScope.launch {
         mutableTwitchOAuthState.value = TwitchOAuthUiState.RequestingCode
         val configuredClientId = uiState.value.settings.twitchOAuthClientId.trim()
-        val effectiveClientId = configuredClientId.ifBlank { TwitchDeviceAuthClient.DEFAULT_DEVICE_CLIENT_ID }
+        val effectiveClientId = OAuthBuiltinClients.resolveEffectiveClientId(Platform.TWITCH, configuredClientId)
+        if (effectiveClientId.isEmpty()) {
+            ensureCompanionStartedForOAuth()
+            mutableTwitchOAuthState.value = TwitchOAuthUiState.Error(
+                "Укажите свой Twitch Public Client-ID (dev.twitch.tv) через QR-Компаньон",
+            )
+            return@launch
+        }
         val session = authClient.requestDeviceCode(clientId = effectiveClientId).getOrElse { err ->
             val hint = if (configuredClientId.isBlank()) {
                 "Укажите свой Twitch Public Client-ID (dev.twitch.tv) через QR-Компаньон"
@@ -30,7 +40,7 @@ fun StreamHubViewModel.startTwitchQrLogin() {
             return@launch
         }
         val qrMatrix = withContext(Dispatchers.Default) {
-            QrMatrixGenerator.generate(session.verificationUri)
+            QrMatrixGenerator.generate(session.qrVerificationUri)
         }
         val deadlineMs = System.currentTimeMillis() + session.expiresInSec * 1_000L
         mutableTwitchOAuthState.value = TwitchOAuthUiState.WaitingForUser(
@@ -55,12 +65,67 @@ fun StreamHubViewModel.startTwitchQrLogin() {
                     return@launch
                 }
                 is DeviceTokenPollResult.Authorized -> {
-                    completeTwitchOAuthLogin(authClient, tokenRepo, poll)
+                    completeTwitchOAuthLogin(authClient, tokenRepo, poll, effectiveClientId)
                     return@launch
                 }
             }
         }
         mutableTwitchOAuthState.value = TwitchOAuthUiState.Error("Время ожидания подтверждения истекло")
+    }
+}
+
+fun StreamHubViewModel.startDirectPlatformQrLogin(platform: Platform) {
+    if (platform != Platform.KICK && platform != Platform.VK_VIDEO) return
+    val controller = companionController ?: return
+    val tokenRepo = authTokenRepository ?: return
+    oauthJob?.cancel()
+    oauthJob = viewModelScope.launch {
+        mutableTwitchOAuthState.value = TwitchOAuthUiState.RequestingCode
+        val settings = uiState.value.settings
+        val customClientId = when (platform) {
+            Platform.KICK -> settings.kickOAuthClientId.trim()
+            Platform.VK_VIDEO -> settings.vkIdOAuthClientId.trim()
+            Platform.TWITCH -> ""
+        }
+        val effectiveClientId = OAuthBuiltinClients.resolveEffectiveClientId(platform, customClientId)
+        if (effectiveClientId.isEmpty()) {
+            ensureCompanionStartedForOAuth()
+            mutableTwitchOAuthState.value = TwitchOAuthUiState.Error(
+                "Для ${platform.displayName} укажите Client-ID в QR-Компаньоне выше",
+            )
+            return@launch
+        }
+        val startedAtMs = System.currentTimeMillis()
+        val session = withContext(Dispatchers.IO) {
+            controller.startDirectPkceQrLogin(platform = platform, customClientId = customClientId)
+        }.getOrElse { err ->
+            mutableTwitchOAuthState.value = TwitchOAuthUiState.Error(
+                err.message ?: "Не удалось подготовить QR-вход для ${platform.displayName}",
+            )
+            return@launch
+        }
+        mutableTwitchOAuthState.value = TwitchOAuthUiState.WaitingForDirectQr(
+            platform = platform,
+            qrMatrix = session.qrMatrix,
+            expiresAtEpochMs = session.expiresAtEpochMs,
+        )
+        val timeoutMs = (session.expiresAtEpochMs - System.currentTimeMillis()).coerceAtLeast(30_000L)
+        val connectedToken = withTimeoutOrNull(timeoutMs) {
+            tokenRepo.observeTokens().first { tokens ->
+                val t = tokens[platform]
+                t != null && t.token.isNotBlank() && t.updatedAtEpochMs >= startedAtMs
+            }[platform]
+        }
+        if (connectedToken != null) {
+            mutableTwitchOAuthState.value = TwitchOAuthUiState.Connected(
+                username = connectedToken.username.ifBlank { platform.displayName },
+            )
+            refreshCatalog()
+        } else {
+            mutableTwitchOAuthState.value = TwitchOAuthUiState.Error(
+                "Время ожидания входа в ${platform.displayName} истекло — попробуйте ещё раз",
+            )
+        }
     }
 }
 
@@ -142,11 +207,12 @@ private suspend fun StreamHubViewModel.completeTwitchOAuthLogin(
     authClient: TwitchDeviceAuthClient,
     tokenRepo: tv.streamhub.core.domain.repository.AuthTokenRepository,
     authorized: DeviceTokenPollResult.Authorized,
+    fallbackClientId: String,
 ) {
     val validated = authClient.validateToken(authorized.accessToken).getOrNull()
     val login = validated?.login.orEmpty()
     val userId = validated?.userId.orEmpty()
-    val clientId = validated?.clientId.orEmpty().ifBlank { TwitchDeviceAuthClient.DEFAULT_DEVICE_CLIENT_ID }
+    val clientId = validated?.clientId.orEmpty().ifBlank { fallbackClientId }
     val now = System.currentTimeMillis()
     tokenRepo.saveToken(
         PlatformAuthToken(
