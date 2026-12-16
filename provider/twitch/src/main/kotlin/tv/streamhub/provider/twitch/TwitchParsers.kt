@@ -104,7 +104,7 @@ internal object TwitchQueries {
             channels {
               items {
                 id login displayName profileImageURL(width: 70)
-                stream { id title viewersCount previewImageURL(width: 640, height: 360) game { name } }
+                stream { id title viewersCount createdAt previewImageURL(width: 640, height: 360) game { name } }
               }
             }
           }

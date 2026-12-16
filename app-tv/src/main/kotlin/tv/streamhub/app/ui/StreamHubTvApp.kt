@@ -312,6 +312,7 @@ private fun rememberPlayerScreenCallbacks(
                     channel = activePlayback.channel,
                     title = activePlayback.title,
                     categoryName = activePlayback.categoryName,
+                    startedAtEpochMs = activePlayback.startedAtEpochMs,
                 )
             }
         },

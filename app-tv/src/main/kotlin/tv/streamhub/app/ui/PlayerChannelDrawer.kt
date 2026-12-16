@@ -91,6 +91,7 @@ internal fun PlayerChannelSwitcherBar(
                 val item = items[index]
                 val s = item.stream
                 val viewersSuffix = if (s.viewerCount > 0) " • ${formatViewerCount(s.viewerCount)}" else ""
+                val uptimeSuffix = formatLiveUptimeCompact(s.startedAtEpochMs)?.let { " • ⏱ $it" }.orEmpty()
                 val btnMod = if (index == 0) Modifier.focusRequester(initialFocus) else Modifier
                 Button(
                     onClick = {
@@ -101,7 +102,7 @@ internal fun PlayerChannelSwitcherBar(
                 ) {
                     Text(
                         text = "${item.tag} [${s.channel.platform.shortBadge}] " +
-                            "${s.channel.displayName}$viewersSuffix",
+                            "${s.channel.displayName}$viewersSuffix$uptimeSuffix",
                     )
                 }
             }

@@ -378,7 +378,7 @@ class EmoteRegistryAndParsersTest {
             ioDispatcher = dispatcher,
         )
         registry.loadChannelEmotes(Platform.KICK, "987654")
-        assertTrue(observedUserAgents.all { it.endsWith("StreamHubTV/1.4.1") })
+        assertTrue(observedUserAgents.all { it.endsWith("StreamHubTV/1.4.2") })
         assertNotNull(registry.resolveByCode("SharedPog"))
 
         // Zapping to VK Video clears previous channel emotes cleanly

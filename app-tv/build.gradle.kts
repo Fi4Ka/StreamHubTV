@@ -13,8 +13,8 @@ android {
         applicationId = "tv.streamhub.app"
         minSdk = 23
         targetSdk = 35
-        versionCode = 27
-        versionName = "1.4.1"
+        versionCode = 28
+        versionName = "1.4.2"
         resourceConfigurations += listOf("ru", "en")
     }
 

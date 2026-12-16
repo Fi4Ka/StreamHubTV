@@ -163,10 +163,34 @@ fun StreamHubViewModel.restoreOriginalVideoFromHybrid() {
     resolveSourcesJob = launchChannelSourceResolution(provider, original)
 }
 
+internal fun StreamHubViewModel.findCachedLiveStartedAt(channel: Channel): Long? {
+    val catalog = catalogState.value
+    val catStreams = categoryCatalogStreams.value.orEmpty()
+    return (catalog.liveStreams + catalog.favoriteLiveStreams + catStreams)
+        .firstOrNull { it.channel.compositeKey == channel.compositeKey }
+        ?.startedAtEpochMs
+}
+
 internal fun StreamHubViewModel.launchChannelSourceResolution(
     provider: StreamPlatformProvider,
     channel: Channel,
 ) = viewModelScope.launch {
+    if (activePlayback.value?.startedAtEpochMs == null) {
+        launch {
+            val liveInfo = runCatching {
+                provider.getLiveStreamsForChannels(listOf(channel.canonicalId)).getOrNull()?.firstOrNull()
+            }.getOrNull()
+            val liveStart = liveInfo?.startedAtEpochMs
+            if (liveStart != null) {
+                updateActivePlaybackIfMatching(channel) { cur ->
+                    cur.copy(
+                        startedAtEpochMs = cur.startedAtEpochMs ?: liveStart,
+                        categoryName = cur.categoryName.ifBlank { liveInfo.categoryName },
+                    )
+                }
+            }
+        }
+    }
     val currentSettings = uiState.value.settings
     val relaySource = CustomHlsRelayResolver.buildRelayPlaybackSource(
         rawTemplate = currentSettings.customHlsRelayUrl,

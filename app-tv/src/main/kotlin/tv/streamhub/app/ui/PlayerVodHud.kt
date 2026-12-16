@@ -13,7 +13,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -26,10 +28,13 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
+import kotlinx.coroutines.delay
+import tv.streamhub.core.domain.model.PlaybackContentKind
 
 @Composable
 internal fun VodSeekProgressBar(
@@ -171,6 +176,10 @@ internal fun PlayerChannelHeader(
                 fontSize = 15.sp,
             )
         }
+        val liveStartMs = playback.startedAtEpochMs
+        if (playback.contentKind == PlaybackContentKind.LIVE && liveStartMs != null && liveStartMs > 0L) {
+            LiveUptimeHudChip(startedAtEpochMs = liveStartMs)
+        }
     }
     Text(
         text = SpoilerSanitizer.sanitizeTitle(playback.title, spoilerFree),
@@ -179,3 +188,30 @@ internal fun PlayerChannelHeader(
         maxLines = 1,
     )
 }
+
+@Composable
+private fun LiveUptimeHudChip(startedAtEpochMs: Long) {
+    var nowMs by remember(startedAtEpochMs) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(startedAtEpochMs) {
+        while (true) {
+            delay(UPTIME_TICK_MS)
+            nowMs = System.currentTimeMillis()
+        }
+    }
+    val clockText = formatLiveUptimeClock(startedAtEpochMs, nowMs) ?: return
+    Box(
+        modifier = Modifier
+            .background(Color(0xAA1F2937), RoundedCornerShape(6.dp))
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+    ) {
+        Text(
+            text = "⏱ $clockText",
+            color = Color(0xFFE6EDF3),
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            fontFamily = FontFamily.Monospace,
+        )
+    }
+}
+
+private const val UPTIME_TICK_MS = 1_000L

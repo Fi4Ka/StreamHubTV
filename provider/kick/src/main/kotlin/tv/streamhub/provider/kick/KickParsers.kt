@@ -123,7 +123,8 @@ internal object KickParsers {
             categoryName = livestream.categories.firstOrNull()?.name.orEmpty(),
             viewerCount = livestream.viewerCount,
             thumbnailUrl = extractKickThumbnailUrl(livestream.thumbnail),
-            startedAtEpochMs = parseKickTimestampMs(livestream.createdAt),
+            startedAtEpochMs = parseKickTimestampMs(livestream.startTime)
+                ?: parseKickTimestampMs(livestream.createdAt),
         )
     }
 
@@ -276,7 +277,8 @@ private fun mapCatalogItemToStreamInfo(
         categoryName = categoryName,
         viewerCount = item.viewerCount,
         thumbnailUrl = thumbnailUrl,
-        startedAtEpochMs = parseKickTimestampMs(item.createdAt),
+        startedAtEpochMs = parseKickTimestampMs(item.startTime)
+            ?: parseKickTimestampMs(item.createdAt),
         language = normalizeKickLanguage(item.language, defaultLanguage),
     )
 }
@@ -292,7 +294,8 @@ private fun normalizeKickLanguage(raw: String, fallback: String): String =
 private fun JsonObject.optString(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull
 private fun JsonObject.optIntVal(key: String): Int? = (this[key] as? JsonPrimitive)?.intOrNull
 
-private val KICK_FRACTIONAL_SECONDS_REGEX = Regex("\\.\\d+Z$")
+private val KICK_FRACTIONAL_SECONDS_REGEX = Regex("\\.\\d+(?=Z$)")
+private val KICK_UTC_OFFSET_REGEX = Regex("[+-]00:?00$")
 
 internal fun extractKickThumbnailUrl(element: JsonElement?): String? = when (element) {
     is JsonPrimitive -> element.contentOrNull?.trim()?.substringBefore(' ')?.takeIf { it.isNotEmpty() }
@@ -320,8 +323,9 @@ internal fun parseKickTimestampMs(raw: String?): Long? {
     return runCatching {
         val normalized = trimmed
             .replace(' ', 'T')
+            .replace(KICK_UTC_OFFSET_REGEX, "Z")
             .let { if (it.endsWith("Z")) it else "${it}Z" }
-            .replace(KICK_FRACTIONAL_SECONDS_REGEX, "Z")
+            .replace(KICK_FRACTIONAL_SECONDS_REGEX, "")
         kickIsoUtcFormat.get()?.parse(normalized)?.time
     }.getOrNull()
 }

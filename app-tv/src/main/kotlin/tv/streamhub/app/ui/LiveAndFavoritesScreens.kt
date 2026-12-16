@@ -744,9 +744,11 @@ private fun FavoriteManageCard(
                     )
                 }
             }
-            val subtitle = liveStream?.categoryName?.takeIf { it.isNotBlank() }
+            val baseSubtitle = liveStream?.categoryName?.takeIf { it.isNotBlank() }
                 ?: liveStream?.title?.takeIf { it.isNotBlank() }
                 ?: if (isLive) "В эфире • OK смотреть" else "Офлайн • OK записи и клипы"
+            val uptimeBadge = if (isLive) formatLiveUptimeCompact(liveStream?.startedAtEpochMs) else null
+            val subtitle = if (uptimeBadge != null) "$baseSubtitle • ⏱ $uptimeBadge" else baseSubtitle
             Text(
                 text = subtitle,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -879,6 +881,34 @@ private fun StreamCardThumbnail(stream: StreamInfo) {
                 )
             }
         }
+        val uptimeLabel = formatLiveUptimeCompact(stream.startedAtEpochMs)
+        if (uptimeLabel != null) {
+            StreamUptimeOverlayBadge(
+                label = uptimeLabel,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(8.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun StreamUptimeOverlayBadge(
+    label: String,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .background(Color(0xCC0D1117), RoundedCornerShape(6.dp))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    ) {
+        Text(
+            text = "⏱ $label",
+            color = Color.White,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
     }
 }
 
