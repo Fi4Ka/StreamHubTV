@@ -303,6 +303,7 @@ private fun rememberPlayerScreenCallbacks(
         onOpenChannelFromDrawer = { stream -> viewModel.openStream(stream) },
         onPlaybackEnded = viewModel::playNextClip,
         onOpenMosaicQuad = viewModel::openMosaicQuad,
+        onRefreshLiveMeta = viewModel::refreshActiveLiveMetadata,
         onRetry = {
             val vod = activePlayback.vodInfo
             if (vod != null) {
@@ -313,6 +314,7 @@ private fun rememberPlayerScreenCallbacks(
                     title = activePlayback.title,
                     categoryName = activePlayback.categoryName,
                     startedAtEpochMs = activePlayback.startedAtEpochMs,
+                    viewerCount = activePlayback.viewerCount,
                 )
             }
         },
@@ -627,6 +629,7 @@ private fun SettingsDestinationHost(
             onClearCustomHlsRelay = viewModel::clearCustomHlsRelayUrl,
             onToggleSpoilerFreeVod = viewModel::toggleSpoilerFreeVodMode,
             onTogglePipOnHome = viewModel::togglePipOnHome,
+            onCycleHudAutoHideSeconds = viewModel::cycleHudAutoHideSeconds,
             onToggleFloatingChatAutoFade = viewModel::toggleFloatingChatAutoFade,
             onCycleFamilyProfile = viewModel::cycleActiveFamilyProfile,
             onToggleCompanionServer = viewModel::toggleCompanionServer,

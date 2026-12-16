@@ -129,6 +129,7 @@ internal data class PlayerControlsModel(
     val privateListeningActive: Boolean = false,
     val useTextureView: Boolean = true,
     val isReconnecting: Boolean = false,
+    val hudAutoHideSeconds: Int = tv.streamhub.core.domain.model.AppSettings.DEFAULT_HUD_AUTO_HIDE_SECONDS,
     val onActiveSubBarChange: (PlayerSubBar) -> Unit,
     val onCycleResizeMode: () -> Unit,
     val onCycleSleepTimer: () -> Unit,
@@ -142,7 +143,7 @@ internal data class PlayerControlsModel(
 private val HudBottomScrimBrush = Brush.verticalGradient(
     colors = listOf(Color.Transparent, Color(0xE60B0F17)),
 )
-private const val HUD_AUTO_HIDE_MS = 5_000L
+private const val LIVE_META_REFRESH_INTERVAL_MS = 60_000L
 
 data class PlayerRuntimeHooks(
     val httpClient: OkHttpClient? = null,
@@ -271,6 +272,7 @@ fun PlayerScreen(
         hooks.httpClient, activeSubBar, resizeMode, settings.adBreakBehavior,
         settings.preferredVideoQuality, liveHypeMoments, vodHypeHeatmap,
         settings.spoilerFreeVodMode, privateListeningActive, useTextureView, isReconnecting,
+        settings.hudAutoHideSeconds,
         { activeSubBar = it },
         { resizeMode = VideoResizeMode.entries[(resizeMode.ordinal + 1) % VideoResizeMode.entries.size] },
     ) { sleepDeadlineEpochMs = cycleSleepDeadlineEpochMs(sleepDeadlineEpochMs) }
@@ -386,6 +388,15 @@ private fun BindPlayerSideEffects(
         onShowLocalToast = onLocalToastChange,
         onPlaybackEnded = callbacks.onPlaybackEnded,
     )
+    val liveKey = controlsModel.playback.channel.compositeKey
+    val isLive = controlsModel.playback.contentKind == PlaybackContentKind.LIVE
+    LaunchedEffect(liveKey, isLive) {
+        if (!isLive) return@LaunchedEffect
+        while (true) {
+            delay(LIVE_META_REFRESH_INTERVAL_MS)
+            callbacks.onRefreshLiveMeta()
+        }
+    }
     BindPlayerLifecycle(
         controller = controller,
         controlsModel = controlsModel,
@@ -847,13 +858,15 @@ private fun BindPlayerLifecycle(
             delay(1_000L)
         }
     }
-    val canAutoHideHud = controlsVisible && isPlaying && !hasError
-    LaunchedEffect(canAutoHideHud, lastInteractionNonce, controlsModel.activeSubBar) {
-        if (canAutoHideHud && controlsModel.activeSubBar == PlayerSubBar.NONE) {
-            delay(HUD_AUTO_HIDE_MS)
-            onAutoHideControls()
-        }
-    }
+    BindHudAutoHide(
+        controlsVisible = controlsVisible,
+        isPlaying = isPlaying,
+        hasError = hasError,
+        activeSubBar = controlsModel.activeSubBar,
+        autoHideSeconds = controlsModel.hudAutoHideSeconds,
+        lastInteractionNonce = lastInteractionNonce,
+        onAutoHideControls = onAutoHideControls,
+    )
     LaunchedEffect(controlsVisible, hasError) {
         if (controlsVisible) {
             runCatching { primaryControlFocus.requestFocus() }

@@ -57,6 +57,17 @@ fun StreamHubViewModel.togglePipOnHome() {
     }
 }
 
+fun StreamHubViewModel.cycleHudAutoHideSeconds() {
+    val options = tv.streamhub.core.domain.model.AppSettings.HUD_AUTO_HIDE_OPTIONS
+    viewModelScope.launch {
+        settingsRepository.updateSettings { current ->
+            val idx = options.indexOf(current.hudAutoHideSeconds)
+            val next = options[(idx + 1) % options.size]
+            current.copy(hudAutoHideSeconds = next)
+        }
+    }
+}
+
 fun StreamHubViewModel.toggleFloatingChatAutoFade() {
     viewModelScope.launch {
         settingsRepository.updateSettings { current ->

@@ -81,6 +81,7 @@ data class ActivePlaybackState(
     val title: String,
     val categoryName: String = "",
     val startedAtEpochMs: Long? = null,
+    val viewerCount: Int = 0,
     val isLoading: Boolean = true,
     val sources: List<PlaybackSource> = emptyList(),
     val errorMessage: String? = null,
@@ -129,6 +130,7 @@ data class PlayerScreenCallbacks(
     val onOpenChannelFromDrawer: (StreamInfo) -> Unit = {},
     val onPlaybackEnded: () -> Unit = {},
     val onOpenMosaicQuad: () -> Unit = {},
+    val onRefreshLiveMeta: () -> Unit = {},
     val onRetry: () -> Unit,
     val onClose: () -> Unit,
 )
@@ -596,8 +598,11 @@ class StreamHubViewModel(
         title: String = channel.displayName,
         categoryName: String = "",
         startedAtEpochMs: Long? = null,
+        viewerCount: Int = 0,
     ) {
-        val resolvedStartedAt = startedAtEpochMs ?: findCachedLiveStartedAt(channel)
+        val cachedLive = if (startedAtEpochMs == null || viewerCount <= 0) findCachedLiveStream(channel) else null
+        val resolvedStartedAt = startedAtEpochMs ?: cachedLive?.startedAtEpochMs
+        val resolvedViewers = if (viewerCount > 0) viewerCount else (cachedLive?.viewerCount ?: 0)
         val current = activePlayback.value
         if (current != null && current.channel.compositeKey != channel.compositeKey) {
             previousPlayback = current
@@ -625,6 +630,7 @@ class StreamHubViewModel(
             title = title,
             categoryName = categoryName,
             startedAtEpochMs = resolvedStartedAt,
+            viewerCount = resolvedViewers,
             isLoading = true,
             chatChannel = channel,
         )
@@ -818,6 +824,7 @@ fun StreamHubViewModel.openStream(stream: StreamInfo) {
         title = stream.title,
         categoryName = stream.categoryName,
         startedAtEpochMs = stream.startedAtEpochMs,
+        viewerCount = stream.viewerCount,
     )
 }
 

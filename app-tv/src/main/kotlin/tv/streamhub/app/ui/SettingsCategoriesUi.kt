@@ -239,6 +239,18 @@ private fun LazyListScope.playerHardwareItems(
             onClick = callbacks.onTogglePipOnHome,
         )
     }
+    item(key = "set_hud_auto_hide", contentType = "setting_item") {
+        val label = if (settings.hudAutoHideSeconds <= 0) {
+            "Не скрывать (кнопкой Назад)"
+        } else {
+            "${settings.hudAutoHideSeconds} сек"
+        }
+        SettingActionCard(
+            title = "Автоскрытие интерфейса плеера",
+            value = label,
+            onClick = callbacks.onCycleHudAutoHideSeconds,
+        )
+    }
     item(key = "set_afr", contentType = "setting_item") {
         SettingActionCard(
             title = "Автофреймрейт (AFR)",

@@ -176,6 +176,13 @@ internal fun PlayerChannelHeader(
                 fontSize = 15.sp,
             )
         }
+        if (playback.contentKind == PlaybackContentKind.LIVE && playback.viewerCount > 0) {
+            PlatformBadgeChip(
+                text = "👁 ${formatViewerCount(playback.viewerCount)}",
+                accentColor = Color(0xFFE53935),
+                textColor = Color.White,
+            )
+        }
         val liveStartMs = playback.startedAtEpochMs
         if (playback.contentKind == PlaybackContentKind.LIVE && liveStartMs != null && liveStartMs > 0L) {
             LiveUptimeHudChip(startedAtEpochMs = liveStartMs)
@@ -211,6 +218,26 @@ private fun LiveUptimeHudChip(startedAtEpochMs: Long) {
             fontWeight = FontWeight.SemiBold,
             fontFamily = FontFamily.Monospace,
         )
+    }
+}
+
+@Composable
+@Suppress("LongParameterList")
+internal fun BindHudAutoHide(
+    controlsVisible: Boolean,
+    isPlaying: Boolean,
+    hasError: Boolean,
+    activeSubBar: PlayerSubBar,
+    autoHideSeconds: Int,
+    lastInteractionNonce: Int,
+    onAutoHideControls: () -> Unit,
+) {
+    val canAutoHideHud = controlsVisible && isPlaying && !hasError && autoHideSeconds > 0
+    LaunchedEffect(canAutoHideHud, lastInteractionNonce, activeSubBar, autoHideSeconds) {
+        if (canAutoHideHud && activeSubBar == PlayerSubBar.NONE) {
+            delay(autoHideSeconds * 1_000L)
+            onAutoHideControls()
+        }
     }
 }
 

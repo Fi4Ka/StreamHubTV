@@ -163,28 +163,47 @@ fun StreamHubViewModel.restoreOriginalVideoFromHybrid() {
     resolveSourcesJob = launchChannelSourceResolution(provider, original)
 }
 
-internal fun StreamHubViewModel.findCachedLiveStartedAt(channel: Channel): Long? {
+internal fun StreamHubViewModel.findCachedLiveStream(channel: Channel): StreamInfo? {
     val catalog = catalogState.value
     val catStreams = categoryCatalogStreams.value.orEmpty()
     return (catalog.liveStreams + catalog.favoriteLiveStreams + catStreams)
         .firstOrNull { it.channel.compositeKey == channel.compositeKey }
-        ?.startedAtEpochMs
+}
+
+fun StreamHubViewModel.refreshActiveLiveMetadata() {
+    val current = activePlayback.value ?: return
+    if (current.contentKind != tv.streamhub.core.domain.model.PlaybackContentKind.LIVE) return
+    val channel = current.channel
+    val provider = providers.firstOrNull { it.platform == channel.platform } ?: return
+    viewModelScope.launch {
+        val liveInfo = runCatching {
+            provider.getLiveStreamsForChannels(listOf(channel.canonicalId)).getOrNull()?.firstOrNull()
+        }.getOrNull() ?: return@launch
+        updateActivePlaybackIfMatching(channel) { cur ->
+            cur.copy(
+                startedAtEpochMs = cur.startedAtEpochMs ?: liveInfo.startedAtEpochMs,
+                viewerCount = if (liveInfo.viewerCount > 0) liveInfo.viewerCount else cur.viewerCount,
+                categoryName = liveInfo.categoryName.ifBlank { cur.categoryName },
+            )
+        }
+    }
 }
 
 internal fun StreamHubViewModel.launchChannelSourceResolution(
     provider: StreamPlatformProvider,
     channel: Channel,
 ) = viewModelScope.launch {
-    if (activePlayback.value?.startedAtEpochMs == null) {
+    val curPlayback = activePlayback.value
+    if (curPlayback?.startedAtEpochMs == null || curPlayback.viewerCount <= 0) {
         launch {
             val liveInfo = runCatching {
                 provider.getLiveStreamsForChannels(listOf(channel.canonicalId)).getOrNull()?.firstOrNull()
             }.getOrNull()
-            val liveStart = liveInfo?.startedAtEpochMs
-            if (liveStart != null) {
+            if (liveInfo != null) {
                 updateActivePlaybackIfMatching(channel) { cur ->
                     cur.copy(
-                        startedAtEpochMs = cur.startedAtEpochMs ?: liveStart,
+                        startedAtEpochMs = cur.startedAtEpochMs ?: liveInfo.startedAtEpochMs,
+                        viewerCount = if (liveInfo.viewerCount > 0) liveInfo.viewerCount else cur.viewerCount,
                         categoryName = cur.categoryName.ifBlank { liveInfo.categoryName },
                     )
                 }

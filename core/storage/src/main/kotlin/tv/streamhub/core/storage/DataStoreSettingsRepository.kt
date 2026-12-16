@@ -159,6 +159,7 @@ class DataStoreSettingsRepository(
         val KEY_PIP_ON_HOME_ENABLED = booleanPreferencesKey("pip_on_home_enabled")
         val KEY_FLOATING_CHAT_AUTO_FADE = booleanPreferencesKey("floating_chat_auto_fade")
         val KEY_PINNED_FAVORITE_KEYS = stringPreferencesKey("pinned_favorite_keys")
+        val KEY_HUD_AUTO_HIDE_SECONDS = intPreferencesKey("hud_auto_hide_seconds")
 
         internal fun isLowRamDevice(activityManagerLowRamFlag: Boolean, totalMemBytes: Long): Boolean =
             activityManagerLowRamFlag || totalMemBytes <= LOW_RAM_THRESHOLD_BYTES
@@ -317,6 +318,8 @@ private fun applyExtendedSettings(
     pinnedFavoriteKeys = prefs[DataStoreSettingsRepository.KEY_PINNED_FAVORITE_KEYS]
         ?.let(DataStoreSettingsRepository::decodePinnedFavoriteKeys)
         ?: defaults.pinnedFavoriteKeys,
+    hudAutoHideSeconds = (prefs[DataStoreSettingsRepository.KEY_HUD_AUTO_HIDE_SECONDS]
+        ?: defaults.hudAutoHideSeconds).coerceIn(0, AppSettings.MAX_HUD_AUTO_HIDE_SECONDS),
 )
 
 private inline fun <reified T : Enum<T>> Preferences.readEnumOrDefault(
@@ -373,6 +376,8 @@ private fun writeExtendedSettingsToPreferences(prefs: MutablePreferences, settin
     prefs[DataStoreSettingsRepository.KEY_LAST_OTA_CHECK_EPOCH_MS] = settings.lastOtaCheckEpochMs.coerceAtLeast(0L)
     prefs[DataStoreSettingsRepository.KEY_RECENT_SEARCH_QUERIES] =
         DataStoreSettingsRepository.encodeRecentSearchQueries(settings.recentSearchQueries)
+    prefs[DataStoreSettingsRepository.KEY_HUD_AUTO_HIDE_SECONDS] =
+        settings.hudAutoHideSeconds.coerceIn(0, AppSettings.MAX_HUD_AUTO_HIDE_SECONDS)
     prefs[DataStoreSettingsRepository.KEY_PIP_ON_HOME_ENABLED] = settings.pipOnHomeEnabled
     prefs[DataStoreSettingsRepository.KEY_FLOATING_CHAT_AUTO_FADE] = settings.floatingChatAutoFade
     prefs[DataStoreSettingsRepository.KEY_PINNED_FAVORITE_KEYS] =

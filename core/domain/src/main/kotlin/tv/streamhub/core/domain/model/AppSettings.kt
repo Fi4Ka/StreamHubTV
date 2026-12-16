@@ -123,4 +123,11 @@ data class AppSettings(
     val pipOnHomeEnabled: Boolean = true,
     val floatingChatAutoFade: Boolean = true,
     val pinnedFavoriteKeys: Set<String> = emptySet(),
-)
+    val hudAutoHideSeconds: Int = DEFAULT_HUD_AUTO_HIDE_SECONDS,
+) {
+    companion object {
+        const val DEFAULT_HUD_AUTO_HIDE_SECONDS = 5
+        const val MAX_HUD_AUTO_HIDE_SECONDS = 60
+        val HUD_AUTO_HIDE_OPTIONS: List<Int> = listOf(3, 5, 8, 12, 15, 30, 0)
+    }
+}

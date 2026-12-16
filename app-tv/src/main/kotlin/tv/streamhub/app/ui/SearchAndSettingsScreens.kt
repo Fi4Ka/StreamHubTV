@@ -577,6 +577,7 @@ internal data class SettingsCallbacks(
     val onClearCustomHlsRelay: () -> Unit = {},
     val onToggleSpoilerFreeVod: () -> Unit = {},
     val onTogglePipOnHome: () -> Unit = {},
+    val onCycleHudAutoHideSeconds: () -> Unit = {},
     val onToggleFloatingChatAutoFade: () -> Unit = {},
     val onCycleFamilyProfile: () -> Unit = {},
     val onToggleCompanionServer: () -> Unit,

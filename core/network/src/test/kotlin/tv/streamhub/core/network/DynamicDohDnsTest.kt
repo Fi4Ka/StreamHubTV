@@ -119,8 +119,8 @@ class DynamicDohDnsTest {
 
     @Test
     fun `HttpResponseGuards enforces bounded read, HTML Cloudflare detection, and call cancellation`() = runTest {
-        assertEquals("1.4.3", AppVersionConstants.APP_VERSION)
-        assertTrue(AppVersionConstants.USER_AGENT.endsWith("StreamHubTV/1.4.3"))
+        assertEquals("1.4.4", AppVersionConstants.APP_VERSION)
+        assertTrue(AppVersionConstants.USER_AGENT.endsWith("StreamHubTV/1.4.4"))
 
         val smallBody = """{"ok":true}""".toResponseBody("application/json".toMediaType())
         assertEquals("""{"ok":true}""", ensureJsonPayload(smallBody.readBoundedUtf8(maxBytes = 128), "Twitch"))
