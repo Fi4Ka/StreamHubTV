@@ -115,23 +115,28 @@ class GitHubReleaseUpdaterTest {
             serveBadHash = true
             val tampered = updater.downloadAndVerify(release)
             assertTrue(tampered.isFailure)
-            assertFalse(File(tempDir, "ota/streamhub-update.apk.part").exists())
+            assertFalse(File(tempDir, "ota/streamhub-update-staging.apk").exists())
 
             // Missing SHA256SUMS URL must fail closed (S1)
             val missingSums = updater.downloadAndVerify(release.copy(sha256SumsUrl = null))
             assertTrue(missingSums.isFailure)
 
-            // Signature mismatch must fail closed and delete .part (S3)
+            // Signature verifier MUST receive an `.apk` filename (Android 11+ getPackageArchiveInfo rejects `.part`)
             serveBadHash = false
+            var verifiedFileName = ""
             val badSigUpdater = GitHubReleaseUpdater(
                 httpClient = client,
                 cacheDir = tempDir,
                 currentVersionName = "0.7.0",
                 ioDispatcher = dispatcher,
-                apkSignatureVerifier = { false },
+                apkSignatureVerifier = { file ->
+                    verifiedFileName = file.name
+                    false
+                },
             )
             assertTrue(badSigUpdater.downloadAndVerify(release).isFailure)
-            assertFalse(File(tempDir, "ota/streamhub-update.apk.part").exists())
+            assertTrue(verifiedFileName.endsWith(".apk"))
+            assertFalse(File(tempDir, "ota/streamhub-update-staging.apk").exists())
 
             // Oversized APK must fail closed (S3)
             val tinyCapUpdater = GitHubReleaseUpdater(

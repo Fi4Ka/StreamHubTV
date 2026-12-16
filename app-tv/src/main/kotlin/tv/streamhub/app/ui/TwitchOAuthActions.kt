@@ -26,7 +26,7 @@ fun StreamHubViewModel.startTwitchQrLogin() {
         if (effectiveClientId.isEmpty()) {
             ensureCompanionStartedForOAuth()
             mutableTwitchOAuthState.value = TwitchOAuthUiState.Error(
-                "Укажите свой Twitch Public Client-ID (dev.twitch.tv) через QR-Компаньон",
+                "Для входа нужен Twitch Client-ID (или OAuth-токен) — укажите 1 раз в QR-Компаньоне выше",
             )
             return@launch
         }

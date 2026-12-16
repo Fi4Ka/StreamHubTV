@@ -162,33 +162,33 @@ class GitHubReleaseUpdater(
                 ?: throw IOException("Хэш SHA-256 для ${release.apkName} не найден в SHA256SUMS.txt")
 
             val otaDir = File(cacheDir, OTA_SUBDIR).apply { mkdirs() }
-            val partApk = File(otaDir, "$OTA_APK_FILENAME.part")
+            val stagingApk = File(otaDir, OTA_STAGING_APK_FILENAME)
             val targetApk = File(otaDir, OTA_APK_FILENAME)
-            partApk.delete()
+            stagingApk.delete()
 
             val actualHash = runCatching {
                 downloadFileWithSha256(
                     url = release.apkDownloadUrl,
                     expectedBytes = release.apkSizeBytes,
-                    destination = partApk,
+                    destination = stagingApk,
                     onProgress = onProgress,
                 )
             }.onFailure {
-                partApk.delete()
+                stagingApk.delete()
             }.getOrThrow()
 
             if (!actualHash.equals(expectedHash, ignoreCase = true)) {
-                partApk.delete()
+                stagingApk.delete()
                 throw IOException("Контрольная сумма SHA-256 APK не совпала — установка отменена")
             }
-            if (apkSignatureVerifier != null && !apkSignatureVerifier.invoke(partApk)) {
-                partApk.delete()
+            if (apkSignatureVerifier != null && !apkSignatureVerifier.invoke(stagingApk)) {
+                stagingApk.delete()
                 throw IOException("Подпись APK не совпадает с установленным приложением — установка отменена")
             }
             targetApk.delete()
-            if (!partApk.renameTo(targetApk)) {
-                partApk.copyTo(targetApk, overwrite = true)
-                partApk.delete()
+            if (!stagingApk.renameTo(targetApk)) {
+                stagingApk.copyTo(targetApk, overwrite = true)
+                stagingApk.delete()
             }
             targetApk
         }
@@ -319,6 +319,7 @@ class GitHubReleaseUpdater(
         const val DEFAULT_MAX_APK_SIZE_BYTES = 100L * 1024L * 1024L
         private const val OTA_SUBDIR = "ota"
         private const val OTA_APK_FILENAME = "streamhub-update.apk"
+        private const val OTA_STAGING_APK_FILENAME = "streamhub-update-staging.apk"
         private const val DOWNLOAD_CHUNK_BYTES = 16 * 1024
         private const val MAX_RELEASE_NOTES_CHARS = 240
 
@@ -367,26 +368,32 @@ class GitHubReleaseUpdater(
 
         @Suppress("DEPRECATION")
         private fun readPackageCertDigests(pm: PackageManager, packageName: String): Set<String> {
-            val info = runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val modern = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                runCatching {
                     pm.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
-                } else {
-                    pm.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
-                }
-            }.getOrNull() ?: return emptySet()
-            return extractCertDigests(info)
+                }.getOrNull()?.let(::extractCertDigests).orEmpty()
+            } else {
+                emptySet()
+            }
+            if (modern.isNotEmpty()) return modern
+            return runCatching {
+                pm.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
+            }.getOrNull()?.let(::extractLegacyCertDigests).orEmpty()
         }
 
         @Suppress("DEPRECATION")
         private fun readArchiveCertDigests(pm: PackageManager, apkPath: String): Set<String> {
-            val info = runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val modern = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                runCatching {
                     pm.getPackageArchiveInfo(apkPath, PackageManager.GET_SIGNING_CERTIFICATES)
-                } else {
-                    pm.getPackageArchiveInfo(apkPath, PackageManager.GET_SIGNATURES)
-                }
-            }.getOrNull() ?: return emptySet()
-            return extractCertDigests(info)
+                }.getOrNull()?.let(::extractCertDigests).orEmpty()
+            } else {
+                emptySet()
+            }
+            if (modern.isNotEmpty()) return modern
+            return runCatching {
+                pm.getPackageArchiveInfo(apkPath, PackageManager.GET_SIGNATURES)
+            }.getOrNull()?.let(::extractLegacyCertDigests).orEmpty()
         }
 
         @Suppress("DEPRECATION")
@@ -398,6 +405,15 @@ class GitHubReleaseUpdater(
             } else {
                 info.signatures
             }.orEmpty()
+            return hashSignatures(sigs)
+        }
+
+        @Suppress("DEPRECATION")
+        private fun extractLegacyCertDigests(info: PackageInfo): Set<String> =
+            hashSignatures(info.signatures.orEmpty())
+
+        private fun hashSignatures(sigs: Array<out android.content.pm.Signature>): Set<String> {
+            if (sigs.isEmpty()) return emptySet()
             val digest = MessageDigest.getInstance("SHA-256")
             return sigs.mapTo(mutableSetOf()) { sig ->
                 Sha256Verifier.toHex(digest.digest(sig.toByteArray()))
